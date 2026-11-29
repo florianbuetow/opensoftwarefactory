@@ -1,266 +1,127 @@
 # Constitution
 
-A stored version stays as it was saved. When you want to compare an old run with a new model or a new prompt, you start that old version again with the same input.
+> Non-negotiable architectural and engineering invariants of the Open Software Factory. For product scope, target users, requirements, and non-goals, see [INTENT.md](INTENT.md).
 
-## A save writes the next version
+## Simplicity is the highest priority
 
-You edit the coder agent and change the model from mini to gpt4o. Save does not overwrite v1. The registry stores v2 beside it. A step that says `coder@v1` still loads v1.
+Things are kept simple. Defend simplicity and simple design to the teeth.
 
-Re-run on the Runs page does the same thing with a whole workflow. If the run recorded v3, Re-run starts v3 with that run's original input. A run from before versions existed starts the newest version.
+We always look for minimalistic, yet extremely effective solutions. We keep the design simple at almost all costs, without compromising the functional and non-functional requirements in [INTENT.md](INTENT.md).
 
-The description is the field you can change on an existing version. Rename changes the name on every version of that workflow. Delete removes an entry. A version that is still stored is not rewritten.
+Why: adding more features and endpoints introduces complexities that must be managed later on and create more issues and more work. The most important thing to enable us to keep moving fast is to keep things simple.
 
-Edits are new versions.
+## Everything configured is immutable
 
-```
-┌──────────┐    ┌──────────┐
-│ coder v1 ├─▶  │ coder v2 │
-│ mini     │    │ gpt4o    │
-└──────────┘    └──────────┘
-```
+Everything configured — agents, prompts, policies, skills, and workflows — is immutable. Saving a change writes the next version (`v<N>`) beside the previous one; existing versions are never overwritten.
 
-Same rule for agents, policies, skills, and workflows.
+Only the description can be edited on an existing version. Renaming updates the name across all versions of a workflow; deleting removes an entry. A stored version's content is never rewritten.
 
-- `services/registry/` stores agent prompts and settings, policies, and skill folders. A posted save is the next `v<N>`.
-- `services/orchestrator/store.go` stores `workflows/<name>/v<N>/workflow.json`.
-- `services/orchestrator/workflows.go` assigns the next version in `postWorkflowVersion`. `patchWorkflowDescription` edits the description of the version you have open.
-- `services/factory-ui/web/agents.js`, `policies.js`, `workflows.js`, and `runs.js` are the screens. Re-run is in `runs.js`.
+## Old workflows can be rerun
 
-## A run keeps the prompt it used
+Old workflows can be rerun with the exact versions of the agents, policies, and skills they had and with the original input.
 
-During an attempt, the agent copies the system prompt, the compiled prompt, and each policy into the run folder. Open that run later and you see the text from that attempt. If the copy is missing, the run says so. The page does not fill the gap with whatever the registry holds today.
+Why: without that capability the factory is not able to improve agents, skills, workflows, and itself.
 
-For a step named plan, attempt 1, the copies are:
+## Fail fast
 
-- `runs/t1/_evidence/plan/attempt-1/systemprompt.source.md`
-- `runs/t1/_evidence/plan/attempt-1/systemprompt.effective.md`
-- `runs/t1/_evidence/plan/attempt-1/policies/security/review/v2/policy.md`
+The factory and its components must always fail fast.
 
-```
-┌──────────────┐
-│ registry     │
-│ coder v1     │
-└──────┬───────┘
-       │
-       ▼
-┌──────────────┐
-│ run evidence │
-│ source prompt│
-│ policy v2    │
-└──────────────┘
-```
+Why: to surface any issues right away, so the underlying issue can be fixed.
 
-- `services/agent/agent.go` writes those files. The paths are covered in `agent_test.go`.
-- The blobs live under `runs/<trace>/_evidence/` in `services/blobstore/`.
-- `services/factory-ui/web/runs.js` links to the copies on the selected model call.
+## There are no fallbacks
 
-## A score is a normal workflow
-
-A judge is an agent step in a workflow you start like any other. When a workflow finishes, Intake can start the scoring workflow and pin the version. The judge writes a JSON artifact. The Judges screen maps fields in that JSON to named metrics. If a mapping fails, evaluation reads the same artifact again. The judge agent does not get another model call.
-
-```
-┌────────────┐
-│ workflow   │
-│ finishes   │
-└─────┬──────┘
-      │
-      ▼
-┌────────────┐
-│ judge      │
-│ workflow   │
-└─────┬──────┘
-      │
-      ▼
-┌────────────┐
-│ graph      │
-│ one metric │
-└────────────┘
-```
-
-- `services/agent/output_contract.go` checks the JSON and records the extraction.
-- `services/evaluation/extraction.go` turns the artifact into a metric. The request names the producer run, the target run, the artifact, the agent version, and the mapping version.
-- `services/factory-ui/web/judges.js` edits the agent and the field mapping.
-- `services/connectors/intake.go` starts the workflow from an event. The graph is `services/factory-ui/web/metrics.js`.
-
-## The usage record stays, and the cost is calculated again
-
-The gateway records the token counts a provider reported. A missing count stays missing. The cost you see is that usage multiplied by the price row and the EUR/USD rate that apply today. Change a price and evaluation writes a new cost. The usage row is unchanged. Posting the same usage twice does not add a second charge.
-
-```
-┌───────────┐ ┌───────────┐
-│ usage row │ │ price row │
-└─────┬─────┘ └─────┬─────┘
-      │             │
-      └──────┬──────┘
-             │
-             ▼
-       ┌───────────┐
-       │ cost today│
-       └───────────┘
-```
-
-- `services/llm-gateway/usage.go` records provider usage.
-- `services/evaluation/pricing.go`, `recalculations.go`, and `projector.go` calculate the current cost and refresh the graph data.
-- `services/evaluation/measurements.go` keeps usage, execution, and judge measurements as separate records.
-- `services/factory-ui/web/pricing.js` and `metrics.js` are the screens.
-
-## One run is one trace of blobs
-
-The orchestrator uses the trace id as the Temporal workflow id. The input, each step output, and the decision are objects under `runs/<trace>/`. A nested workflow stays on that same trace. The judge has its own trace and stores the id of the run it scored.
-
-```
-trace 7dcf3045
-┌────────┐
-│ input  │
-└───┬────┘
-    │
-    ▼
-┌────────┐
-│ plan   │
-└───┬────┘
-    │
-    ▼
-┌────────┐
-│ answer │
-└────────┘
-```
-
-- `services/orchestrator/` starts the workflow and writes `runs/<trace>/input`, `runs/<trace>/<step>`, and `runs/<trace>/metadata.json`.
-- `services/blobstore/` stores each object with a creator and a trace id.
-- `services/factory-ui/web/runs.js` and `artifacts.js` read them back in order.
-
-## A person is a step
-
-A gate is a step in the graph. The workflow stops there until someone approves or rejects on the Decisions page. That decision is the step's artifact. A rejection can end the run, or go back to an earlier step when the gate has a back edge. A publish approval waits in the same list.
-
-```
-┌──────────┐
-│ agent    │
-└────┬─────┘
-     │
-     ▼
-┌──────────┐
-│ gate     │
-└────┬─────┘
-     │
-     ▼
-┌──────────┐
-│ a person │
-└────┬─────┘
-     │
-     ▼
-┌──────────┐
-│ next step│
-└──────────┘
-```
-
-- `services/orchestrator/pipeline/workflow.go` defines the gate and the decision signal.
-- `services/factory-ui/web/decisions.js` is the page. The canvas for a gate is in `workflows.js`.
-
-## The browser talks only to factory-ui
-
-The page calls `/api/...` on factory-ui. That process forwards the call. Agents run in the agent service. From the browser, factory-ui forwards writes to the blobstore only for task files, task templates, and session files. The cluster view is read-only. The model list is the only call that reaches the LLM gateway.
-
-- The UI never calls Claude Code or any agent CLI; agents run in the agent service.
-- The UI proxies the backends; no other writes to the blobstore than tasks, templates, and session files.
-
-```
-               ┌──────────┐
-               │ browser  │
-               └────┬─────┘
-                    │
-                    ▼
-               ┌──────────┐
-               │factory-ui│
-               └────┬─────┘
-                    │
-          ┌─────────┼─────────┐
-          │         │         │
-          ▼         ▼         ▼
-     ┌─────────┐┌─────────┐┌─────────┐
-     │orchestr.││ registry││blobstore│
-     └─────────┘└─────────┘└─────────┘
-```
-
-- `services/factory-ui/main.go` is the proxy.
-- `services/factory-ui/web/` is the page.
-- The other services sit behind it: `services/orchestrator/`, `services/registry/`, `services/blobstore/`, `services/agent/`, `services/evaluation/`, `services/connectors/`, `services/mcp-gateway/`.
-
-## A tool runs only when it is named
-
-Each MCP service has three files in the blobstore. A tool call is sent on only when the name is in `allowlist.json` and is absent from `denylist.json`. A name on the denylist is refused even if it is also on the allowlist. A name in neither file is refused. The gateway does not register servers by itself.
-
-```
-┌────────────┐
-│ tool call  │
-└─────┬──────┘
-      │
-      ▼
-┌────────────┐
-│ allowlist  │
-└─────┬──────┘
-      │
-      ├──────────┐
-      │          │
-      ▼          ▼
-┌──────────┐ ┌──────────┐
-│ refused  │ │ called   │
-│ if denied│ │ if named │
-└──────────┘ └──────────┘
-```
-
-- `services/mcp-gateway/config.go` is the check, in `allowed`.
-- The files are `mcp-gateway/<service>/mcpconfig.json`, `allowlist.json`, and `denylist.json`, written through `services/mcp-gateway/store.go`.
-- `services/factory-ui/web/mcp-gateway.js` edits them.
-- Built-in tools live in `services/tool-gateway/tools/`.
-
-## One event and one binding start one run
-
-Every run gets a new id: a version 7 UUID, the time in milliseconds followed by random bits. No run id is derived from what started the run, and none is given to a second run. The first time an event arrives for a binding, the orchestrator claims a new run id for that pair and stores the claim before it starts the run. A retry of the same pair reads the claim and returns that run. It starts nothing, also when the run has ended or was removed. The claim holds a hash of the event, the binding, and the pinned workflow version: the same pair with another payload is refused. Turning the binding off stops new starts. Events already received stay queued.
-
-```
-┌────────────────┐
-│ event+binding  │
-└───────┬────────┘
-        │
-        ▼
-┌────────────────┐
-│ one claim      │
-└───────┬────────┘
-        │
-        ▼
-┌────────────────┐
-│ the same run   │
-└────────────────┘
-```
-
-- `services/orchestrator/runid.go` creates every run id, for a start by hand, a re-run, and intake.
-- `services/orchestrator/intake.go` stores the claim as `intake-claims/<hash of binding and event>.json`.
-- `services/orchestrator/pipeline/intake.go` builds the hash of the payload.
-- `services/connectors/intake.go` stores the binding and submits the event.
-- `services/factory-ui/web/intake.js` and `events.js` are the screens.
-
-## A seed fills a gap
-
-On startup the registry copies a seed version into the blobstore only when that version is not there. An agent you have already edited stays as you saved it. Connectors do the same with repositories.
-
-```
-┌────────────┐
-│ seed file  │
-└─────┬──────┘
-      │
-      ├──────────┐
-      │          │
-      ▼          ▼
-┌──────────┐ ┌──────────┐
-│ store it │ │ skip it  │
-│ if absent│ │ if stored│
-└──────────┘ └──────────┘
-```
-
-- `services/registry/main.go` stores a seed version only when that version is missing. Agent seeds are read from `scratch/seeds/registry/agents/`, mounted at `/seed-root/current/registry/agents`.
-- `services/connectors/seed.go` does the same for repositories under `scratch/seeds/connectors/`.
+There are no fallbacks.
 
 ## An error or issue is never suppressed
 
 Suppressing an error or an issue means ignoring it. No error, warning, lint finding, or failing CI check is suppressed without written permission. The underlying cause is fixed instead.
+
+## The factory doesn't adapt to a model
+
+The factory doesn't adapt to a model. If a model can't handle something, that is the model's problem.
+
+## The workflow is the source of truth
+
+The workflow is the source of truth. An agent gets its configuration when it is started and can't change it.
+
+## Every workflow leaves a trace
+
+Every workflow run is traced with a unique trace ID (a UUIDv7 used as the Temporal workflow ID, never derived from its trigger and never reused). The trace logs all activities, including the steps the agent takes, and references the versioned configurations (agents, prompts, policies, skills) and artifacts from storage, so the entire run can be analyzed.
+
+Inputs, step outputs, and gate decisions are stored as blobs under `runs/<trace>/`, each with a creator and trace ID. Nested workflows stay on the same trace; judge workflows get their own trace and record the ID of the run they scored.
+
+Why: without this we will not be able to do error analysis and drive meaningful evals.
+
+## All model calls go through the LLM gateway
+
+Every LLM call made by any factory service (agents, judges, human-gate chat, or connectors) goes through `llm-gateway`. No service calls a model provider directly.
+
+Why: bypassing the gateway breaks token usage tracking, cost calculation, and trace completeness.
+
+## Services are thread safe
+
+All services must be thread safe, deadlock free, and race condition free.
+
+## Only the UI caches data
+
+Only the UI may cache data to optimize responsiveness. Backend services do not cache.
+
+## Workflow run operations use key-based lookups
+
+All operations executed during a workflow run by the services of the factory must be key-based lookups to avoid scanning and searching. The only exception is an explicit search service. This is achieved by giving every asset a unique ID and using a key-value or blob store to store artifacts and configurations.
+
+## Factory configuration is mapped to the host filesystem
+
+All configuration files of the factory are mapped to the host filesystem for direct inspection rather than hidden inside ephemeral container volumes.
+
+## Evaluation judges are normal workflows
+
+A judge is an agent step in a normal workflow, started manually or by Intake with a pinned version when a workflow finishes. The judge writes a JSON artifact, and field mappings turn that JSON into named metrics. If a mapping fails or changes, evaluation re-reads the existing artifact without making another model call.
+
+## Usage records are immutable; costs are derived
+
+`llm-gateway` records provider-reported token counts as immutable usage rows. A missing count stays missing, and posting the same usage twice does not add a second charge. Costs are derived by multiplying usage by the current price row and EUR/USD rate; changing a price recalculates costs without altering usage rows. Usage, execution, and judge measurements are stored as separate records.
+
+## Human gates are workflow steps
+
+A human-in-the-loop gate is a step in the workflow graph. Execution pauses until a person acts — either approving/rejecting a decision or collaborating in a chat session to produce a document for the next node. The gate's outcome is stored as the step's artifact. A rejection either ends the run or routes back to an earlier step via a back edge. Publish approvals use the same gate mechanism.
+
+## The browser talks only to factory-ui
+
+The browser calls `/api/...` on `factory-ui`, which proxies backend services. The UI never calls Claude Code or any agent CLI; agents run in the agent service. From the browser, `factory-ui` forwards blobstore writes only for task files, task templates, and session files. The cluster view is read-only, and only the model list call reaches `llm-gateway`.
+
+## MCP tools are allowlist-gated
+
+An MCP tool call is executed only when the tool name is in `allowlist.json` and absent from `denylist.json`. A name on the denylist is refused even if it is also on the allowlist, and an unlisted name is refused. `mcp-gateway` does not auto-register servers.
+
+## Intake is idempotent per event and binding
+
+On first arrival of an `(event, binding)` pair, the orchestrator claims a new run ID and persists the claim before starting the run. Retries of the same pair return the existing run without starting a new one, even if the run has ended or was removed. Claims store a hash of the event, binding, and pinned workflow version; the same pair with a different payload is refused. Disabling a binding stops new starts while keeping already-received events queued.
+
+## Seeds never overwrite existing versions
+
+On startup, services (registry for agents and configs, connectors for repositories) copy a seed into storage only when that version does not already exist. Existing user edits are never overwritten.
+
+## Appendix: one-line summary
+
+- Simplicity is the highest priority. See "Simplicity is the highest priority".
+- Everything configured is immutable. See "Everything configured is immutable".
+- Old workflows can be rerun. See "Old workflows can be rerun".
+- Fail fast. See "Fail fast".
+- There are no fallbacks. See "There are no fallbacks".
+- An error or issue is never suppressed. See "An error or issue is never suppressed".
+- The factory doesn't adapt to a model. See "The factory doesn't adapt to a model".
+- The workflow is the source of truth. See "The workflow is the source of truth".
+- Every workflow leaves a trace. See "Every workflow leaves a trace".
+- All model calls go through the LLM gateway. See "All model calls go through the LLM gateway".
+- Services are thread safe. See "Services are thread safe".
+- Only the UI caches data. See "Only the UI caches data".
+- Workflow run operations use key-based lookups. See "Workflow run operations use key-based lookups".
+- Factory configuration is mapped to the host filesystem. See "Factory configuration is mapped to the host filesystem".
+- Evaluation judges are normal workflows. See "Evaluation judges are normal workflows".
+- Usage records are immutable; costs are derived. See "Usage records are immutable; costs are derived".
+- Human gates are workflow steps. See "Human gates are workflow steps".
+- The browser talks only to factory-ui. See "The browser talks only to factory-ui".
+- MCP tools are allowlist-gated. See "MCP tools are allowlist-gated".
+- Intake is idempotent per event and binding. See "Intake is idempotent per event and binding".
+- Seeds never overwrite existing versions. See "Seeds never overwrite existing versions".

@@ -13,7 +13,6 @@ const ShortcutsLogic = (() => {
     ...GO.map(([key, , title]) => [`G then ${key.toUpperCase()}`, `Go to ${title}`]),
     ["R", "Run… the workflow on the canvas (Workflows)"],
     ["J / K", "Open the next or previous waiting decision"],
-    ["/", "Jump to a run by its trace ID"],
     ["Shift+F10", "Open the menu of what has focus"],
     ["?", "Show these shortcuts"],
   ];
@@ -82,11 +81,6 @@ const ShortcutsLogic = (() => {
       const run = document.querySelector("#tab-workflows .wf-run");
       if (run && !run.hidden && !run.disabled) { ev.preventDefault(); run.click(); }
       else if (run && !run.hidden) { ev.preventDefault(); notify(`Not started: ${run.title.charAt(0).toLowerCase()}${run.title.slice(1)}`); }
-      return;
-    }
-    if (key === "/") {
-      const jump = $("trace-jump");
-      if (jump) { ev.preventDefault(); jump.focus(); jump.select?.(); }
     }
   });
 })();

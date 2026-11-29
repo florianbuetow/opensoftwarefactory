@@ -85,7 +85,7 @@ const DecisionsLogic = {
   const API = "/api/orchestrator/decisions";
   const POLL_MS = 3000;
   const HIDE_KEY = "factory.decisions.hidden";
-  const state = { filter: "", show: "", selected: "", shown: "", timer: null, pastTimer: null, banner: "", loaded: { pending: false, decided: false } };
+  const state = { filter: "", show: "", search: "", selected: "", shown: "", timer: null, pastTimer: null, banner: "", loaded: { pending: false, decided: false } };
   const pending = new Map(); // id -> { id, kind: "pending", d, workflow, step, question, trace, inputs, since }
   const past = new Map(); // id -> { id, kind: "decided", rec, workflow, step, question, trace, inputs, at }
   const decided = new Set(); // pending gates decided here (ID and round), so a poll in flight cannot bring them back
@@ -96,10 +96,25 @@ const DecisionsLogic = {
   // The middle header shows which decisions are listed: all, the waiting gates, or the decided ones.
   const SHOW = [["", "All"], ["pending", "Waiting"], ["decided", "Decided"]];
   const showBox = document.querySelector(".decisions-panel > .panel-head");
+  // The search at the left keeps only the decisions whose question, workflow, step, decider or trace ID
+  // contains the typed text, whatever its case. Escape clears it.
+  const search = h("input", {
+    type: "search", className: "dec-search", placeholder: "Search", "aria-label": "Search decisions",
+    title: "Shows only the decisions whose question, workflow, step, decider or trace ID contains this text, whatever its case",
+    autocomplete: "off", spellcheck: false,
+  });
+  search.addEventListener("input", () => { state.search = search.value.trim().toLowerCase(); renderAll(); });
+  search.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || !search.value) return;
+    ev.stopPropagation();
+    search.value = "";
+    state.search = "";
+    renderAll();
+  });
   function renderShow() {
     const shown = showBox.querySelectorAll("[role=radio]");
     if (shown.length) { shown.forEach((b, i) => b.setAttribute("aria-checked", String(state.show === SHOW[i][0]))); return; } // the 3 s redraws keep the focus
-    showBox.replaceChildren(h("div", { className: "segmented", role: "radiogroup", "aria-label": "Show" }, ...SHOW.map(([value, label]) => h("button", {
+    showBox.replaceChildren(search, h("div", { className: "segmented", role: "radiogroup", "aria-label": "Show" }, ...SHOW.map(([value, label]) => h("button", {
       type: "button", role: "radio", "aria-checked": String(state.show === value),
       onclick: () => { state.show = value; renderShow(); renderAll(); },
     }, label))));
@@ -178,7 +193,9 @@ const DecisionsLogic = {
 
   // items lists what the table shows: pending first, then decided; each newest first.
   function items() {
-    const visible = (c) => (!state.filter || c.workflow === state.filter) && (!state.show || c.kind === state.show) && !isHidden(c);
+    const matches = (c) => !state.search || [c.question, c.workflow, titleCase(c.workflow), c.step, c.rec?.decided_by, c.trace]
+      .some((text) => String(text || "").toLowerCase().includes(state.search));
+    const visible = (c) => (!state.filter || c.workflow === state.filter) && (!state.show || c.kind === state.show) && matches(c) && !isHidden(c);
     return [...[...pending.values()].filter(visible).sort(newest), ...[...past.values()].filter(visible).sort(newest)];
   }
   const find = (id) => pending.get(id) || past.get(id);
@@ -224,7 +241,7 @@ const DecisionsLogic = {
   function renderTable() {
     const list = items();
     if (state.banner) { tableBox.replaceChildren(errorPanel(state.banner)); return; }
-    if (!list.length) { tableBox.replaceChildren(emptyPanel("No decisions yet")); return; }
+    if (!list.length) { tableBox.replaceChildren(emptyPanel(state.search ? "No decision matches" : "No decisions yet")); return; }
     const showWorkflow = !state.filter;
     const decided = list.filter((c) => c.kind === "decided");
     decidedMarks.keep(decided.map((c) => c.id));

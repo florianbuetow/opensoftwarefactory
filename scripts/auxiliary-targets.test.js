@@ -106,7 +106,7 @@ test("help lists every public target and does not mutate state", async () => {
   const f = await fixture();
   try {
     const output = f.run(["help"]);
-    for (const target of ["cluster-create", "cluster-delete", "start", "stop", "build", "deploy", "update-ui", "reset", "reset-observe", "status", "info", "ui", "gateway", "observe", "temporal", "render", "check"])
+    for (const target of ["cluster-create", "cluster-delete", "start", "stop", "build", "deploy", "update-ui", "reset", "reset-observe", "reset-temporal", "status", "info", "ui", "gateway", "observe", "temporal", "render", "check"])
       assert.match(output, new RegExp(`just ${target}\\b`));
     assert.doesNotMatch(await f.calls(), /docker |kind |kubectl |node /);
   } finally { await rm(f.root, { recursive: true, force: true }); }
@@ -238,6 +238,21 @@ test("reset-observe clears hidden data while preserving credentials", async () =
     await assert.rejects(readFile(visible), { code: "ENOENT" });
     await assert.rejects(readFile(hidden), { code: "ENOENT" });
     assert.equal(await readFile(config, "utf8"), "credential=keep");
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("reset-temporal clears only Temporal history while preserving blobstore data", async () => {
+  const f = await fixture({ node: "running", temporalReplicas: 1 });
+  const object = path.join(f.root, "services/blobstore/data/objects/workflows/keep");
+  try {
+    await mkdir(path.dirname(object), { recursive: true });
+    await writeFile(object, "keep");
+    f.run(["reset-temporal"]);
+    assert.equal(await readFile(object, "utf8"), "keep");
+    const calls = await f.calls();
+    assert.match(calls, /docker exec opensoftwarefactory-control-plane find \/var\/lib\/opensoftwarefactory\/temporal -mindepth 1 -delete/);
+    assert.match(calls, /scale deployment temporal orchestrator --replicas=0/);
+    assert.match(calls, /scale deployment temporal --replicas=1/);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 

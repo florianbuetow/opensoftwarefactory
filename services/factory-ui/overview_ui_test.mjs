@@ -104,16 +104,9 @@ test("the services are read from the cluster's deployments and polled with the g
   assert.match(style, /\.ov-needs \{ display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/);
 });
 
-test("the top bar marks a service that is not ready with its name, linking to Cluster", () => {
-  const context = {};
-  vm.runInNewContext(`${app.slice(app.indexOf("function serviceMarker("), app.indexOf("// showServiceMarker"))}\nglobalThis.f = serviceMarker;`, context);
-  assert.deepEqual(plain(context.f([{ name: "agent", state: "ready", ready: 1, desired: 1 }])), { text: "", title: "" }, "nothing while all are ready");
-  assert.deepEqual(plain(context.f([{ name: "tool-gateway", state: "down", ready: 0, desired: 1 }])), { text: "tool-gateway not ready", title: "Not ready: tool-gateway (0/1). Opens Cluster" });
-  assert.equal(context.f([{ name: "a", state: "down", ready: 0, desired: 1 }, { name: "b", state: "starting", ready: 1, desired: 2 }]).text, "2 services not ready");
-  // A chip, dot and word, beside Acting as; refreshed with every poll.
-  assert.match(html, /<div class="topbar-end">\s+<a id="service-marker" class="service-marker" href="#cluster" hidden><\/a>\s+<form id="trace-jump-form"[\s\S]*?<\/form>\s+<label id="acting-as"/);
-  assert.match(app, /marker\.replaceChildren\(\.\.\.\(text \? \[statusChip\("failed", text\)\] : \[\]\)\);/);
-  assert.match(app, /showServiceMarker\(\);\n  document\.dispatchEvent\(new Event\("clusterchange"\)\);/);
+test("the top bar holds only the logo, the page menu and Acting as", () => {
+  const bar = html.slice(html.indexOf('<header class="topbar'), html.indexOf("</header>"));
+  assert.match(bar, /<\/a>\s+<nav id="rail" class="menu" aria-label="Pages"><\/nav>\s+<div class="topbar-end">\s+<label id="acting-as"[\s\S]*?<\/label>\s+<\/div>\s*$/);
 });
 
 test("the Sidebar and Detail toggles show the focus ring to the keyboard, never after a click", () => {

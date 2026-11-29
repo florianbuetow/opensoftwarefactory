@@ -17,7 +17,7 @@ spec:
       labels:
         app.kubernetes.io/name: temporal
     spec:
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -34,6 +34,10 @@ spec:
             - 0.0.0.0
             - --db-filename
             - /data/temporal.db
+            - --sqlite-pragma
+            - journal_mode=WAL
+            - --sqlite-pragma
+            - synchronous=FULL
             - --namespace
             - default
           ports:
@@ -57,7 +61,7 @@ spec:
               memory: 128Mi
             limits:
               cpu: "1"
-              memory: 512Mi
+              memory: 1Gi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

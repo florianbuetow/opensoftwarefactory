@@ -190,7 +190,7 @@ test("an arrow to a step more than a column aside turns along the gap, and the e
 test("a run from before its workflow moved into a group still finds its graph under the group's name", () => {
   const app = read("app.js"), runs = read("runs.js");
   const context = {};
-  vm.runInNewContext(`${app.slice(app.indexOf("function groupedName("), app.indexOf("// traceMatch finds"))}\nglobalThis.f = groupedName;`, context);
+  vm.runInNewContext(`${app.slice(app.indexOf("function groupedName("), app.indexOf("async function refreshClusterHealth("))}\nglobalThis.f = groupedName;`, context);
   const names = ["ecc/ECC-review", "ecc/ECC-plan", "default/workflow-1", "other/workflow-1"];
   assert.equal(context.f(names, "ECC-review"), "ecc/ECC-review");
   assert.equal(context.f(names, "ecc-review"), "ecc/ECC-review", "case aside");

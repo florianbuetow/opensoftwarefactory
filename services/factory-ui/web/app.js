@@ -1276,16 +1276,6 @@ function serviceStates(deployments) {
 }
 
 
-// serviceMarker names the services that are not ready, for the top bar: "" when all are.
-function serviceMarker(services) {
-  const down = (services || []).filter((s) => s.state !== "ready");
-  if (!down.length) return { text: "", title: "" };
-  return {
-    text: down.length === 1 ? `${down[0].name} not ready` : `${down.length} services not ready`,
-    title: `Not ready: ${down.map((s) => `${s.name} (${s.ready}/${s.desired})`).join(", ")}. Opens Cluster`,
-  };
-}
-
 // runWorkflow loads the workflow version a run used, for its graph, once per version; null when
 // it cannot. A run from before its workflow moved into a group names it without the group
 // ("ECC-review" for ecc/ECC-review): the stored workflow of that name in a group stands in.
@@ -1311,48 +1301,12 @@ function groupedName(names, name) {
   return found.length === 1 ? found[0] : "";
 }
 
-// traceMatch finds the run a typed trace ID names: the one known run whose ID starts with it
-// (case and dashes ignored, at least 4 characters), or a full UUID even before the run list knows
-// it. count says how many known runs start with it, for "3 runs match".
-function traceMatch(ids, text) {
-  const want = String(text || "").trim().toLowerCase();
-  const plain = (s) => s.toLowerCase().replace(/-/g, "");
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(want)) return { trace: want, count: 1 };
-  if (plain(want).length < 4) return { trace: "", count: 0 };
-  const found = ids.filter((id) => plain(id).startsWith(plain(want)));
-  return { trace: found.length === 1 ? found[0] : "", count: found.length };
-}
-
-// The top bar's trace ID jump opens the run the typed ID names, from any page.
-function wireTraceJump() {
-  const input = $("trace-jump");
-  $("trace-jump-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    if (!runIndex.records.size) { try { await runIndex.refresh(); } catch { /* the full ID still opens */ } }
-    const { trace, count } = traceMatch([...runIndex.records.keys()], input.value);
-    if (trace) { input.value = ""; input.blur(); location.hash = `#runs/${trace}`; return; }
-    notify(count > 1 ? `${count} runs match: type more of the ID` : input.value.trim().length < 4 ? "Type at least 4 characters of the trace ID" : "No run has that trace ID", "error");
-  });
-  input.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { input.value = ""; input.blur(); } });
-}
-
-// showServiceMarker shows the marker in the top bar while a service is not ready.
-function showServiceMarker() {
-  const marker = $("service-marker");
-  const { text, title } = serviceMarker(clusterHealth.services);
-  marker.hidden = !text;
-  marker.title = title;
-  marker.replaceChildren(...(text ? [statusChip("failed", text)] : []));
-  fitMenu();
-}
-
 async function refreshClusterHealth() {
   try {
     clusterHealth.services = serviceStates((await api("GET", "/api/cluster/deployments")).items);
     clusterHealth.loaded = true;
     clusterHealth.error = "";
-  } catch (e) { clusterHealth.error = e.message; /* Cluster shows the error; the marker keeps its last value */ }
-  showServiceMarker();
+  } catch (e) { clusterHealth.error = e.message; /* Cluster shows the error */ }
   document.dispatchEvent(new Event("clusterchange"));
 }
 
@@ -1378,7 +1332,8 @@ const PANELS = {
   ],
   decisions: [
     { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
-    { column: ".decision-detail", prop: "--col-detail", min: 320, max: 720, edge: "left" },
+    // A decision's documents may take all the room the table can spare, to review them comfortably.
+    { column: ".decision-detail", prop: "--col-detail", min: 320, max: Infinity, edge: "left" },
   ],
   sessions: [
     { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
@@ -1827,7 +1782,6 @@ function startApp() {
   refreshDecisions();
   refreshSessions();
   refreshClusterHealth();
-  wireTraceJump();
   setInterval(() => { if (!document.hidden) { refreshDecisions(); refreshSessions(); refreshClusterHealth(); } }, 10000);
 }
 

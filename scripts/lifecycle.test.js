@@ -180,8 +180,10 @@ test("stop touches only running nodes of the project cluster", async () => {
     f.run("stop");
     const calls = await f.calls();
     assert.match(calls, /docker ps -q --filter label=io.x-k8s.kind.cluster=opensoftwarefactory/);
-    assert.match(calls, /docker stop node-id/);
-    assert.doesNotMatch(calls, /kubectl |kind |docker build|docker rm|colima /);
+    assert.match(calls, /kubectl --context kind-opensoftwarefactory --namespace opensoftwarefactory scale deployment temporal sqldb --replicas=0/);
+    assert.match(calls, /docker stop --time 60 node-id/);
+    assert.ok(calls.indexOf("scale deployment temporal sqldb --replicas=0") < calls.indexOf("docker stop --time 60 node-id"));
+    assert.doesNotMatch(calls, /kind |docker build|docker rm|colima /);
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
 

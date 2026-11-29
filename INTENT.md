@@ -1,31 +1,49 @@
 # Intent
 
+> What the Open Software Factory is, who it is for, and what is in and out of scope. For non-negotiable architectural and engineering invariants, see [CONSTITUTION.md](CONSTITUTION.md).
+
+A software factory provides governance, observability, cost and metric tracking, and self-inspection of agents, skills, workflows, and artifacts to enable analytics and self-improvement of agents, workflows, skills, etc.
+
+The open software factory is a platform that provides the ability to define and run agentic workflows with observability, tracing, and evals support built in. These properties distinguish it from a local Claude Code or Codex CLI setup and are one of the main reasons for creating the software factory.
+
+Users will be software engineers and product managers running a local open software factory on their laptop or who want to experiment with an open software factory. Users are not expected to work on the factory itself, but rather implement agents and workflows to run tasks through the factory.
+
 ## What it is
 
 A thin software factory: a local Kubernetes cluster of small services where pinned agent definitions turn inputs into artifacts through configurable workflows. Every handover is a blob with a creator and a trace ID. People decide at gates. The factory UI is the single operator surface.
 
-## Who uses it
+## Technologies
 
-One engineer (today: the author) running experiments on a workstation: designing workflows, editing agents and policies as versioned prompts, submitting single inputs or whole task collections, approving or rejecting at gates, and reading what every run produced. Sessions are long, focused, and local; the browser is the control room.
+All services in the open software factory run in KIND (Kubernetes in Docker) such that the factory can be run on a laptop computer.
 
-## Core jobs, in order of frequency
+When forced to choose a technology for a new feature or functionality within the open software factory, the goal must always be to choose the least complex tool that can do the job well. Example: We've chosen SQLite over Postgres because it is much more lightweight and easy to use.
 
-1. Submit work to a workflow and watch its runs finish.
-2. Inspect what a run produced: every artifact, who made it, in order.
-3. Decide at a gate.
-4. Edit a workflow graph; pick agents per step.
-5. Edit an agent or policy as a new version.
-6. Check the cluster and read a pod's logs.
+## Functional requirements
 
-## Principles
++ Every run in the open software factory must be fully logged with a unique trace-id. Reason: This enables the factory and humans to inspect runs and identify common issues and fix them.
++ Support for agentic workflows (graphs)
++ Support for an MCP gateway to equip agents with MCP tools
++ Support for factory tools to enable agents to interact with functionalities of the factory directly
++ Support for agent skills
++ Support for human-in-the-loop nodes (human quality gate) in workflows to make decisions or chat with an AI to collaborate on creating a document that gets passed to the next node in a workflow.
 
-1. The factory is an educational tool. It doesn't need production hardening.
-2. Everything configured, such as an agent or a skill, is immutable. A change creates a new version.
-3. Old workflows can be rerun with the agents and skills they had. Without that capability the factory is not able to improve agents, skills, workflows and itself.
-4. The factory and its components must always fail fast to surface any issues right away, so the underlying issue can be fixed.
-5. There are no fallbacks.
-6. The factory doesn't adapt to a model. If a model can't handle something, that is the model's problem.
-7. The workflow is the source of truth. An agent gets its configuration when it is started and can't change it.
-8. Every workflow leaves a trace that logs all activities, including the steps the agent takes, and references artifacts from storage, so the entire run can be analyzed. Without this we will not be able to do error analysis and drive meaningful evals.
-9. Things are kept simple.
-10. All services must be thread safe, deadlock free, and race condition free.
++ Ability to submit work to a workflow and watch its runs finish.
++ Ability to inspect what a run produced: every artifact, who made it, in order.
++ Ability to edit a workflow graph; pick agents per step.
++ Ability to edit an agent or policy as a new version.
++ Ability to check the cluster and read a pod's logs.
++ Coherent user experience and UI design across all pages, modals, popups, UI elements etc.
++ Ability to follow and inspect live workflow runs as they happen.
++ The UI must be fast and responsive and update automatically to show the latest information, for example during workflow runs.
+
+## Non-functional requirements
+
++ All configuration files of the open software factory must be mapped to the host filesystem for easy inspection.
+
+## Non-goals
+
++ The factory is an educational tool: we are not concerned about production readiness or production hardening
++ We are not concerned about data redundancy
++ We are not concerned about security
++ We are not concerned about scalability beyond a single laptop setup
+

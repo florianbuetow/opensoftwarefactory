@@ -128,6 +128,18 @@ reset-observe:
     printf "\033[0;32m✓ OpenObserve data reset\033[0m\n"
     echo ""
 
+# Delete Temporal run history only, keeping workflows, agents, skills, and artifacts intact.
+reset-temporal:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo ""
+    trap 'printf "\033[0;31m✗ reset-temporal failed\033[0m\n" >&2' ERR
+    printf "\033[0;34m=== Resetting Temporal data ===\033[0m\n"
+    printf "\033[0;33mThis deletes Temporal run history while keeping workflows, agents, skills, and artifacts.\033[0m\n"
+    just _reset-data "temporal orchestrator" "" "/var/lib/opensoftwarefactory/temporal"
+    printf "\033[0;32m✓ Temporal data reset\033[0m\n"
+    echo ""
+
 # Stop the given deployments if they run, delete the given host paths and
 # cluster volume claims, re-initialize, and restart.
 _reset-data deployments paths node_paths:
@@ -205,6 +217,7 @@ help:
     @printf "  %-38s %s\n" "just cluster-delete" "Delete the project cluster, keeping all data"
     @printf "  %-38s %s\n" "just reset" "Delete workflows, artifacts, and run history, then re-init"
     @printf "  %-38s %s\n" "just reset-observe" "Delete OpenObserve telemetry data, keeping its config"
+    @printf "  %-38s %s\n" "just reset-temporal" "Delete Temporal run history only, keeping workflows and artifacts"
     @printf "  %-38s %s\n" "just help" "Show available commands"
     @echo ""
     @printf "\033[0;33mRun & Pipeline:\033[0m\n"
@@ -299,7 +312,13 @@ stop:
         exit 1
     fi
     nodes=$(docker ps -q --filter label=io.x-k8s.kind.cluster={{cluster}})
-    if [ -n "$nodes" ]; then docker stop $nodes >/dev/null; fi
+    if [ -n "$nodes" ]; then
+        if kubectl --context {{context}} --request-timeout=5s get namespace {{namespace}} >/dev/null 2>&1; then
+            kubectl --context {{context}} --namespace {{namespace}} scale deployment temporal sqldb --replicas=0 --ignore-not-found >/dev/null 2>&1 || true
+            kubectl --context {{context}} --namespace {{namespace}} wait --for=delete pod -l "app.kubernetes.io/name in (temporal,sqldb)" --timeout=60s >/dev/null 2>&1 || true
+        fi
+        docker stop --time 60 $nodes >/dev/null
+    fi
     printf "\033[0;32m✓ Project cluster and all its services stopped; data retained\033[0m\n"
     echo ""
 

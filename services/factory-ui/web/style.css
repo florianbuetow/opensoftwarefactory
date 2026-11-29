@@ -54,16 +54,6 @@ time { white-space: nowrap; }
 .product:hover { text-decoration: none; }
 .topbar > .product { justify-self: start; }
 .topbar > .topbar-end { justify-self: end; display: flex; align-items: center; gap: 12px; min-width: 0; }
-/* A service that is not ready: a chip with its name, linking to Cluster. */
-.service-marker { display: inline-flex; text-decoration: none; white-space: nowrap; }
-/* The trace ID jump: a small field like Acting as; / focuses it. */
-.trace-jump { margin: 0; }
-.trace-jump input { width: 112px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--canvas); color: var(--text); font: inherit; font-size: .8125rem; }
-.trace-jump input::placeholder { color: var(--muted); }
-.topbar.fit-logo .trace-jump { display: none; } /* a narrow top bar keeps the menu and Acting as */
-.service-marker:hover { text-decoration: none; filter: brightness(.97); }
-.service-marker:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
-.service-marker .chip { color: var(--danger-text); }
 .product .logo { color: var(--text); flex: none; }
 .product .logo-door { fill: var(--accent-tint); stroke: var(--accent); }
 .product .logo-leaf { stroke: var(--accent); }
@@ -147,6 +137,7 @@ time { white-space: nowrap; }
 .page-decisions.no-list.no-detail { grid-template-columns: minmax(0, 1fr); }
 .decisions-panel .dec-workflow { max-width: 160px; overflow: hidden; text-overflow: ellipsis; } /* the Question takes the room */
 .decisions-panel .dec-by { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+.decisions-panel .dec-search { flex: 0 1 200px; min-width: 96px; width: 0; } /* at the left; All/Waiting/Decided stays at the right */
 .page.no-detail > .decision-detail { display: none; }
 .page-sessions { grid-template-columns: var(--list-fit) minmax(0, 1fr) var(--detail-fit); }
 .page-sessions.no-list { grid-template-columns: minmax(0, 1fr) var(--detail-fit); }

@@ -10,7 +10,6 @@ function setup() {
   const listeners = [];
   const notices = [], dialogs = [];
   const run = { hidden: false, disabled: false, title: "Opens Select Inputs to start runs of v3", clicks: 0, click() { this.clicks++; } };
-  const jump = { focused: 0, focus() { this.focused++; }, select() {} };
   const context = {
     location: { hash: "#overview" },
     activeTab: "overview",
@@ -19,7 +18,6 @@ function setup() {
     notify: (text) => notices.push(text),
     openDialog: (config) => { dialogs.push(config); return { close() {} }; },
     h: (tag, props, ...children) => ({ tag, props, children }),
-    $: (id) => (id === "trace-jump" ? jump : null),
     Date,
     document: {
       addEventListener: (type, fn) => { if (type === "keydown") listeners.push(fn); },
@@ -33,7 +31,7 @@ function setup() {
     for (const fn of listeners) fn({ key, shiftKey: key === "?" || !!extra.shift, metaKey: false, ctrlKey: false, altKey: false, defaultPrevented: false, target, preventDefault: () => { prevented = true; } });
     return prevented;
   };
-  return { context, press, notices, dialogs, run, jump };
+  return { context, press, notices, dialogs, run };
 }
 
 test("G then a letter goes to a page, and only within the moment after G", () => {
@@ -63,8 +61,8 @@ test("J and K open the next and previous waiting decision, in the order Decision
   assert.deepEqual(notices, ["No decision waits"]);
 });
 
-test("R runs the workflow on the canvas, or says why it cannot; / jumps to a run; ? lists the shortcuts", () => {
-  const { context, press, run, jump, dialogs, notices } = setup();
+test("R runs the workflow on the canvas, or says why it cannot; ? lists the shortcuts", () => {
+  const { context, press, run, dialogs, notices } = setup();
   press("r");
   assert.equal(run.clicks, 0, "only on Workflows");
   context.activeTab = "workflows";
@@ -74,8 +72,6 @@ test("R runs the workflow on the canvas, or says why it cannot; / jumps to a run
   press("r");
   assert.equal(run.clicks, 1);
   assert.equal(notices.at(-1), "Not started: needs the workflow saved first: a run uses a saved version");
-  assert.equal(press("/"), true);
-  assert.equal(jump.focused, 1);
   press("?");
   assert.equal(dialogs.at(-1).title, "Keyboard shortcuts");
   // Nothing fires over an open menu.
@@ -84,21 +80,6 @@ test("R runs the workflow on the canvas, or says why it cannot; / jumps to a run
   press("g"); press("o");
   assert.equal(context.location.hash, "#runs");
   assert.match(read("index.html"), /<script src="shortcuts\.js"><\/script>/);
-});
-
-test("the trace ID jump opens the run a typed ID names, from any page", () => {
-  const app = read("app.js"), html = read("index.html");
-  const context = {};
-  vm.runInNewContext(`${app.slice(app.indexOf("function traceMatch("), app.indexOf("// The top bar's trace ID jump"))}\nglobalThis.f = traceMatch;`, context);
-  const ids = ["a8a79b74-c4a3-425b-988c-13aea5d9099d", "a8a7ffff-0000-4000-8000-000000000000", "fa99a7ce-1111-4111-8111-111111111111"];
-  assert.deepEqual({ ...context.f(ids, "fa99") }, { trace: "fa99a7ce-1111-4111-8111-111111111111", count: 1 });
-  assert.deepEqual({ ...context.f(ids, "A8A7") }, { trace: "", count: 2 }, "two runs match: type more");
-  assert.deepEqual({ ...context.f(ids, "a8a79b74c4a3") }, { trace: "a8a79b74-c4a3-425b-988c-13aea5d9099d", count: 1 }, "dashes ignored");
-  assert.deepEqual({ ...context.f(ids, "a8a") }, { trace: "", count: 0 }, "too short to name a run");
-  assert.equal(context.f([], "0b9e4c4e-2222-4222-8222-222222222222").trace, "0b9e4c4e-2222-4222-8222-222222222222", "a full ID opens before the list knows it");
-  assert.match(html, /<form id="trace-jump-form" class="trace-jump" role="search">\s+<input id="trace-jump"[^>]*aria-label="Jump to a run by its trace ID"/);
-  assert.match(app, /location\.hash = `#runs\/\$\{trace\}`;/);
-  assert.match(app, /count > 1 \? `\$\{count\} runs match: type more of the ID`/);
 });
 
 test("rows are marked with Cmd/Ctrl+click, Shift+click or X, and the menu then acts on all of them", () => {
