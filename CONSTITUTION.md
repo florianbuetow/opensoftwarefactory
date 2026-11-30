@@ -10,6 +10,8 @@ We always look for minimalistic, yet extremely effective solutions. We keep the 
 
 Why: adding more features and endpoints introduces complexities that must be managed later on and create more issues and more work. The most important thing to enable us to keep moving fast is to keep things simple.
 
+We do not care about backwards compatibility in order to be able to keep the codebase simple and lean. Instead of making the code backwards compatible we aim to update code and data to be compatible with the new code.
+
 ## Everything configured is immutable
 
 Everything configured — agents, prompts, policies, skills, and workflows — is immutable. Saving a change writes the next version (`v<N>`) beside the previous one; existing versions are never overwritten.
@@ -35,6 +37,14 @@ There are no fallbacks.
 ## An error or issue is never suppressed
 
 Suppressing an error or an issue means ignoring it. No error, warning, lint finding, or failing CI check is suppressed without written permission. The underlying cause is fixed instead.
+
+## Recurring tests and checks run through `just ci` or `just e2e`
+
+Every recurring test or check that verifies a functional or non-functional requirement must run through `just ci` or `just e2e`. Cluster-dependent end-to-end tests run through `just e2e`. Outside that suite, a recurring test or check that cannot run through `just ci` is an antipattern. One-off tests and checks are exempt.
+
+## Temporary files belong in a temporary directory
+
+Never write temporary files into Git-tracked folders. Write them to an OS temporary directory or to the repository's Git-ignored `./tmp/` directory.
 
 ## The factory doesn't adapt to a model
 
@@ -69,6 +79,18 @@ Only the UI may cache data to optimize responsiveness. Backend services do not c
 ## Workflow run operations use key-based lookups
 
 All operations executed during a workflow run by the services of the factory must be key-based lookups to avoid scanning and searching. The only exception is an explicit search service. This is achieved by giving every asset a unique ID and using a key-value or blob store to store artifacts and configurations.
+
+## Never write partial data
+
+Never persist partial or in-progress data to storage. Write a record or artifact only once it is complete. For example, while a model response is being generated or streamed, do not write incremental updates to storage as tokens arrive; write the response only after generation finishes (or fails).
+
+Why: writing partial data during generation creates unnecessary storage contention and causes transient write timeouts to abort otherwise healthy runs.
+
+## Configuration is never hardcoded
+
+Configuration must never be hardcoded in code. Configuration must always be derived from configuration files.
+
+Why: hardcoded configuration makes it more difficult to debug and reduces transparency. We aim to be explicit with our configuration via config files.
 
 ## Factory configuration is mapped to the host filesystem
 
@@ -110,6 +132,8 @@ On startup, services (registry for agents and configs, connectors for repositori
 - Fail fast. See "Fail fast".
 - There are no fallbacks. See "There are no fallbacks".
 - An error or issue is never suppressed. See "An error or issue is never suppressed".
+- Recurring tests and checks run through `just ci` or `just e2e`. See "Recurring tests and checks run through `just ci` or `just e2e`".
+- Temporary files belong in a temporary directory. See "Temporary files belong in a temporary directory".
 - The factory doesn't adapt to a model. See "The factory doesn't adapt to a model".
 - The workflow is the source of truth. See "The workflow is the source of truth".
 - Every workflow leaves a trace. See "Every workflow leaves a trace".
@@ -117,6 +141,8 @@ On startup, services (registry for agents and configs, connectors for repositori
 - Services are thread safe. See "Services are thread safe".
 - Only the UI caches data. See "Only the UI caches data".
 - Workflow run operations use key-based lookups. See "Workflow run operations use key-based lookups".
+- Never write partial data. See "Never write partial data".
+- Configuration is never hardcoded. See "Configuration is never hardcoded".
 - Factory configuration is mapped to the host filesystem. See "Factory configuration is mapped to the host filesystem".
 - Evaluation judges are normal workflows. See "Evaluation judges are normal workflows".
 - Usage records are immutable; costs are derived. See "Usage records are immutable; costs are derived".
