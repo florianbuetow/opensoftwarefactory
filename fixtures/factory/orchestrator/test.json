@@ -1,6 +1,22 @@
 {
   "workflows": [
     {
+      "name": "test/team-turn-timeout",
+      "version": 1,
+      "description": "Exercise failure attribution when the lead agent times out during its team turn.",
+      "steps": [
+        { "id": "review", "service": "team", "agent": "test/echo@v1", "agents": ["test/chat@v1"], "channels": [["echo", "chat"]], "timeout": "1ms" }
+      ]
+    },
+    {
+      "name": "test/nested-team-timeout",
+      "version": 1,
+      "description": "Exercise a failing team inside a child workflow before it produces output.",
+      "steps": [
+        { "id": "check", "service": "workflow", "workflow": "test/team-turn-timeout@v1" }
+      ]
+    },
+    {
       "name": "test/one-step",
       "version": 1,
       "description": "Test workflow: one agent step. Used by the factory's own tests; runs of it are removed by the test that starts them.",
@@ -16,6 +32,39 @@
         { "id": "answer", "service": "agent", "agent": "test/echo@v1", "position": { "x": 0, "y": 40 } },
         { "id": "talk", "service": "interactive", "agent": "test/chat@v1", "depends_on": ["answer"], "position": { "x": 0, "y": 176 } },
         { "id": "after", "service": "agent", "agent": "test/echo@v1", "depends_on": ["talk"], "position": { "x": 0, "y": 312 } }
+      ]
+    },
+    {
+      "name": "test/team-inspector",
+      "version": 1,
+      "description": "Test workflow: a team whose agent definitions and channels can be inspected in the workflow editor. Used by the factory's own UI tests only.",
+      "steps": [
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/echo@v1",
+          "agents": ["test/chat@v1"],
+          "workflows": ["test/one-step@v1"],
+          "channels": [["echo", "chat"]],
+          "position": { "x": 0, "y": 40 }
+        }
+      ]
+    },
+    {
+      "name": "test/foreman-dispatch",
+      "version": 1,
+      "description": "Check that a foreman dispatches an input marker, a subagent writes it to result.txt, and the foreman collects the result.",
+      "steps": [
+        {
+          "id": "dispatch",
+          "service": "team",
+          "agent": "test/foreman@v1",
+          "agents": ["test/subagent@v1"],
+          "channels": [["foreman", "subagent"]],
+          "max_turns": 8,
+          "timeout": "5m",
+          "position": { "x": 0, "y": 40 }
+        }
       ]
     }
   ]
