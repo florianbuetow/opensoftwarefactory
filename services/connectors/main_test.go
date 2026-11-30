@@ -211,6 +211,38 @@ func TestCreatingADevPodClonesSetsUpProtectsAndLimitsTheNetwork(t *testing.T) {
 	}
 }
 
+func TestExistingPodUsesItsNamedPortsAfterConfigurationChanges(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", map[string]any{})
+	status, out := w.call("POST", "/api/devpods", map[string]any{"repository": "claims-build", "work_branch": "agent/ports", "run": "run-ports"})
+	if status != http.StatusOK {
+		t.Fatalf("create pod = %d: %v", status, out)
+	}
+	id := as[string](t, out["id"])
+	w.s.forget(id)
+	w.s.cfg.workPort = 19080
+	w.s.cfg.helperPort = 19081
+	ports := []int{}
+	w.s.podURL = func(_ string, port int) string {
+		ports = append(ports, port)
+		return w.pod.srv.URL
+	}
+	if _, err := w.s.op(t.Context(), id, "list_files", map[string]any{"path": "."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.helper(t.Context(), id, "/git", map[string]any{"args": []string{"status"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprint(ports), "[8080 8081]"; got != want {
+		t.Fatalf("resolved pod ports = %s, want %s", got, want)
+	}
+	for _, call := range w.pod.called() {
+		if strings.HasPrefix(call, "denied:") {
+			t.Fatalf("endpoint role used the wrong token: %v", w.pod.called())
+		}
+	}
+}
+
 func TestNetworkPolicyOfAnOutsideHostUsesItsAddresses(t *testing.T) {
 	w := newWorld(t)
 	policy, _ := json.Marshal(w.s.networkPolicy("abc", &repository{Name: "claims", URL: "https://github.com/acme/claims.git"}))
@@ -644,7 +676,7 @@ func TestIdleTimeAndIntervalCanBeSecondsAndHoldsCanExpire(t *testing.T) {
 	t.Setenv("DEVPOD_SWEEP_SECONDS", "0.02")
 	t.Setenv("DEVPOD_IDLE_SECONDS", "0.05")
 	t.Setenv("DEVPOD_HOLD_SECONDS", "90")
-	cfg := configFromEnv()
+	cfg := configFromEnv(testConnectorRuntime)
 	if cfg.sweep != 20*time.Millisecond || cfg.idleOverride != 50*time.Millisecond || cfg.holdTTL != 90*time.Second {
 		t.Fatalf("config = %+v", cfg)
 	}
@@ -1078,56 +1110,6 @@ func TestGitHubWithApprovalPushesAndOpensThePullRequest(t *testing.T) {
 		if ok, _, msg := w.tool(ro, "run-3", builder, tool, map[string]any{"title": "T", "body": "B"}); ok || !strings.Contains(msg, "may only read") || !strings.Contains(msg, "report_blocked") {
 			t.Fatalf("%s: ok %v: %s", tool, ok, msg)
 		}
-	}
-}
-
-func TestTheMCPServiceIsRegisteredWhenMissing(t *testing.T) {
-	w := newWorld(t)
-	var mu sync.Mutex
-	var stored []byte
-	requests, failures := []string{}, 2
-	gateway := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		switch {
-		case failures > 0:
-			failures--
-			rw.WriteHeader(503)
-		case r.Method == http.MethodGet && stored == nil:
-			rw.WriteHeader(404)
-		case r.Method == http.MethodGet:
-			_, _ = rw.Write(stored)
-		case r.Method == http.MethodPut:
-			stored, _ = io.ReadAll(r.Body)
-			_, _ = rw.Write(stored)
-		}
-	}))
-	defer gateway.Close()
-	w.s.mcpGateway = gateway.URL
-	w.s.registerUntilDone(context.Background())
-	var config struct {
-		MCPConfig struct{ Transport, URL string }
-		Allowlist []string
-		Denylist  []string
-	}
-	if err := json.Unmarshal(stored, &config); err != nil {
-		t.Fatalf("stored %q: %v", stored, err)
-	}
-	wantTools := []string{
-		"list_files", "read_file", "write_file", "edit_file", "search", "run_command", "report_blocked",
-		"push_branch", "create_pull_request", "update_pull_request", "get_pull_request", "comment_on_pull_request",
-	}
-	if config.MCPConfig.Transport != "streamable-http" || config.MCPConfig.URL != "http://tool-gateway:8080/mcp" || !reflect.DeepEqual(config.Allowlist, wantTools) || config.Denylist == nil || len(config.Denylist) != 0 {
-		t.Fatalf("config = %+v", config)
-	}
-	if want := []string{"GET /api/services/devpod", "GET /api/services/devpod", "GET /api/services/devpod", "PUT /api/services/devpod"}; !reflect.DeepEqual(requests, want) {
-		t.Fatalf("requests = %v", requests)
-	}
-	// An entry that exists is left as it is.
-	stored = []byte(`{"mcpconfig":{"transport":"streamable-http","url":"http://elsewhere/mcp"},"allowlist":["read_file"],"denylist":[]}`)
-	if created, err := w.s.register(context.Background()); err != nil || created || !strings.Contains(string(stored), "elsewhere") || len(requests) != 5 {
-		t.Fatalf("created %v, err %v, requests %v", created, err, requests)
 	}
 }
 

@@ -15,11 +15,10 @@ import (
 type factoryEvent struct {
 	ID                string    `json:"id"`
 	Type              string    `json:"type"`
-	RunID             string    `json:"run_id"`
+	TraceID           string    `json:"trace_id"`
 	ExecutionID       string    `json:"execution_id"`
 	ParentExecutionID string    `json:"parent_execution_id,omitempty"`
 	Workflow          string    `json:"workflow"`
-	TraceID           string    `json:"trace_id,omitempty"`
 	OccurredAt        time.Time `json:"occurred_at"`
 	Status            string    `json:"status"`
 	SchemaVersion     int       `json:"schema_version"`

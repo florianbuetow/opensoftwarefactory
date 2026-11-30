@@ -13,11 +13,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const (
-	maxViewerRows  = 1000
-	maxViewerBytes = 4 << 20
-)
-
 type viewerSession struct {
 	consumer    jetstream.Consumer
 	lastUsed    time.Time
@@ -56,7 +51,7 @@ func (s *service) createEventSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 503, err)
 		return
 	}
-	start := viewerStartSequence(info.State.FirstSeq, info.State.LastSeq, info.State.Msgs)
+	start := viewerStartSequence(info.State.FirstSeq, info.State.LastSeq, info.State.Msgs, s.cfg.viewerMaxRows)
 	name := "viewer-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	cfg := jetstream.ConsumerConfig{
 		Name: name, AckPolicy: jetstream.AckExplicitPolicy, InactiveThreshold: 10 * time.Minute,
@@ -86,9 +81,13 @@ func (s *service) createEventSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func viewerStartSequence(first, last, count uint64) uint64 {
-	if count > maxViewerRows {
-		return last - maxViewerRows + 1
+func viewerStartSequence(first, last, count uint64, maxRows int) uint64 {
+	if maxRows <= 0 {
+		return first
+	}
+	limit := uint64(maxRows)
+	if count > limit && last >= limit {
+		return last - limit + 1
 	}
 	return first
 }
@@ -105,7 +104,7 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 404, errors.New("viewer session not found"))
 		return
 	}
-	limit := maxViewerRows
+	limit := s.cfg.viewerMaxRows
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 {
@@ -132,7 +131,7 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 	}
 	fetchCount := limit
 	if query != "" {
-		fetchCount = maxViewerRows
+		fetchCount = s.cfg.viewerMaxRows
 	}
 	batch, err := session.consumer.Fetch(fetchCount, jetstream.FetchMaxWait(150*time.Millisecond))
 	if err != nil {
@@ -154,7 +153,7 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 		}
 		var event factoryEvent
 		if json.Unmarshal(msg.Data(), &event) == nil && (query == "" || strings.Contains(strings.ToLower(string(msg.Data())), strings.ToLower(query))) {
-			if bytesUsed+len(msg.Data()) > maxViewerBytes {
+			if bytesUsed+len(msg.Data()) > s.cfg.viewerMaxBytes {
 				stopped = true
 				_ = msg.Nak()
 				continue

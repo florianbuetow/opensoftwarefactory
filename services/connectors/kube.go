@@ -21,10 +21,12 @@ const serviceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // podInfo is what the connector service reads of a pod.
 type podInfo struct {
-	Name     string
-	Phase    string
-	IP       string
-	Deleting bool
+	Name       string
+	Phase      string
+	IP         string
+	WorkPort   int
+	HelperPort int
+	Deleting   bool
 }
 
 // cluster is the part of Kubernetes the connector service uses, all of it in the namespace
@@ -165,10 +167,29 @@ type kubePod struct {
 		Phase string `json:"phase"`
 		PodIP string `json:"podIP"`
 	} `json:"status"`
+	Spec struct {
+		Containers []struct {
+			Ports []struct {
+				Name          string `json:"name"`
+				ContainerPort int    `json:"containerPort"`
+			} `json:"ports"`
+		} `json:"containers"`
+	} `json:"spec"`
 }
 
-func (p kubePod) info() podInfo {
-	return podInfo{Name: p.Metadata.Name, Phase: p.Status.Phase, IP: p.Status.PodIP, Deleting: p.Metadata.DeletionTimestamp != ""}
+func (p *kubePod) info() podInfo {
+	info := podInfo{Name: p.Metadata.Name, Phase: p.Status.Phase, IP: p.Status.PodIP, Deleting: p.Metadata.DeletionTimestamp != ""}
+	for _, container := range p.Spec.Containers {
+		for _, port := range container.Ports {
+			switch port.Name {
+			case "tools":
+				info.WorkPort = port.ContainerPort
+			case "git":
+				info.HelperPort = port.ContainerPort
+			}
+		}
+	}
+	return info
 }
 
 func (k *kubeClient) CreatePod(ctx context.Context, pod map[string]any) error {
@@ -193,8 +214,8 @@ func (k *kubeClient) Pods(ctx context.Context, labelSelector string) ([]podInfo,
 		return nil, err
 	}
 	pods := make([]podInfo, 0, len(list.Items))
-	for _, item := range list.Items {
-		pods = append(pods, item.info())
+	for i := range list.Items {
+		pods = append(pods, list.Items[i].info())
 	}
 	return pods, nil
 }

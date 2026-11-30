@@ -192,7 +192,7 @@ func TestSkillConfigDefaults(t *testing.T) {
 	t.Setenv("SKILL_OUTPUT_MAX_LINES", "")
 	t.Setenv("SKILL_OUTPUT_MAX_BYTES", "")
 	t.Setenv("SKILL_ARGS_MAX_CHARS", "")
-	cfg := configFromEnv()
+	cfg := configFromEnv(testConnectorRuntime)
 	got := []int{cfg.skillTimeout, cfg.skillOutputLines, cfg.skillOutputBytes, cfg.skillArgsChars}
 	if want := []int{180, 1000, 10240, 1000}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("skill settings=%v want=%v", got, want)

@@ -26,8 +26,8 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 		// so that commands can use it and /tmp.
 		"env": append(token("work-token"),
 			map[string]any{"name": "HOME", "value": "/home/dev"},
-			map[string]any{"name": "PORT", "value": strconv.Itoa(workPort)}),
-		"ports": []map[string]any{{"name": "tools", "containerPort": workPort}},
+			map[string]any{"name": "PORT", "value": strconv.Itoa(s.cfg.workPort)}),
+		"ports": []map[string]any{{"name": "tools", "containerPort": s.cfg.workPort}},
 		"resources": map[string]any{
 			"requests": map[string]any{"cpu": "100m", "memory": "128Mi"},
 			"limits":   map[string]any{"cpu": "1", "memory": "1Gi"},
@@ -53,8 +53,8 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 		"imagePullPolicy": s.cfg.pullPolicy,
 		"command":         []string{"python", "/opt/devpod/githelper.py"},
 		"workingDir":      "/workspace",
-		"env":             append(token("helper-token"), map[string]any{"name": "PORT", "value": strconv.Itoa(helperPort)}),
-		"ports":           []map[string]any{{"name": "git", "containerPort": helperPort}},
+		"env":             append(token("helper-token"), map[string]any{"name": "PORT", "value": strconv.Itoa(s.cfg.helperPort)}),
+		"ports":           []map[string]any{{"name": "git", "containerPort": s.cfg.helperPort}},
 		"resources": map[string]any{
 			"requests": map[string]any{"cpu": "25m", "memory": "64Mi"},
 			"limits":   map[string]any{"cpu": "500m", "memory": "512Mi"},
@@ -111,7 +111,7 @@ func (s *service) networkPolicy(id string, repo *repository) map[string]any {
 					"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": s.cfg.factoryNamespace}},
 					"podSelector":       map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "connectors"}},
 				}},
-				"ports": []map[string]any{tcp(workPort), tcp(helperPort)},
+				"ports": []map[string]any{tcp(s.cfg.workPort), tcp(s.cfg.helperPort)},
 			}},
 			"egress": egress,
 		},

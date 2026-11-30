@@ -280,7 +280,7 @@ func newConditionalBlobs(t *testing.T) *conditionalBlobs {
 
 func newIntakeService(t *testing.T, blobs *conditionalBlobs, js *fakeJetStream, orchURL string) (*service, http.Handler) {
 	t.Helper()
-	cfg := config{registerRetry: time.Millisecond}
+	cfg := config{viewerMaxRows: testConnectorRuntime.ViewerMaxRows, viewerMaxBytes: testConnectorRuntime.ViewerMaxBytes, workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort}
 	s := newService(&cfg, slog.New(slog.DiscardHandler), http.DefaultClient, nil)
 	s.blobs = blobClient{base: blobs.srv.URL, http: http.DefaultClient}
 	s.js = js
@@ -864,31 +864,12 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
-	// loadUntilDone, seedUntilDone, registerSkillsUntilDone, registerFactoryUntilDone
+	// loadUntilDone, seedUntilDone
 	blobs := newConditionalBlobs(t)
-	var mcpCalls int
-	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mcpCalls++
-		if r.Method == http.MethodGet {
-			if mcpCalls <= 2 {
-				w.WriteHeader(500)
-				return
-			}
-			w.WriteHeader(404)
-			return
-		}
-		w.WriteHeader(200)
-	}))
-	t.Cleanup(mcpSrv.Close)
 
 	s, _ := newIntakeService(t, blobs, js, "")
-	s.mcpGateway = mcpSrv.URL
-	s.cfg.mcpURL = "http://tool-gateway:8080/mcp"
-	s.cfg.registerRetry = time.Millisecond
 	s.loadUntilDone(t.Context())
 	s.seedUntilDone(t.Context(), []repository{{Name: "demo", Kind: kindPlain, URL: "http://git:8080/demo.git", DefaultBranch: "main", IdleMinutes: 30, Credential: credentialNone}})
-	s.registerSkillsUntilDone(t.Context())
-	s.registerFactoryUntilDone(t.Context())
 
 	// Repository URL helpers
 	if h, p, err := repositoryHost("git@github.com:org/repo.git"); err != nil || h != "github.com" || p != "22" {

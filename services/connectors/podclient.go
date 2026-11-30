@@ -16,6 +16,13 @@ import (
 // whoever made the call, so it is passed on unchanged.
 type podError struct{ msg string }
 
+type podServer string
+
+const (
+	workServer   podServer = "work"
+	helperServer podServer = "helper"
+)
+
 func (e podError) Error() string { return e.msg }
 
 // commit is one commit of the work branch as git-helper reports it.
@@ -60,11 +67,14 @@ func (s *service) conn(ctx context.Context, id string) (podConn, error) {
 	if info.IP == "" {
 		return c, fmt.Errorf("dev pod %s has no address yet", id)
 	}
+	if info.WorkPort < 1 || info.HelperPort < 1 || info.WorkPort == info.HelperPort {
+		return c, fmt.Errorf("dev pod %s does not expose distinct named tools and git ports", id)
+	}
 	tokens, err := s.kube.Secret(ctx, podName(id))
 	if err != nil {
 		return c, fmt.Errorf("reading the tokens of dev pod %s: %w", id, err)
 	}
-	c = podConn{ip: info.IP, workToken: tokens["work-token"], helperToken: tokens["helper-token"]}
+	c = podConn{ip: info.IP, workToken: tokens["work-token"], helperToken: tokens["helper-token"], workPort: info.WorkPort, helperPort: info.HelperPort}
 	s.mu.Lock()
 	s.conns[id] = c
 	s.mu.Unlock()
@@ -78,7 +88,7 @@ func (s *service) forget(id string) {
 }
 
 // callPod sends one request to a server of the pod. The context limits its time.
-func (s *service) callPod(ctx context.Context, id string, port int, method, path string, in any) (status int, data []byte, err error) {
+func (s *service) callPod(ctx context.Context, id string, server podServer, method, path string, in any) (status int, data []byte, err error) {
 	c, err := s.conn(ctx, id)
 	if err != nil {
 		return 0, nil, err
@@ -91,16 +101,16 @@ func (s *service) callPod(ctx context.Context, id string, port int, method, path
 		}
 		body = bytes.NewReader(encoded)
 	}
+	port, token := c.workPort, c.workToken
+	if server == helperServer {
+		port, token = c.helperPort, c.helperToken
+	}
 	req, err := http.NewRequestWithContext(ctx, method, s.podURL(c.ip, port)+path, body)
 	if err != nil {
 		return 0, nil, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	token := c.workToken
-	if port == helperPort {
-		token = c.helperToken
 	}
 	req.Header.Set("X-Pod-Token", token)
 	resp, err := s.podHTTP.Do(req)
@@ -133,7 +143,7 @@ func (s *service) opWithin(ctx context.Context, id, name string, args any, limit
 	if name == toolRunSkillScript {
 		path = skillScriptPath
 	}
-	status, data, err := s.callPod(ctx, id, workPort, http.MethodPost, path, map[string]any{"op": name, "args": args})
+	status, data, err := s.callPod(ctx, id, workServer, http.MethodPost, path, map[string]any{"op": name, "args": args})
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +186,7 @@ func (s *service) helper(ctx context.Context, id, path string, in any) (helperRe
 	var out helperResult
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	status, data, err := s.callPod(ctx, id, helperPort, http.MethodPost, path, in)
+	status, data, err := s.callPod(ctx, id, helperServer, http.MethodPost, path, in)
 	if err != nil {
 		return out, err
 	}

@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	skillTools       = []string{"read_skill", "run_skill_script"}
 	skillPathSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	skillVersion     = regexp.MustCompile(`^v[1-9]\d*$`)
 )

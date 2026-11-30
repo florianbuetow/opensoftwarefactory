@@ -15,14 +15,11 @@ import (
 )
 
 const (
-	podPrefix   = "connectors/devpods"
-	podSelector = "app=devpod"
-	stateNew    = "creating"
-	stateReady  = "ready"
-	authorEmail = "agent@opensoftwarefactory.local"
-	workPort    = 8080
-	helperPort  = 8081
-
+	podPrefix       = "connectors/devpods"
+	podSelector     = "app=devpod"
+	stateNew        = "creating"
+	stateReady      = "ready"
+	authorEmail     = "agent@opensoftwarefactory.local"
 	phaseUnknown    = "Unknown"       // the phase of a pod the cluster did not tell
 	opPath          = "/op"           // the tool server's operations
 	skillScriptPath = "/skill-script" // the tool server's skill scripts
@@ -72,6 +69,7 @@ type devPod struct {
 // podConn is how the pod's two servers are reached.
 type podConn struct {
 	ip, workToken, helperToken string
+	workPort, helperPort       int
 }
 
 // podView is a pod as the API lists it.
@@ -579,15 +577,15 @@ func (s *service) waitReady(ctx context.Context, id string) error {
 }
 
 func (s *service) healthy(ctx context.Context, id string) error {
-	for _, port := range []int{workPort, helperPort} {
+	for _, server := range []podServer{workServer, helperServer} {
 		check, cancel := context.WithTimeout(ctx, 3*time.Second)
-		status, _, err := s.callPod(check, id, port, http.MethodGet, "/healthz", nil)
+		status, _, err := s.callPod(check, id, server, http.MethodGet, "/healthz", nil)
 		cancel()
 		if err != nil {
 			return err
 		}
 		if status != 200 {
-			return fmt.Errorf("port %d answered /healthz with status %d", port, status)
+			return fmt.Errorf("dev pod server %s answered /healthz with status %d", server, status)
 		}
 	}
 	return nil

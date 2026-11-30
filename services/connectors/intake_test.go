@@ -67,10 +67,10 @@ func TestInitiallyDisabledBindingStartsAfterCreationCheckpoint(t *testing.T) {
 }
 
 func TestViewerStartsAtLatestThousand(t *testing.T) {
-	if got := viewerStartSequence(10, 2009, 2000); got != 1010 {
+	if got := viewerStartSequence(10, 2009, 2000, testConnectorRuntime.ViewerMaxRows); got != 1010 {
 		t.Fatalf("start=%d", got)
 	}
-	if got := viewerStartSequence(10, 19, 10); got != 10 {
+	if got := viewerStartSequence(10, 19, 10, testConnectorRuntime.ViewerMaxRows); got != 10 {
 		t.Fatalf("short start=%d", got)
 	}
 }

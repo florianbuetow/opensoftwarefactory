@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,17 +33,19 @@ type config struct {
 	factoryNamespace string        // namespace of the factory services
 	image            string        // image of both containers of a dev pod
 	pullPolicy       string        // image pull policy of a dev pod
-	mcpURL           string        // URL the MCP gateway uses for the service devpod
 	sweep            time.Duration // how often idle pods are looked for
 	idleOverride     time.Duration // when > 0, replaces every repository's idle_minutes
 	holdTTL          time.Duration // when > 0, a hold ends this long after its last renewal
 	startTimeout     time.Duration // how long a new pod may take to answer
 	poll             time.Duration // pause between two looks at a starting pod
-	registerRetry    time.Duration // pause between two registration attempts
 	skillTimeout     int           // default limit for a skill script
 	skillOutputLines int           // retained lines per skill script stream
 	skillOutputBytes int           // retained bytes per skill script stream
 	skillArgsChars   int           // maximum characters in all skill call arguments
+	viewerMaxRows    int
+	viewerMaxBytes   int
+	workPort         int
+	helperPort       int
 }
 
 type service struct {
@@ -61,7 +64,6 @@ type service struct {
 	commands        map[string]cachedCommands // guarded by mu
 	registry        string
 	skillRegistry   string
-	mcpGateway      string
 	githubAPI       string
 	eventStream     string
 	orchestratorURL string
@@ -84,6 +86,16 @@ func main() {
 }
 
 func run() error {
+	configPath := flag.String("config", "/config/config.yaml", "configuration file")
+	flag.Parse()
+	rawConfig, err := loadConnectorConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	runtimeConfig, err := rawConfig.resolve()
+	if err != nil {
+		return err
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	shutdown, err := initTelemetry(context.Background())
 	if err != nil {
@@ -94,7 +106,7 @@ func run() error {
 		defer cancel()
 		_ = shutdown(ctx)
 	}()
-	cfg := configFromEnv()
+	cfg := configFromEnv(runtimeConfig)
 	kube, err := newKubeClient(env("KUBERNETES_API_URL", "https://kubernetes.default.svc"), cfg.podNamespace)
 	if err != nil {
 		return err
@@ -104,7 +116,6 @@ func run() error {
 	s.blobs = blobClient{base: strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"), http: client}
 	s.registry = strings.TrimRight(env("AGENT_REGISTRY_URL", "http://agent-registry:8080"), "/")
 	s.skillRegistry = strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/")
-	s.mcpGateway = strings.TrimRight(env("MCP_GATEWAY_URL", "http://mcp-gateway:8080"), "/")
 	s.githubAPI = strings.TrimRight(env("GITHUB_API_URL", "https://api.github.com"), "/")
 	s.orchestratorURL = strings.TrimRight(env("ORCHESTRATOR_URL", "http://orchestrator:8080"), "/")
 	s.eventStream = env("NATS_STREAM", "FACTORY_WORKFLOW_EVENTS")
@@ -133,9 +144,6 @@ func run() error {
 	}
 
 	go s.loadUntilDone(ctx)
-	go s.registerUntilDone(ctx)
-	go s.registerSkillsUntilDone(ctx)
-	go s.registerFactoryUntilDone(ctx)
 	go s.sweepLoop(ctx)
 	go s.runIntake(ctx)
 	go s.runViewerCleanup(ctx)
@@ -205,7 +213,7 @@ func newService(cfg *config, log *slog.Logger, client *http.Client, kube cluster
 	}
 }
 
-func configFromEnv() config {
+func configFromEnv(runtime connectorRuntimeConfig) config {
 	factory := os.Getenv("FACTORY_NAMESPACE")
 	if factory == "" {
 		if data, err := os.ReadFile(serviceAccountDir + "/namespace"); err == nil {
@@ -225,12 +233,14 @@ func configFromEnv() config {
 		holdTTL:          seconds("DEVPOD_HOLD_SECONDS", 0),
 		startTimeout:     seconds("DEVPOD_START_SECONDS", 180),
 		poll:             time.Second,
-		mcpURL:           env("DEVPOD_MCP_URL", "http://tool-gateway:8080/mcp"),
-		registerRetry:    5 * time.Second,
 		skillTimeout:     positiveInt("SKILL_SCRIPT_TIMEOUT_SECONDS", 180),
 		skillOutputLines: positiveInt("SKILL_OUTPUT_MAX_LINES", 1000),
 		skillOutputBytes: positiveInt("SKILL_OUTPUT_MAX_BYTES", 10240),
 		skillArgsChars:   positiveInt("SKILL_ARGS_MAX_CHARS", 1000),
+		viewerMaxRows:    runtime.ViewerMaxRows,
+		viewerMaxBytes:   runtime.ViewerMaxBytes,
+		workPort:         runtime.WorkPort,
+		helperPort:       runtime.HelperPort,
 	}
 }
 
