@@ -11,7 +11,8 @@ import pytest
 from server import build_app, load_tools, public_functions
 from starlette.testclient import TestClient
 
-TOOLS_FILE = Path(__file__).parent.parent / "tools" / "tools.py"
+TOOLS_DIR = Path(__file__).parent.parent / "tools"
+TOOLS_FILE = TOOLS_DIR / "devpod.py"
 DEVPOD_TOOLS = [
     "list_files",
     "read_file",
@@ -174,9 +175,9 @@ def test_a_long_refusal_reaches_the_model_whole(monkeypatch: pytest.MonkeyPatch)
     assert 500 < len(refusal) < 2000
     monkeypatch.setattr(factory, "connectors", fake_connectors({"ok": False, "error": refusal}, []))
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-    with TestClient(build_app(TOOLS_FILE)) as client:
+    with TestClient(build_app(TOOLS_DIR)) as client:
         client.post(
-            "/mcp",
+            "/mcp/devpod",
             headers=headers,
             json={
                 "jsonrpc": "2.0",
@@ -185,12 +186,12 @@ def test_a_long_refusal_reaches_the_model_whole(monkeypatch: pytest.MonkeyPatch)
                 "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
             },
         )
-        listed = client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).json()
+        listed = client.post("/mcp/devpod", headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).json()
         by_name = {tool["name"]: tool for tool in listed["result"]["tools"]}
         assert set(DEVPOD_TOOLS) <= set(by_name)
         assert by_name["run_command"]["inputSchema"]["required"] == ["pod", "agent", "run", "command"]
         called = client.post(
-            "/mcp",
+            "/mcp/devpod",
             headers=headers,
             json={
                 "jsonrpc": "2.0",

@@ -1,14 +1,66 @@
-"""HTTP clients for the factory services that tools call: the blobstore and the policy registry."""
+"""HTTP clients for the factory services that tools call."""
 
 import os
 import re
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
 
 SEGMENT = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+REGISTRY_SEGMENT = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+REGISTRY_VERSION = re.compile(r"^v[1-9][0-9]*$")
+WORKFLOW_SEGMENT = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+WORKFLOW_VERSION_SEGMENT = re.compile(r"^v\d+$")
+TRACE_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 TIMEOUT = 10.0
+
+
+def _parse_config_line(raw_line: str, lineno: int) -> tuple[str, int] | None:
+    line = raw_line.split("#", 1)[0].strip()
+    if not line:
+        return None
+    if ":" not in line:
+        raise ValueError(f"invalid tool-gateway config line {lineno}: {raw_line!r}")
+    key, raw_value = (part.strip() for part in line.split(":", 1))
+    if key != "max_name_depth":
+        raise ValueError(f"unknown tool-gateway configuration key {key!r}")
+    try:
+        parsed = int(raw_value, 10)
+    except ValueError as exc:
+        raise ValueError(f"tool-gateway configuration key {key!r} must be a positive integer") from exc
+    if parsed <= 0:
+        raise ValueError(f"tool-gateway configuration key {key!r} must be positive")
+    return key, parsed
+
+
+def load_config(path: str | Path | None = None) -> dict[str, int]:
+    """Load and validate the tool-gateway YAML configuration file."""
+    raw_path = str(path) if path is not None else os.environ.get("CONFIG_PATH", "").strip()
+    if not raw_path:
+        raise ValueError("CONFIG_PATH is required")
+    try:
+        text = Path(raw_path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read tool-gateway config {raw_path!r}: {exc}") from exc
+    values: dict[str, int] = {}
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        entry = _parse_config_line(raw_line, lineno)
+        if entry is None:
+            continue
+        key, parsed = entry
+        if key in values:
+            raise ValueError(f"duplicate tool-gateway configuration key {key!r}")
+        values[key] = parsed
+    if "max_name_depth" not in values:
+        raise ValueError("required tool-gateway configuration key 'max_name_depth' is missing")
+    return values
+
+
+def max_name_depth(path: str | Path | None = None) -> int:
+    """Return the configured maximum slash-separated name depth."""
+    return load_config(path)["max_name_depth"]
 
 
 class NotFoundError(LookupError):
@@ -38,6 +90,68 @@ def _raise_for_status(response: httpx.Response, what: str) -> None:
         raise NotFoundError(f"{what} not found")
     if response.is_error:
         raise RuntimeError(f"{what}: HTTP {response.status_code}: {response.text.strip()}")
+
+
+def _error_message(response: httpx.Response) -> str:
+    try:
+        payload: Any = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        data = cast(dict[str, Any], payload)
+        error = data.get("error")
+        if isinstance(error, str) and error.strip():
+            return error.strip()
+    text = response.text.strip()
+    return text or f"HTTP {response.status_code}"
+
+
+def _raise_for_write(response: httpx.Response, what: str) -> None:
+    if 400 <= response.status_code < 500:
+        raise ValueError(_error_message(response))
+    if response.is_error:
+        raise RuntimeError(f"{what}: HTTP {response.status_code}: {_error_message(response)}")
+
+
+def _check_registry_name(name: object, kind: str, depth: int | None = None) -> str:
+    limit = max_name_depth() if depth is None else depth
+    err = f"invalid {kind} name {name!r}: use up to {limit} lowercase segments of letters, digits, and dashes separated by /"
+    if not isinstance(name, str) or not name or "\n" in name:
+        raise ValueError(err)
+    parts = name.split("/")
+    if len(parts) > limit or any(
+        not REGISTRY_SEGMENT.fullmatch(part) or part == "latest" or REGISTRY_VERSION.fullmatch(part) for part in parts
+    ):
+        raise ValueError(err)
+    return name
+
+
+def _check_registry_version(version: object) -> str:
+    if not isinstance(version, str) or not REGISTRY_VERSION.fullmatch(version):
+        raise ValueError(f"invalid base_version {version!r}: expected a version such as 'v1'")
+    return version
+
+
+def _check_workflow_name(name: object, depth: int | None = None) -> str:
+    limit = max_name_depth() if depth is None else depth
+    if not isinstance(name, str) or not name or "\n" in name:
+        raise ValueError(f"invalid workflow name {name!r}: use up to {limit} segments of letters, digits, and dashes separated by /")
+    parts = name.split("/")
+    if len(parts) > limit or any(not WORKFLOW_SEGMENT.fullmatch(part) or WORKFLOW_VERSION_SEGMENT.fullmatch(part) for part in parts):
+        raise ValueError(f"invalid workflow name {name!r}: use up to {limit} segments of letters, digits, and dashes separated by /")
+    return name
+
+
+def _check_workflow_version(version: object) -> int:
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError(f"invalid workflow_version {version!r}: expected a positive integer such as 1")
+    return version
+
+
+def _check_trace_id(trace_id: object) -> str:
+    if not isinstance(trace_id, str) or not TRACE_ID_PATTERN.fullmatch(trace_id):
+        raise ValueError("trace_id must be 32 lowercase hexadecimal characters")
+    return trace_id
 
 
 class Blobstore:
@@ -146,42 +260,147 @@ class TraceEvidence:
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
 
-    def read(self, run_id: str, execution_id: str, trace_id: str = "", cursor: str = "", limit: int = 100) -> dict[str, Any]:
+    def read(self, trace_id: str, execution_id: str, cursor: str = "", limit: int = 100) -> dict[str, Any]:
         """Return one page of the spans and artifact references of a workflow execution."""
-        self._validate_scope(run_id, execution_id)
-        if trace_id and not re.fullmatch(r"[0-9a-fA-F]{32}", trace_id):
-            raise ValueError("trace_id must be a distributed trace ID")
+        self._validate_scope(trace_id, execution_id)
         if not _is_int(limit) or not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
         if len(cursor) > 2048:
             raise ValueError("cursor is too long")
         response = self.client.get(
-            "/api/evidence", params={"run_id": run_id, "execution_id": execution_id, "trace_id": trace_id, "cursor": cursor, "limit": limit}
+            "/api/evidence", params={"trace_id": trace_id, "execution_id": execution_id, "cursor": cursor, "limit": limit}
         )
         _raise_for_status(response, "trace evidence")
         page: dict[str, Any] = response.json()
         return page
 
     @staticmethod
-    def _validate_scope(run_id: str, execution_id: str) -> None:
-        if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", run_id):
-            raise ValueError("run_id must be a run UUID")
+    def _validate_scope(trace_id: str, execution_id: str) -> None:
+        if not re.fullmatch(r"[0-9a-f]{32}", trace_id):
+            raise ValueError("trace_id must be 32 lowercase hexadecimal characters")
         if not execution_id or len(execution_id) > 255 or any(ord(c) < 32 for c in execution_id):
             raise ValueError("execution_id must identify the target workflow execution")
 
-    def artifact(self, run_id: str, execution_id: str, artifact_id: str) -> dict[str, Any]:
+    def artifact(self, trace_id: str, execution_id: str, artifact_id: str) -> dict[str, Any]:
         """Return an artifact that belongs to the evidence of a workflow execution."""
-        self._validate_scope(run_id, execution_id)
+        self._validate_scope(trace_id, execution_id)
         _check_id(artifact_id)
         response = self.client.get(
-            "/api/evidence/artifact", params={"run_id": run_id, "execution_id": execution_id, "artifact_id": artifact_id}
+            "/api/evidence/artifact", params={"trace_id": trace_id, "execution_id": execution_id, "artifact_id": artifact_id}
         )
         _raise_for_status(response, "execution artifact")
         artifact: dict[str, Any] = response.json()
         return artifact
 
+    def list_workflow_traces(self, workflow_name: str, workflow_version: int) -> dict[str, Any]:
+        """Return completed execution traces for a pinned workflow version."""
+        checked_name = _check_workflow_name(workflow_name)
+        checked_version = _check_workflow_version(workflow_version)
+        try:
+            response = self.client.get("/api/evidence/traces", params={"workflow": checked_name, "workflow_version": str(checked_version)})
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"evaluation service did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"workflow traces for {checked_name!r} v{checked_version}")
+        result: dict[str, Any] = response.json()
+        return result
+
+
+class VersionedRegistry:
+    """Client for the versioned registry service (agents or skills)."""
+
+    def __init__(self, base_url: str, prefix: str, transport: httpx.BaseTransport | None = None) -> None:
+        self.prefix = prefix
+        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+
+    def _post(self, name: str, files: dict[str, Any], params: dict[str, str]) -> dict[str, Any]:
+        checked_name = _check_registry_name(name, self.prefix)
+        path = f"/{self.prefix}/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        try:
+            response = self.client.post(path, params=params, json={"files": files}, headers={"X-Creator": "tool-gateway"})
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"{self.prefix} registry did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"{self.prefix} {checked_name!r}")
+        stored: dict[str, Any] = response.json()
+        return {"name": stored["name"], "version": stored["version"]}
+
+    def create(self, name: str, files: dict[str, Any]) -> dict[str, Any]:
+        """Store the first version of a new entry; fails if the name already exists."""
+        return self._post(name, files, {"create": "true"})
+
+    def update(self, name: str, base_version: str, files: dict[str, Any]) -> dict[str, Any]:
+        """Store the next version of an existing entry when latest matches base_version."""
+        checked_version = _check_registry_version(base_version)
+        return self._post(name, files, {"base_version": checked_version})
+
+
+class Orchestrator:
+    """Client for the orchestrator service's versioned workflow API."""
+
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
+        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+
+    def _post_workflow(self, name: str, definition: object, params: dict[str, str]) -> dict[str, Any]:
+        checked_name = _check_workflow_name(name)
+        if not isinstance(definition, dict):
+            raise ValueError("definition must be a JSON object")
+        payload = cast(dict[str, Any], definition)
+        path = f"/api/workflows/{quote(checked_name, safe='')}/versions"
+        try:
+            response = self.client.post(path, params=params, json=payload, headers={"X-Creator": "tool-gateway"})
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"workflow {checked_name!r}")
+        stored: dict[str, Any] = response.json()
+        return {"name": stored["name"], "version": stored["version"]}
+
+    def create_workflow(self, name: str, definition: dict[str, Any]) -> dict[str, Any]:
+        """Store version 1 of a new workflow; fails if the name already exists."""
+        return self._post_workflow(name, definition, {"create": "true"})
+
+    def update_workflow(self, name: str, base_version: int, definition: dict[str, Any]) -> dict[str, Any]:
+        """Store the next version of an existing workflow when latest matches base_version."""
+        checked_version = _check_workflow_version(base_version)
+        return self._post_workflow(name, definition, {"base_version": str(checked_version)})
+
+    def start_workflow(self, workflow_name: str, workflow_version: int, input_artifact_id: str) -> dict[str, Any]:
+        """Start a pinned workflow version asynchronously with an existing input artifact."""
+        checked_name = _check_workflow_name(workflow_name)
+        checked_version = _check_workflow_version(workflow_version)
+        checked_input = _check_id(input_artifact_id)
+        path = f"/api/workflows/{quote(checked_name, safe='')}/runs"
+        try:
+            response = self.client.post(
+                path,
+                params={"version": str(checked_version), "input": checked_input},
+                headers={"X-Creator": "tool-gateway"},
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"workflow {checked_name!r}")
+        started: dict[str, Any] = response.json()
+        trace_id = started.get("trace_id")
+        execution_id = started.get("execution_id")
+        valid_trace = isinstance(trace_id, str) and bool(TRACE_ID_PATTERN.fullmatch(trace_id))
+        if not valid_trace or not isinstance(execution_id, str) or not execution_id:
+            raise RuntimeError("orchestrator did not return trace_id and execution_id")
+        return {"trace_id": trace_id, "execution_id": execution_id}
+
+    def workflow_status(self, trace_id: str) -> dict[str, Any]:
+        """Return the current or terminal status of a workflow run."""
+        checked_trace = _check_trace_id(trace_id)
+        try:
+            response = self.client.get(f"/api/runs/{checked_trace}")
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"workflow run {checked_trace!r}")
+        status: dict[str, Any] = response.json()
+        return status
+
 
 evidence = TraceEvidence(os.environ.get("EVALUATION_URL", "http://evaluation:8080"))
 blobstore = Blobstore(os.environ.get("BLOBSTORE_URL", "http://blobstore:8080"))
 policies = PolicyRegistry(os.environ.get("POLICY_REGISTRY_URL", "http://policy-registry:8080"))
+agents = VersionedRegistry(os.environ.get("AGENT_REGISTRY_URL", "http://agent-registry:8080"), "agents")
+skills = VersionedRegistry(os.environ.get("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "skills")
+orchestrator = Orchestrator(os.environ.get("ORCHESTRATOR_URL", "http://orchestrator:8080"))
 connectors = Connectors(os.environ.get("CONNECTORS_URL", "http://connectors:8080"))

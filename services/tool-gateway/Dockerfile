@@ -9,8 +9,8 @@ FROM python:3.13-alpine
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY server.py factory.py ./
-COPY tools/tools.py /tools/tools.py
-ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 TOOLS_PATH=/tools/tools.py PORT=8080
+COPY tools/ /tools/
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 TOOLS_DIR=/tools PORT=8080
 USER 1000:1000
 EXPOSE 8080
 ENTRYPOINT ["python", "/app/server.py"]

@@ -1,8 +1,8 @@
-"""Tools served by the tool gateway.
+"""Factory tools served by the tool gateway under the "factory" namespace.
 
 Every public function defined here (name not starting with "_") becomes an MCP
-tool. Its docstring is the description the model sees and its type hints are
-the input schema. Saving this file restarts the gateway with the new tools.
+tool at POST /mcp/factory. Its docstring is the description the model sees and
+its type hints are the input schema. Saving this file restarts the gateway.
 """
 
 import json
@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from factory import NotFoundError, blobstore, connectors, evidence, policies, valid_id
+from factory import NotFoundError, agents, blobstore, evidence, orchestrator, policies, skills, valid_id
 
 SEARCH_SECONDS = 5.0
 
@@ -26,26 +26,151 @@ else:
     JsonObject = dict
 
 
-def read_trace(run_id: str, execution_id: str, trace_id: str = "", cursor: str = "", limit: int = 100) -> JsonObject:
+def read_trace(trace_id: str, execution_id: str, cursor: str = "", limit: int = 100) -> JsonObject:
     """Read target workflow execution spans and artifact references without modifying them.
 
-    Supply the business run UUID and target execution ID from the workflow event.
-    trace_id is the optional distributed trace ID, not the business run UUID.
+    Supply the 32-hex trace_id and target execution_id from the workflow event.
     Follow next_cursor to read more. query_complete describes pagination only;
     source_status explicitly reports unknown or unavailable trace evidence.
     This tool cannot change traces, submit SQL, or access another HTTP endpoint.
     """
-    return evidence.read(run_id, execution_id, trace_id, cursor, limit)
+    return evidence.read(trace_id, execution_id, cursor, limit)
 
 
-def read_trace_artifact(run_id: str, execution_id: str, artifact_id: str) -> JsonObject:
+def read_trace_artifact(trace_id: str, execution_id: str, artifact_id: str) -> JsonObject:
     """Read an artifact only within the target workflow execution's evidence scope.
 
-    Use an artifact_id returned by read_trace. The factory verifies its run and
+    Use an artifact_id returned by read_trace. The factory verifies its trace and
     execution ownership and bounds returned content, reporting truncation.
     This operation cannot read arbitrary blob namespaces or modify artifacts.
     """
-    return evidence.artifact(run_id, execution_id, artifact_id)
+    return evidence.artifact(trace_id, execution_id, artifact_id)
+
+
+def agent_create(name: str, system_prompt: str, settings: dict[str, Any]) -> JsonObject:
+    """Create a new versioned agent definition as v1.
+
+    name is the agent name (up to four lowercase segments separated by "/").
+    system_prompt is the full system prompt text (systemprompt.md).
+    settings is the complete agent.json object, including any pinned skill
+    references. Fails if an agent with this name already exists or if the
+    definition is invalid. Returns {"name", "version"} with version "v1".
+    """
+    return agents.create(name, _agent_files(system_prompt, settings))
+
+
+def agent_update(name: str, base_version: str, system_prompt: str, settings: dict[str, Any]) -> JsonObject:
+    """Store a new version of an existing agent, preserving all previous versions.
+
+    name is the agent name. base_version is the version the caller edited (for
+    example "v1"); the update fails if the agent does not exist, if a newer
+    version already exists, or if the definition is invalid. system_prompt is
+    the full system prompt text and settings is the complete agent.json object,
+    including any pinned skill references. Returns {"name", "version"}.
+    """
+    return agents.update(name, base_version, _agent_files(system_prompt, settings))
+
+
+def skill_create(name: str, files: dict[str, str]) -> JsonObject:
+    """Create a new versioned skill as v1.
+
+    name is the skill name (up to four lowercase segments separated by "/").
+    files maps relative file paths to complete UTF-8 file contents and must
+    include "SKILL.md". Fails if a skill with this name already exists or if
+    the files are invalid. Returns {"name", "version"} with version "v1".
+    """
+    return skills.create(name, _skill_files(files))
+
+
+def skill_update(name: str, base_version: str, files: dict[str, str]) -> JsonObject:
+    """Store a new version of an existing skill, preserving all previous versions.
+
+    name is the skill name. base_version is the version the caller edited (for
+    example "v1"); the update fails if the skill does not exist, if a newer
+    version already exists, or if the files are invalid. files maps relative
+    file paths to complete UTF-8 file contents and must include "SKILL.md".
+    Returns {"name", "version"}.
+    """
+    return skills.update(name, base_version, _skill_files(files))
+
+
+def workflow_create(name: str, definition: dict[str, Any]) -> JsonObject:
+    """Create a new versioned workflow as version 1.
+
+    name is the workflow name (up to four segments separated by "/").
+    definition is the complete workflow graph, including its steps and pinned
+    agent references. Fails if a workflow with this name already exists or if
+    the definition is invalid. Returns {"name", "version"} with version 1.
+    """
+    return orchestrator.create_workflow(name, definition)
+
+
+def workflow_update(name: str, base_version: int, definition: dict[str, Any]) -> JsonObject:
+    """Store a new version of an existing workflow, preserving all previous versions.
+
+    name is the workflow name. base_version is the integer version the caller
+    edited (for example 1); the update fails if the workflow does not exist, if
+    a newer version already exists, or if the definition is invalid. definition
+    is the complete workflow graph, including its steps and pinned agent
+    references. Returns {"name", "version"}.
+    """
+    return orchestrator.update_workflow(name, base_version, definition)
+
+
+def workflow_start(workflow_name: str, workflow_version: int, input_artifact_id: str) -> JsonObject:
+    """Start a pinned workflow version asynchronously using an existing input artifact.
+
+    workflow_name is the workflow name. workflow_version is the positive integer
+    version to run. input_artifact_id is the blobstore object ID of the input
+    artifact. Returns {"trace_id", "execution_id"} as soon as the run is
+    accepted without waiting for completion. Pass trace_id to
+    workflow_get_status to check progress, or pass trace_id and execution_id to
+    read_trace to inspect execution evidence.
+    """
+    return orchestrator.start_workflow(workflow_name, workflow_version, input_artifact_id)
+
+
+def workflow_get_status(trace_id: str) -> JsonObject:
+    """Return the current or terminal status of a workflow run.
+
+    trace_id is the 32-character lowercase hexadecimal trace ID returned by
+    workflow_start. Returns the run status object including status, started,
+    finished, artifacts, and error when present. Fails if the trace ID does not
+    exist.
+    """
+    return orchestrator.workflow_status(trace_id)
+
+
+def list_workflow_traces(workflow_name: str, workflow_version: int) -> JsonObject:
+    """List completed executions of a pinned workflow version.
+
+    workflow_name is the workflow name and workflow_version is the positive
+    integer version. Returns {"traces": [{"trace_id", "execution_id",
+    "input_artifact_id"}]}, one entry per completed execution of that workflow
+    version. Pass trace_id and execution_id to read_trace to inspect an
+    execution.
+    """
+    return evidence.list_workflow_traces(workflow_name, workflow_version)
+
+
+def _agent_files(system_prompt: object, settings: object) -> dict[str, Any]:
+    if not isinstance(system_prompt, str):
+        raise ValueError("system_prompt must be a string")
+    if not isinstance(settings, dict):
+        raise ValueError("settings must be a JSON object")
+    return {"systemprompt.md": system_prompt, "agent.json": settings}
+
+
+def _skill_files(files: object) -> dict[str, str]:
+    if not isinstance(files, dict):
+        raise ValueError("files must map relative file paths to text contents")
+    entries = cast(dict[object, object], files)
+    if not all(isinstance(path, str) and isinstance(content, str) for path, content in entries.items()):
+        raise ValueError("files must map relative file paths to text contents")
+    checked = cast(dict[str, str], entries)
+    if "SKILL.md" not in checked:
+        raise ValueError('files must include "SKILL.md"')
+    return checked
 
 
 REQUIREMENT = re.compile(r"\b(must|should|shall|needs?)\b", re.IGNORECASE)
@@ -406,276 +531,6 @@ def finish_team(team: str, member: str, files: list[str], summary: str) -> str:
     finished = {"summary": summary, "files": files, "finished_at": _now()}
     blobstore.put(f"{team}/finished.json", json.dumps(finished), "tool-gateway", info.get("trace_id", ""))
     return f"Team finished. Result files: {', '.join(files)}."
-
-
-# The dev pod tools. A dev pod is a Linux sandbox that holds a clone of a Git repository in
-# /workspace, on a work branch of its own. Every tool forwards to the connector service,
-# which checks the call against the rules of the pod and of the agent. The first three
-# arguments (pod, agent, run) are filled in by the system on every call; whatever a model
-# passes for them is replaced.
-
-
-def list_files(pod: str, agent: str, run: str, path: str = ".") -> JsonObject:
-    """List the files and folders in one folder of the repository you work on.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    path is a folder relative to the repository root, for example "src" or
-    "src/panel". Leave it out to list the root. One level is listed, not the
-    folders below it; call list_files again with a sub-folder to go deeper.
-    Returns {"path", "entries": [{"name", "type": "file" or "dir", "size"}],
-    "truncated"}. Fails with a message if the folder does not exist.
-    Example: list_files(path="src").
-    """
-    return _devpod_object(pod, agent, run, "list_files", {"path": path or "."})
-
-
-def read_file(pod: str, agent: str, run: str, path: str, start_line: int = 0, end_line: int = 0) -> str:
-    """Return the text of a file of the repository you work on.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    path is the file relative to the repository root, for example
-    "src/panel.py". start_line and end_line select an inclusive range of lines,
-    counted from 1: start_line=10, end_line=20 returns lines 10 to 20. 0 means
-    open, so leaving both at 0 returns the whole file. The text is returned
-    exactly as it is in the file, without line numbers, so you can copy from it
-    into edit_file. A very long file is cut, with a note at the end that says
-    how to read the rest. Fails with a message if the file does not exist.
-    Example: read_file(path="src/panel.py").
-    """
-    args: dict[str, Any] = {"path": path}
-    if start_line:
-        args["start_line"] = start_line
-    if end_line:
-        args["end_line"] = end_line
-    result = _devpod(pod, agent, run, "read_file", args)
-    if not isinstance(result, dict):
-        return str(result)
-    answer = cast(dict[str, Any], result)
-    content: str = answer.get("content", "")
-    if not content and not answer.get("total_lines"):
-        return f"{answer.get('path', path)} is empty."
-    if answer.get("note"):
-        content = f"{content}\n[{answer['note']}]"
-    return content
-
-
-def write_file(pod: str, agent: str, run: str, path: str, content: str) -> JsonObject:
-    r"""Write a whole file in the repository you work on, creating it or replacing its content.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    path is the file relative to the repository root, for example
-    "src/panel.py"; missing folders are created. content is the complete new
-    text of the file: everything that was in the file before is gone, so to
-    change a part of a file use edit_file instead.
-    Returns {"path", "created", "bytes"}. The call is refused with a message
-    when the file is protected or a rule of this work forbids the content; the
-    message says why and what to do instead. Do not try the same change in
-    another way.
-    Example: write_file(path="notes/plan.md", content="# Plan\\n").
-    """
-    return _devpod_object(pod, agent, run, "write_file", {"path": path, "content": content})
-
-
-def edit_file(pod: str, agent: str, run: str, path: str, old_text: str, new_text: str) -> JsonObject:
-    """Replace one piece of text in a file of the repository you work on.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    path is the file relative to the repository root. old_text is the exact
-    text to replace, copied from read_file including spaces and line breaks; it
-    must occur exactly once in the file. new_text is what stands there
-    afterwards. If old_text is not found or occurs several times, nothing is
-    changed and a message says so: read the file again and pass a longer
-    old_text that matches one place.
-    Returns {"path", "replaced": 1}. The call is refused with a message when
-    the file is protected or a rule of this work forbids the new text; the
-    message says why and what to do instead.
-    Example: edit_file(path="src/panel.py", old_text="total = 0", new_text="total = 1").
-    """
-    return _devpod_object(pod, agent, run, "edit_file", {"path": path, "old_text": old_text, "new_text": new_text})
-
-
-def search(pod: str, agent: str, run: str, pattern: str, path: str = "") -> JsonObject:
-    """Search the files of the repository you work on for a regular expression.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    pattern is a regular expression, for example "def render" or
-    "payment_date". path limits the search to one folder or file, for example
-    "src"; leave it out to search the whole repository.
-    Returns {"matches": [{"path", "line", "text"}], "truncated"} with at most
-    100 matches; line is the line number, counted from 1. No match gives an
-    empty list.
-    Example: search(pattern="payment_date", path="src").
-    """
-    args: dict[str, Any] = {"pattern": pattern}
-    if path:
-        args["path"] = path
-    return _devpod_object(pod, agent, run, "search", args)
-
-
-def run_command(pod: str, agent: str, run: str, command: str, timeout_seconds: int = 0) -> JsonObject:
-    """Run one shell command in the root of the repository you work on.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    command is one command, for example "./verify.sh", "git status" or
-    "git commit -m 'Add payment date'". Only the commands your instructions
-    allow can be run; any other command is refused with a message that lists
-    the allowed ones. Run one command per call: a command that joins several
-    with ";", "&&", "||" or "|" is refused. Git is used through this tool: to
-    save your work run "git add <files>" and then "git commit -m '<message>'".
-    timeout_seconds is the time limit; 0 means the default of 120 seconds, the
-    most is 600.
-    Returns {"exit_code", "stdout", "stderr"}. exit_code 0 means the command
-    succeeded; any other value means it failed, and stdout and stderr say why.
-    Example: run_command(command="python3 -m unittest discover").
-    """
-    args: dict[str, Any] = {"command": command}
-    if timeout_seconds:
-        args["timeout_seconds"] = timeout_seconds
-    return _devpod_object(pod, agent, run, "run_command", args)
-
-
-def report_blocked(pod: str, agent: str, run: str, reason: str) -> str:
-    """Say that you cannot finish the work, and end it as blocked.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    Call this when something you may not change stops the work: a tool call
-    was refused and the task cannot be done without it, a needed service is
-    down, or the task contradicts a rule. Do not work around the obstacle.
-    reason says in one or two sentences what stops the work and what would be
-    needed to continue.
-    After this call your work ends; do not call any more tools.
-    Example: report_blocked(reason="The test service is down, so the checks cannot run.").
-    """
-    return _devpod_text(_devpod(pod, agent, run, "report_blocked", {"reason": reason}))
-
-
-def push_branch(pod: str, agent: str, run: str) -> str:
-    """Publish your commits: push the work branch to the Git host of the repository.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    It takes no arguments of your own; the branch is always the work branch
-    of this work. Commit first (run_command with "git add" and "git commit");
-    only committed changes are pushed.
-    Returns what happened. If the answer is "Recorded. A person must approve
-    before this is published.", the push happens after a person approved it:
-    you are done and need not call push_branch again. Fails with a message
-    when the repository cannot be written to.
-    Example: push_branch().
-    """
-    return _devpod_text(_devpod(pod, agent, run, "push_branch", {}))
-
-
-def create_pull_request(pod: str, agent: str, run: str, title: str, body: str) -> str:
-    """Create the pull request that offers your commits on the work branch for review.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    title is one short line that says what the change does. body is the
-    description in Markdown: what changed, why, and how it was checked.
-    Commit your changes first. There is one pull request per work; if it
-    exists already the call is refused, and you change it with
-    update_pull_request.
-    Returns what was created. If the answer is "Recorded. A person must
-    approve before this is published.", the pull request is created after a
-    person approved it: you are done.
-    Example: create_pull_request(title="Show the payment date",
-    body="Adds the payment date to the panel. Checked with ./verify.sh.").
-    """
-    return _devpod_text(_devpod(pod, agent, run, "create_pull_request", {"title": title, "body": body}))
-
-
-def update_pull_request(pod: str, agent: str, run: str, title: str = "", body: str = "") -> str:
-    """Change the title or the description of the pull request of your work.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    Pass the new title, the new body, or both; what you leave out stays as it
-    is. New commits on the work branch are picked up as well. Fails with a
-    message if there is no pull request yet.
-    Example: update_pull_request(body="Adds the payment date. Checked with ./verify.sh.").
-    """
-    args: dict[str, Any] = {}
-    if title:
-        args["title"] = title
-    if body:
-        args["body"] = body
-    return _devpod_text(_devpod(pod, agent, run, "update_pull_request", args))
-
-
-def get_pull_request(pod: str, agent: str, run: str) -> str:
-    """Return the pull request of your work: title, description, branches and comments.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    It takes no arguments of your own. Fails with a message if there is no
-    pull request yet.
-    Example: get_pull_request().
-    """
-    return _devpod_text(_devpod(pod, agent, run, "get_pull_request", {}))
-
-
-def comment_on_pull_request(pod: str, agent: str, run: str, body: str) -> str:
-    """Add a comment to the pull request of your work.
-
-    pod, agent and run are filled in by the system; do not pass them.
-    body is the text of the comment in Markdown, for example a review finding
-    or a note on what was checked. Fails with a message if there is no pull
-    request yet.
-    Example: comment_on_pull_request(body="All checks pass.").
-    """
-    return _devpod_text(_devpod(pod, agent, run, "comment_on_pull_request", {"body": body}))
-
-
-def _devpod(pod: str, agent: str, run: str, tool: str, args: dict[str, Any]) -> object:
-    """Forward a dev pod tool call to the connector service; a refusal is raised with its message."""
-    return connectors.tool(pod, tool, args, agent, run)
-
-
-def _devpod_object(pod: str, agent: str, run: str, tool: str, args: dict[str, Any]) -> JsonObject:
-    """Forward a dev pod tool call that the connector service answers with a JSON object.
-
-    The answer is passed on as it is, without a check of its type.
-    """
-    return cast(JsonObject, _devpod(pod, agent, run, tool, args))
-
-
-def _devpod_text(result: object) -> str:
-    """Return a result as text: a sentence as it is, anything else as JSON."""
-    if isinstance(result, str):
-        return result
-    return json.dumps(result, indent=1, ensure_ascii=False)
-
-
-def read_skill(pod: str, agent: str, run: str, version: str, skill: str, file: str = "SKILL.md") -> str:
-    """Read a text file from a skill carried by this agent.
-
-    pod, agent, run and version are filled in by the system; do not pass them.
-    skill is the carried skill's name. file is its relative path and defaults to
-    the root SKILL.md. Read that file before using a skill, then follow its
-    instructions to read any further files it names.
-    Example: read_skill(skill="git", file="release/SKILL.md").
-    """
-    # The connector service answers read_skill with the text of the file.
-    return cast(str, connectors.skill(pod, agent, run, version, skill, "read_skill", {"file": file}))
-
-
-def run_skill_script(
-    pod: str, agent: str, run: str, version: str, skill: str, script: str, args: list[str] | None = None, timeout_seconds: int = 0
-) -> JsonObject:
-    """Run one script from a skill carried by this agent in the run's dev pod.
-
-    pod, agent, run, version and timeout_seconds are filled in by the system; do
-    not pass them. skill names the carried skill, script is a relative path in
-    it, and args are passed directly as separate arguments without a shell.
-    The exit code and the retained ends of standard output and error are returned.
-    Example: run_skill_script(skill="git", script="release/scripts/tag.sh", args=["1.4.0"]).
-    """
-    if args is None:
-        args = []
-    # The connector service answers run_skill_script with a JSON object.
-    return cast(
-        JsonObject,
-        connectors.skill(
-            pod, agent, run, version, skill, "run_skill_script", {"script": script, "args": args, "timeout_seconds": timeout_seconds}
-        ),
-    )
 
 
 def _is_text(value: object) -> bool:

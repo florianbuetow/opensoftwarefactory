@@ -7,7 +7,7 @@ import httpx
 import pytest
 from server import load_tools
 
-TOOLS_FILE = Path(__file__).parent.parent / "tools" / "tools.py"
+TOOLS_FILE = Path(__file__).parent.parent / "tools" / "factory.py"
 
 # What a fake blobstore keeps of each PUT: the content, the creator and the trace ID, by object ID.
 type Stored = dict[str, tuple[str, str, str]]

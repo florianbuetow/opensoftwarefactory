@@ -1,17 +1,21 @@
-"""MCP tool gateway: serves the functions in a host-editable tools.py as MCP tools.
+"""MCP tool gateway: serves each host-editable Python file in /tools as an MCP namespace.
 
-The streamable HTTP transport runs stateless with JSON responses at POST /mcp,
-so every request gets one application/json JSON-RPC reply and no session ID.
-GET /healthz returns 200.
+Every non-underscore .py file in TOOLS_DIR (default /tools) becomes a namespace
+named after the file stem (for example, factory.py -> POST /mcp/factory,
+devpod.py -> POST /mcp/devpod, skills.py -> POST /mcp/skills). Every public
+module-level function defined in a file becomes an MCP tool in that namespace:
+its docstring is the description and its type hints are the input schema.
 
-At startup the file at TOOLS_PATH (default /tools/tools.py) is imported and
-every public module-level function defined in it becomes a tool: the docstring
-is the description and the type hints are the input schema. If the import
-fails, the error is logged and the server runs with zero tools.
+The streamable HTTP transport runs stateless with JSON responses at
+POST /mcp/{namespace}, so every request gets one application/json JSON-RPC reply
+and no session ID. GET /api/namespaces returns the sorted list of namespaces.
+GET /healthz returns 200 while the process is alive. GET /readyz returns 200
+only when at least one namespace file exists and every namespace imported and
+registered every public tool successfully.
 
-A background thread checks the file's modification time every 2 seconds. When
-it changes, the process logs one line and exits with code 0; Kubernetes then
-restarts the container, which loads the edited tools.
+A background thread checks the tools directory every 2 seconds. When any tool
+file is added, removed, or modified, the process logs one line and exits with
+code 0; Kubernetes then restarts the container with the updated tools.
 """
 
 import functools
@@ -23,40 +27,50 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
-from datetime import UTC, datetime
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from types import FunctionType, ModuleType
 from typing import Any
 
+import factory
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, TextContent
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
+from starlette.routing import BaseRoute, Route
 
 WATCH_INTERVAL = 2.0
 
 
 def log(level: str, msg: str, **fields: object) -> None:
     """Print one JSON log line with the time, the level, the message and the given fields."""
-    record = {"time": datetime.now(UTC).isoformat(), "level": level, "msg": msg, **fields}
+    record = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "level": level, "msg": msg, **fields}
     print(json.dumps(record, default=str), flush=True)
 
 
-def load_tools(path: Path) -> ModuleType | None:
-    """Import the tools file by path, or log the error and return None."""
+def namespace_files(tools_dir: Path) -> list[Path]:
+    """Return the sorted non-underscore .py files in tools_dir."""
+    if not tools_dir.is_dir():
+        return []
+    return sorted(p for p in tools_dir.glob("*.py") if p.is_file() and not p.name.startswith("_"))
+
+
+def load_tools(path: Path, module_name: str | None = None) -> ModuleType | None:
+    """Import one tools file by path, or log the error and return None."""
+    name = module_name or f"tool_ns_{path.stem}"
     try:
-        spec = importlib.util.spec_from_file_location("tools", path)
+        spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:
             raise ImportError(f"cannot load {path}")
         module = importlib.util.module_from_spec(spec)
-        sys.modules["tools"] = module
+        sys.modules[name] = module
         spec.loader.exec_module(module)
         return module
     except Exception as exc:
-        sys.modules.pop("tools", None)
+        sys.modules.pop(name, None)
         log("ERROR", "loading tools failed", path=str(path), error=f"{type(exc).__name__}: {exc}")
         return None
 
@@ -118,32 +132,69 @@ def reporting_errors[**P](fn: Callable[P, Any]) -> Callable[P, Any]:
     return tool
 
 
-def build_server(tools_path: Path) -> MCPServer:
-    """Return an MCP server that serves the tools file's public functions and GET /healthz."""
-    mcp = MCPServer("tool-gateway", log_level="WARNING")
-    module = load_tools(tools_path)
+def _build_namespace(path: Path) -> tuple[str, MCPServer, bool]:
+    """Load one namespace file and return (namespace, MCPServer, ready)."""
+    namespace = path.stem
+    mcp = MCPServer(f"tool-gateway-{namespace}", log_level="WARNING")
+    module = load_tools(path)
     names: list[str] = []
+    registration_failed = False
     for fn in public_functions(module) if module else []:
         try:
             mcp.add_tool(reporting_errors(fn))
             names.append(fn.__name__)
         except Exception as exc:
-            log("ERROR", "registering tool failed", tool=fn.__name__, error=f"{type(exc).__name__}: {exc}")
-    log("INFO", "tools registered", path=str(tools_path), tools=names)
+            registration_failed = True
+            log("ERROR", "registering tool failed", namespace=namespace, tool=fn.__name__, error=f"{type(exc).__name__}: {exc}")
+    ready = module is not None and not registration_failed
+    log("INFO", "tools registered", namespace=namespace, path=str(path), tools=names, ready=ready)
+    return namespace, mcp, ready
+
+
+def build_app(tools_dir: Path) -> Starlette:
+    """Return the ASGI app serving every namespace file in tools_dir."""
+    files = namespace_files(tools_dir)
+    subapps: list[Starlette] = []
+    namespaces: list[str] = []
+    all_ready = len(files) > 0
+    for path in files:
+        ns, mcp, ns_ready = _build_namespace(path)
+        all_ready = all_ready and ns_ready
+        namespaces.append(ns)
+        # The server runs in a pod and must be reachable from other pods, so it listens on all interfaces.
+        subapp = mcp.streamable_http_app(
+            streamable_http_path=f"/mcp/{ns}",
+            stateless_http=True,
+            json_response=True,
+            host="0.0.0.0",  # nosec B104
+        )
+        subapps.append(subapp)
 
     async def healthz(_: Request) -> Response:
         return Response(status_code=200)
 
-    # custom_route declares no return type; used as a decorator it would leave healthz untyped.
-    mcp.custom_route("/healthz", methods=["GET"])(healthz)
+    async def readyz(_: Request) -> Response:
+        return Response(status_code=200 if all_ready else 503)
 
-    return mcp
+    async def list_namespaces(_: Request) -> JSONResponse:
+        return JSONResponse({"namespaces": namespaces})
 
+    routes: list[BaseRoute] = [
+        Route("/healthz", healthz, methods=["GET"]),
+        Route("/readyz", readyz, methods=["GET"]),
+        Route("/api/namespaces", list_namespaces, methods=["GET"]),
+    ]
+    for subapp in subapps:
+        routes.extend(subapp.routes)
 
-def build_app(tools_path: Path) -> Starlette:
-    """Return the ASGI app: stateless streamable HTTP with JSON responses."""
-    # The server runs in a pod and must be reachable from other pods, so it listens on all interfaces.
-    return build_server(tools_path).streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")  # nosec B104
+    @asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncGenerator[None]:
+        async with AsyncExitStack() as stack:
+            for subapp in subapps:
+                await stack.enter_async_context(subapp.router.lifespan_context(subapp))
+            yield
+
+    return Starlette(routes=routes, lifespan=lifespan)
 
 
 def mtime(path: Path) -> float | None:
@@ -154,23 +205,29 @@ def mtime(path: Path) -> float | None:
         return None
 
 
-def watch(path: Path) -> None:
-    """Exit the process with code 0 once the tools file's modification time changes."""
-    initial = mtime(path)
+def directory_snapshot(tools_dir: Path) -> dict[str, float | None]:
+    """Return {filename: mtime} for all non-underscore .py files in tools_dir."""
+    return {p.name: mtime(p) for p in namespace_files(tools_dir)}
+
+
+def watch(tools_dir: Path) -> None:
+    """Exit the process with code 0 once any namespace file is added, removed, or changed."""
+    initial = directory_snapshot(tools_dir)
     while True:
         time.sleep(WATCH_INTERVAL)
-        if mtime(path) != initial:
-            log("INFO", "tools file changed, exiting for restart", path=str(path))
+        if directory_snapshot(tools_dir) != initial:
+            log("INFO", "tools directory changed, exiting for restart", path=str(tools_dir))
             os._exit(0)
 
 
 def main() -> None:
-    """Serve the tools file on PORT and exit for a restart when the file changes."""
-    tools_path = Path(os.environ.get("TOOLS_PATH", "/tools/tools.py"))
+    """Serve all namespace files in TOOLS_DIR on PORT and exit for a restart when they change."""
+    factory.load_config()
+    tools_dir = Path(os.environ.get("TOOLS_DIR", "/tools"))
     port = int(os.environ.get("PORT", "8080"))
-    app = build_app(tools_path)
-    threading.Thread(target=watch, args=(tools_path,), daemon=True).start()
-    log("INFO", "tool gateway listening", address=f"0.0.0.0:{port}", tools_path=str(tools_path))
+    app = build_app(tools_dir)
+    threading.Thread(target=watch, args=(tools_dir,), daemon=True).start()
+    log("INFO", "tool gateway listening", address=f"0.0.0.0:{port}", tools_dir=str(tools_dir))
     uvicorn.run(app, host="0.0.0.0", port=port, access_log=False, log_level="warning")  # nosec B104
 
 

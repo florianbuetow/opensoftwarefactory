@@ -9,7 +9,7 @@ import httpx
 import pytest
 from server import load_tools, public_functions, reporting_errors
 
-TOOLS_FILE = Path(__file__).parent.parent / "tools" / "tools.py"
+TOOLS_FILE = Path(__file__).parent.parent / "tools" / "skills.py"
 
 # The calls a fake connector service received: the URL path and the JSON body of each.
 type Calls = list[tuple[str, dict[str, Any]]]
