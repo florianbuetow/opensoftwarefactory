@@ -28,7 +28,7 @@ spec:
         - name: orchestrator
           image: opensoftwarefactory-orchestrator:local
           imagePullPolicy: Never
-          args: ["-seed", "/seed-root/current/orchestrator"]
+          args: ["-config", "/config/config.yaml", "-seed", "/seed-root/current/orchestrator"]
           envFrom:
             - secretRef:
                 name: factory-events-publisher
@@ -50,6 +50,9 @@ spec:
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: http://telemetry-collector:4318/v1/traces
           volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
             - name: local-seeds
               mountPath: /seed-root
               readOnly: true
@@ -83,6 +86,9 @@ spec:
               drop:
                 - ALL
       volumes:
+        - name: config
+          configMap:
+            name: orchestrator-config
         - name: local-seeds
           hostPath:
             path: /var/lib/opensoftwarefactory/seeds

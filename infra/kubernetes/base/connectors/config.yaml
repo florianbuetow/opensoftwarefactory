@@ -1,0 +1,6 @@
+event_viewer:
+  max_rows: 1000
+  max_bytes: 4194304
+devpod:
+  work_port: 8080
+  helper_port: 8081

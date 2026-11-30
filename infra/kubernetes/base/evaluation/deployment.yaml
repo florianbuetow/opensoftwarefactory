@@ -27,6 +27,7 @@ spec:
         - name: evaluation
           image: opensoftwarefactory-evaluation:local
           imagePullPolicy: Never
+          args: ["-config", "/config/config.yaml"]
           env:
             - name: EVALUATION_LOCK_PATH
               value: /state/writer.lock
@@ -43,6 +44,9 @@ spec:
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: http://telemetry-collector:4318/v1/traces
           volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
             - name: state
               mountPath: /state
             - name: observe-config
@@ -65,6 +69,9 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: config
+          configMap:
+            name: evaluation-config
         - name: state
           hostPath:
             path: /var/lib/opensoftwarefactory/evaluation

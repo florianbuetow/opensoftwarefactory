@@ -4,3 +4,7 @@ resources:
   - rbac.yaml
   - deployment.yaml
   - service.yaml
+configMapGenerator:
+  - name: factory-ui-search
+    files:
+      - search.yaml

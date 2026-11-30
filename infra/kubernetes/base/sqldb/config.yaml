@@ -1,0 +1,6 @@
+runs:
+  default_limit: 10000
+  max_limit: 10000
+measurements:
+  default_page_size: 100
+  max_page_size: 1000

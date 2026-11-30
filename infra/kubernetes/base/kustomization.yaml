@@ -9,9 +9,7 @@ resources:
   - temporal
   - blobstore
   - sqldb
-  - agent-registry
-  - policy-registry
-  - skill-registry
+  - registries
   - tool-gateway
   - mcp-gateway
   - git-host

@@ -30,12 +30,20 @@ spec:
               value: http://evaluation:8080
             - name: PORT
               value: "8080"
-            - name: TOOLS_PATH
-              value: /tools/tools.py
+            - name: TOOLS_DIR
+              value: /tools
+            - name: CONFIG_PATH
+              value: /config/config.yaml
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
             - name: POLICY_REGISTRY_URL
               value: http://policy-registry:8080
+            - name: AGENT_REGISTRY_URL
+              value: http://agent-registry:8080
+            - name: SKILL_REGISTRY_URL
+              value: http://skill-registry:8080
+            - name: ORCHESTRATOR_URL
+              value: http://orchestrator:8080
             - name: CONNECTORS_URL
               value: http://connectors:8080
           ports:
@@ -43,7 +51,7 @@ spec:
               containerPort: 8080
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             initialDelaySeconds: 2
             periodSeconds: 5
@@ -72,6 +80,9 @@ spec:
             - name: tools
               mountPath: /tools
               readOnly: true
+            - name: config
+              mountPath: /config
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -79,5 +90,8 @@ spec:
           hostPath:
             path: /tool-gateway/tools
             type: Directory
+        - name: config
+          configMap:
+            name: tool-gateway-config
         - name: tmp
           emptyDir: {}

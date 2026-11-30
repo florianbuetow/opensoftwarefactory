@@ -1,0 +1,17 @@
+metadata:
+  schema_version: 1
+http:
+  max_body_bytes: 67108864
+recalculation:
+  batch_size: 100
+pipeline:
+  default_max_turns: 40
+  max_depth: 8
+  default_max_rejections: 5
+  default_turn_timeout: 15m
+  max_nudges: 3
+  default_capacity: 16
+  default_input_timeout: 300
+  default_command_timeout: 2m
+  max_command_timeout: 10m
+  max_group_label: 80

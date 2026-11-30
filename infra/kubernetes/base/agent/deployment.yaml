@@ -26,6 +26,7 @@ spec:
           # Runs pinned agent definitions against the LLM gateway on task queue "agent".
           image: opensoftwarefactory-agent:local
           imagePullPolicy: Never
+          args: ["-config", "/config/config.yaml"]
           env:
             - name: EVALUATION_URL
               value: http://evaluation:8080
@@ -41,6 +42,8 @@ spec:
               value: http://skill-registry:8080
             - name: LLM_URL
               value: http://llm-gateway:8080/v1
+            - name: TOOL_GATEWAY_URL
+              value: http://tool-gateway:8080
             - name: MCP_GATEWAY_URL
               value: http://mcp-gateway:8080
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
@@ -48,6 +51,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -73,3 +80,7 @@ spec:
             capabilities:
               drop:
                 - ALL
+      volumes:
+        - name: config
+          configMap:
+            name: agent-config

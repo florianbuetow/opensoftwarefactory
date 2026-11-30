@@ -43,6 +43,8 @@ spec:
               value: http://llm-gateway:8080
             - name: MCP_GATEWAY_URL
               value: http://mcp-gateway:8080
+            - name: TOOL_GATEWAY_URL
+              value: http://tool-gateway:8080
             - name: EVALUATION_URL
               value: http://evaluation:8080
             - name: SQLDB_URL
@@ -90,6 +92,9 @@ spec:
               drop:
                 - ALL
           volumeMounts:
+            - name: search-config
+              mountPath: /config
+              readOnly: true
             - name: local-seeds
               mountPath: /seed-root
               readOnly: true
@@ -97,6 +102,9 @@ spec:
               mountPath: /openobserve/config
               readOnly: true
       volumes:
+        - name: search-config
+          configMap:
+            name: factory-ui-search
         - name: local-seeds
           hostPath:
             path: /var/lib/opensoftwarefactory/seeds

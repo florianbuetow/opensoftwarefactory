@@ -35,6 +35,9 @@ spec:
           volumeMounts:
             - name: state
               mountPath: /state
+            - name: config
+              mountPath: /config
+              readOnly: true
           ports:
             - name: http
               containerPort: 8080
@@ -59,3 +62,6 @@ spec:
           hostPath:
             path: /var/lib/opensoftwarefactory/sqldb
             type: Directory
+        - name: config
+          configMap:
+            name: sqldb-config

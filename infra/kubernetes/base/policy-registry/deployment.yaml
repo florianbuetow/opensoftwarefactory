@@ -44,6 +44,9 @@ spec:
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
           volumeMounts:
+            - name: registry-settings
+              mountPath: /config
+              readOnly: true
             - name: local-seeds
               mountPath: /seed-root
               readOnly: true
@@ -77,6 +80,9 @@ spec:
               drop:
                 - ALL
       volumes:
+        - name: registry-settings
+          configMap:
+            name: registry-settings
         - name: local-seeds
           hostPath:
             path: /var/lib/opensoftwarefactory/seeds

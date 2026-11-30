@@ -1,0 +1,17 @@
+runs:
+  default_limit: 50
+  max_limit: 200
+measurements:
+  default_limit: 100
+  max_limit: 1000
+artifact_preview:
+  max_bytes: 1048576
+evidence:
+  default_limit: 100
+  max_limit: 1000
+series:
+  max_hour_buckets: 10000
+projection:
+  # WARNING: changing this affects new snapshots only. Replaying an existing snapshot with a
+  # different size can skip or repeat records, so every snapshot records the size it was created with.
+  snapshot_chunk_size: 500

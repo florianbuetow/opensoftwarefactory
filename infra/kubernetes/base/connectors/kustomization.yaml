@@ -6,3 +6,7 @@ resources:
   - serviceaccount.yaml
   - deployment.yaml
   - service.yaml
+configMapGenerator:
+  - name: connectors-config
+    files:
+      - config.yaml

@@ -1,0 +1,7 @@
+search_seconds: 12
+unlimited_search_days: 90
+hour_search_seconds: 6
+hour_search_budget: 10s
+trace_search_margin: 10m
+# Allow the agent to return its own turn deadline before the UI proxy expires.
+chat_timeout: 11m
