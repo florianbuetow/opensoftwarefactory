@@ -91,8 +91,8 @@ func resolveJSONPointer(document any, pointer string) (any, bool) {
 }
 
 type extractionRequest struct {
-	ProducerRunID     string          `json:"producer_run_id"`
-	TargetRunID       string          `json:"target_run_id"`
+	ProducerTraceID   string          `json:"producer_trace_id"`
+	TargetTraceID     string          `json:"target_trace_id"`
 	TargetExecutionID string          `json:"target_execution_id"`
 	ArtifactID        string          `json:"artifact_id"`
 	AgentRef          string          `json:"agent_ref"`
@@ -127,15 +127,15 @@ const (
 )
 
 func makeExtractionIntent(req *StepRequest, agentRef string, contract OutputContract, validation string) *extractionIntent {
-	if req.TargetRunID == "" || req.TargetExecutionID == "" {
+	if req.TargetTraceID == "" || req.TargetExecutionID == "" {
 		return nil
 	}
-	producer := req.ProducerRunID
+	producer := req.ProducerTraceID
 	if producer == "" {
 		producer = req.TraceID
 	}
 	payload := extractionRequest{
-		ProducerRunID: producer, TargetRunID: req.TargetRunID, TargetExecutionID: req.TargetExecutionID,
+		ProducerTraceID: producer, TargetTraceID: req.TargetTraceID, TargetExecutionID: req.TargetExecutionID,
 		ArtifactID: req.OutputArtifact, AgentRef: agentRef, MappingVersion: agentRef, Mappings: contract.Mappings,
 	}
 	payloadData, _ := json.Marshal(payload)
@@ -170,7 +170,7 @@ func (s *Service) deliverExtraction(ctx context.Context, intent *extractionInten
 	if store, ok := s.Store.(PrefixStore); ok {
 		_ = store.Delete(durableCtx, extractionPendingPrefix+"/"+intent.ID+".json")
 	}
-	log.Info("judge extraction submitted", "artifact", intent.Request.ArtifactID, "target_run_id", intent.Request.TargetRunID, "validation", intent.Validation)
+	log.Info("judge extraction submitted", "artifact", intent.Request.ArtifactID, "target_trace_id", intent.Request.TargetTraceID, "validation", intent.Validation)
 }
 
 func (s *Service) persistExtractionIntent(ctx context.Context, intent *extractionIntent, traceID string, createPending bool) error {
@@ -354,9 +354,9 @@ func (s *Service) reconcileCompletedRunObligations(ctx context.Context, limit in
 		if json.Unmarshal(data, &record) != nil || record.Status != statusCompleted || record.ExtractionObligation == nil || record.ExtractionObligation.Status == intentDelivered {
 			continue
 		}
-		s.deliverExtraction(ctx, record.ExtractionObligation, record.RunID, s.Logger)
+		s.deliverExtraction(ctx, record.ExtractionObligation, record.TraceID, s.Logger)
 		output := strings.TrimSuffix(id, ".run.json")
-		if err := s.persistRunRecord(&record, output, Meta{Creator: "agent:" + record.Agent, TraceID: record.RunID}); err != nil {
+		if err := s.persistRunRecord(&record, output, Meta{Creator: "agent:" + record.Agent, TraceID: record.TraceID}); err != nil {
 			failures = append(failures, err.Error())
 		}
 	}

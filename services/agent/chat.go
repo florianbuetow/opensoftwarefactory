@@ -112,13 +112,6 @@ type chatError struct {
 
 func (e chatError) Error() string { return e.text }
 
-const (
-	maxChatBodyBytes = 4 << 20
-	// chatTurnTimeout bounds one message, including every model and tool call of its turn.
-	chatTurnTimeout = 10 * time.Minute
-	chatSaveTimeout = 10 * time.Second
-)
-
 var chatTabPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 // chatLocks allows one message at a time per chat log within this process.
@@ -171,7 +164,7 @@ func writeChatJSON(w http.ResponseWriter, status int, v any) {
 
 func (s *Service) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req sessionChatRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatBodyBytes)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.Settings.MaxChatBodyBytes)).Decode(&req); err != nil {
 		writeChatJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
 		return
 	}
@@ -241,14 +234,14 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 	}
 	ref := name + "@" + version
 	ctx, span := otel.Tracer("opensoftwarefactory/agent").Start(ctx, "agent.chat",
-		trace.WithAttributes(attribute.String("factory.run_id", req.TraceID), attribute.String("factory.step", req.StepID), attribute.String("factory.agent", ref)))
+		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.step", req.StepID), attribute.String("factory.agent", ref)))
 	defer span.End()
 	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, StepID: req.StepID, Agent: ref, OutputArtifact: chatID}, ref, 1)
 	ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
 	ctx = withSkills(ctx, req.Skills, req.SkillScriptTimeoutSeconds)
-	ctx, cancel := context.WithTimeout(ctx, chatTurnTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.Settings.ChatTurnTimeout)
 	defer cancel()
-	log := s.Logger.With("run_id", req.TraceID, "step", req.StepID, "agent", ref, "chat", chatID, "created_by", req.CreatedBy)
+	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "chat", chatID, "created_by", req.CreatedBy)
 	started := time.Now()
 	defer func() {
 		if retErr != nil {
@@ -335,7 +328,7 @@ func (s *Service) saveChat(ctx context.Context, chatID string, history *chatLog,
 		return err
 	}
 	// A canceled or timed-out turn is still stored.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatSaveTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.Settings.ChatSaveTimeout)
 	defer cancel()
 	if err := s.Store.Put(ctx, chatID, data, meta); err != nil {
 		return fmt.Errorf("writing chat log %q: %w", chatID, err)
@@ -353,9 +346,9 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 	if selected := skillTools(ctx, def.Tools); len(selected) > 0 {
 		eventCtx, event, eventTrace := eventSpan(ctx, &RunEvent{Kind: "tool_discovery", Started: time.Now().UTC()}, "agent.tool_discovery")
 		var err error
-		if tools, routes, err = s.discoverTools(eventCtx, selected, log); err != nil {
+		if tools, routes, err = s.discoverTools(eventCtx, selected); err != nil {
 			finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
-			return "", err
+			return "", fmt.Errorf("agent %s cannot start: %w", ref, err)
 		}
 		finishEventSpan(&event, eventTrace, statusCompleted, nil)
 		defer closeToolRoutes(routes, log)
@@ -363,13 +356,14 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 	for calls := 1; calls <= maxCalls; calls++ {
 		eventCtx, event, eventTrace := eventSpan(ctx, &RunEvent{Kind: kindModelCall, Started: time.Now().UTC()}, "agent.model_call",
 			attribute.String("gen_ai.request.model", def.Models[0]), attribute.Int("factory.turn", calls))
-		modelRequest := def.chatRequest(history.modelMessages(), tools)
+		modelRequest := def.chatRequest(history.modelMessages(), tools, s.Settings.MaxAnswerTokens)
 		inputEstimate := estimateJSONTokens(modelRequest)
 		modelEvent := TurnEvent{
 			Kind: kindModelCall, Name: "chat completion", Model: def.Models[0], Turn: calls, Started: event.Started,
 			EstimatedInputTokens: &inputEstimate, EstimationMethod: estimationMethod,
 		}
-		c, err := chat(withModelTurn(eventCtx, calls), s.HTTP, s.LLMURL, &modelRequest)
+		modelCtx := withModelTurn(eventCtx, calls)
+		c, err := chat(modelCtx, s.HTTP, s.LLMURL, &modelRequest)
 		if err != nil {
 			finishEventSpan(&event, eventTrace, statusFailed, err)
 			history.record(&modelEvent, statusFailed, err)

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -30,6 +31,16 @@ func main() {
 }
 
 func run() error {
+	configPath := flag.String("config", "/config/config.yaml", "agent service configuration file")
+	flag.Parse()
+	config, err := loadAgentConfig(*configPath)
+	if err != nil {
+		return fmt.Errorf("loading agent configuration: %w", err)
+	}
+	settings, err := config.settings()
+	if err != nil {
+		return fmt.Errorf("loading agent settings: %w", err)
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	// Load the token encoder now, so the first model call does not wait for it.
 	tokenEncoder()
@@ -46,12 +57,14 @@ func run() error {
 	}()
 	tracedHTTP := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	svc := &Service{
+		Settings:          settings,
 		Store:             HTTPStore{BaseURL: env("BLOB_URL", "http://blobstore:8080/blobs"), Client: tracedHTTP},
 		RegistryURL:       env("AGENT_REGISTRY_URL", "http://agent-registry:8080"),
 		PolicyRegistryURL: env("POLICY_REGISTRY_URL", "http://policy-registry:8080"),
 		SkillRegistryURL:  env("SKILL_REGISTRY_URL", "http://skill-registry:8080"),
 		LLMURL:            env("LLM_URL", "http://llm-gateway:8080/v1"),
 		EvaluationURL:     env("EVALUATION_URL", "http://evaluation:8080"),
+		ToolGatewayURL:    env("TOOL_GATEWAY_URL", "http://tool-gateway:8080"),
 		MCPGatewayURL:     env("MCP_GATEWAY_URL", "http://mcp-gateway:8080"),
 		HTTP:              tracedHTTP,
 		Logger:            logger,

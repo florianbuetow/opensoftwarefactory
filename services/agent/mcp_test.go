@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -47,7 +48,7 @@ func TestMCPClientInitializationSessionAndCleanup(t *testing.T) {
 		writeRPCResult(w, request.ID, `{"tools":[]}`)
 	}))
 	defer server.Close()
-	client := &mcpClient{url: server.URL, http: server.Client()}
+	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
 	if err := client.connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -74,11 +75,27 @@ func TestMCPClientRejectsWrongVersionOrMissingTools(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			writeRPCResult(w, request.ID, result)
 		}))
-		client := &mcpClient{url: server.URL, http: server.Client()}
+		client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
 		if err := client.connect(context.Background()); err == nil {
 			t.Fatalf("accepted initialize result %s", result)
 		}
 		server.Close()
+	}
+}
+
+func TestMCPClientKeepsErrorPreviewAtOneMiB(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 2<<20))
+	}))
+	defer server.Close()
+	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: 16 << 20}
+	_, err := client.listTools(context.Background())
+	if err == nil {
+		t.Fatal("non-success response was accepted")
+	}
+	if len(err.Error()) >= 2<<20 {
+		t.Fatalf("error preview was not capped: %d bytes", len(err.Error()))
 	}
 }
 
@@ -107,7 +124,7 @@ func TestMCPClientCancelsActiveCall(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := &mcpClient{url: server.URL, http: server.Client()}
+	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
 	if err := client.connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +163,44 @@ func TestModelToolNameDisambiguatesNormalizedCollisions(t *testing.T) {
 	second := modelToolName("docs/a:b", used)
 	if first == second || len(second) > 64 {
 		t.Fatalf("aliases = %q and %q", first, second)
+	}
+}
+
+func TestMCPClientEnforcesSkillResponseLimit(t *testing.T) {
+	largeText := strings.Repeat("a", 512)
+	for _, contentType := range []string{"application/json", "text/event-stream"} {
+		t.Run(contentType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					ID json.RawMessage `json:"id"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&request)
+				payload := `{"jsonrpc":"2.0","id":` + string(request.ID) + `,"result":{"content":[{"type":"text","text":"` + largeText + `"}]}}`
+				w.Header().Set("Content-Type", contentType)
+				if contentType == "text/event-stream" {
+					_, _ = io.WriteString(w, "data: "+payload+"\n\n")
+					return
+				}
+				_, _ = io.WriteString(w, payload)
+			}))
+			defer server.Close()
+
+			missingLimit := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20}
+			if _, _, err := missingLimit.callTool(context.Background(), skillScriptTool, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "max_skill_response_bytes") {
+				t.Fatalf("missing skill limit error = %v", err)
+			}
+
+			bounded := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxSkillResponseBytes: 128}
+			if _, _, err := bounded.callTool(context.Background(), skillScriptTool, json.RawMessage(`{}`)); err == nil {
+				t.Fatalf("oversized %s skill response was accepted", contentType)
+			}
+
+			within := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxSkillResponseBytes: 2048}
+			got, isErr, err := within.callTool(context.Background(), skillScriptTool, json.RawMessage(`{}`))
+			if err != nil || isErr || got != largeText {
+				t.Fatalf("within-limit %s skill response = (%q, %v, %v)", contentType, got, isErr, err)
+			}
+		})
 	}
 }
 

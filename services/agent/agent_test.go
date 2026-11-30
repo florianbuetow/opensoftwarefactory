@@ -15,31 +15,43 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
+func testAgentSettings() agentSettings {
+	return agentSettings{
+		MaxAnswerTokens: 6000, MaxChatBodyBytes: 4 << 20,
+		ChatTurnTimeout: 10 * time.Minute, ChatSaveTimeout: 10 * time.Second,
+		MaxMCPResponseBytes: 16 << 20, MaxSkillResponseBytes: 256 << 10, TeamRefusedSendsLimit: 2,
+	}
+}
+
+const docsSearchTool = "docs__search"
+
 // fakes bundles httptest servers for the registry, blobstore, LLM gateway and MCP gateway.
 type fakes struct {
 	t                *testing.T
 	svc              *Service
-	agent            string // agent.json
-	llm              []llmHandler
 	blobs            map[string][]byte
 	putMeta          map[string][2]string
 	putMetricHeaders map[string]http.Header
-	llmReqs          []map[string]any
-	llmHeads         []http.Header
-	mcpCalls         []map[string]any
-	mcpHeads         []http.Header
+	agent            string // agent.json
 	mcpFailMethod    string
 	mcpToolText      string
 	prompt           string
 	policyContent    string
 	policyVersion    string
+	llm              []llmHandler
+	llmReqs          []map[string]any
+	llmHeads         []http.Header
+	mcpCalls         []map[string]any
+	mcpHeads         []http.Header
 	policyRequests   []string
+	mcpDeletes       int
 	policyStatus     int
 	mu               sync.Mutex
 	mcpToolError     bool
@@ -195,8 +207,47 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 		if n >= len(f.llm) {
 			n = len(f.llm) - 1
 		}
-		if err := f.llm[n](w, body); err != nil {
+		target := w
+		var streamed *httptest.ResponseRecorder
+		if body["stream"] == true {
+			streamed = httptest.NewRecorder()
+			target = streamed
+		}
+		if err := f.llm[n](target, body); err != nil {
 			t.Error(err)
+		}
+		if streamed != nil {
+			for key, values := range streamed.Header() {
+				w.Header()[key] = values
+			}
+			if streamed.Code/100 != 2 {
+				w.WriteHeader(streamed.Code)
+				_, _ = w.Write(streamed.Body.Bytes())
+				return
+			}
+			var answer struct {
+				Choices []struct {
+					Message map[string]any `json:"message"`
+				} `json:"choices"`
+				Usage json.RawMessage `json:"usage"`
+			}
+			if err := json.Unmarshal(streamed.Body.Bytes(), &answer); err != nil || len(answer.Choices) == 0 {
+				t.Fatalf("stream test response: %v: %s", err, streamed.Body.String())
+			}
+			if calls, ok := answer.Choices[0].Message["tool_calls"].([]any); ok {
+				for index, call := range calls {
+					if m, ok := call.(map[string]any); ok {
+						m["index"] = index
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": answer.Choices[0].Message}}})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
+			if len(answer.Usage) > 0 {
+				_, _ = fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":%s}\n\n", answer.Usage)
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		}
 	}))
 	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +257,9 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 		}
 		session := "session-" + strings.TrimPrefix(r.URL.Path, "/mcp/")
 		if r.Method == http.MethodDelete {
+			f.mu.Lock()
+			f.mcpDeletes++
+			f.mu.Unlock()
 			if r.Header.Get("Mcp-Session-Id") != session {
 				t.Errorf("DELETE session = %q", r.Header.Get("Mcp-Session-Id"))
 			}
@@ -256,6 +310,7 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 		t.Cleanup(s.Close)
 	}
 	f.svc = &Service{
+		Settings:          testAgentSettings(),
 		Store:             HTTPStore{BaseURL: blob.URL + "/blobs", Client: http.DefaultClient},
 		RegistryURL:       registry.URL,
 		PolicyRegistryURL: policySrv.URL,
@@ -388,7 +443,7 @@ func TestProcessMissingOrMalformedRequiredPolicyFailsBeforeModel(t *testing.T) {
 }
 
 func TestProcessHappyPathWithToolCall(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1","m2"],"effort":"high","tools":["docs/search","docs/missing"],"max_turns":4,"extra":true}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1","m2"],"effort":"high","tools":["docs/search"],"max_turns":4,"extra":true}`,
 		respond(toolCallResponse), respond(finalResponse))
 	res, err := f.svc.Process(context.Background(), request())
 	if err != nil {
@@ -428,7 +483,7 @@ func TestProcessHappyPathWithToolCall(t *testing.T) {
 		t.Fatalf("request = %v", first)
 	}
 	tools := jsonList(t, first["tools"])
-	if len(tools) != 1 || jsonObject(t, jsonObject(t, tools[0])["function"])["name"] != "docs__search" {
+	if len(tools) != 1 || jsonObject(t, jsonObject(t, tools[0])["function"])["name"] != docsSearchTool {
 		t.Fatalf("tools = %v", tools)
 	}
 	msgs := jsonList(t, first["messages"])
@@ -490,7 +545,7 @@ func TestProcessHappyPathWithToolCall(t *testing.T) {
 	if artifactHeaders.Get("X-Estimated-Input-Tokens") != strconv.FormatInt(*rec.Events[1].EstimatedInputTokens, 10) {
 		t.Fatalf("artifact initial request estimate = %q, want %d", artifactHeaders.Get("X-Estimated-Input-Tokens"), *rec.Events[1].EstimatedInputTokens)
 	}
-	if rec.Status != statusCompleted || rec.Attempt != 1 || rec.TraceID != "" || rec.SpanID != "" || len(rec.Events) != 4 {
+	if rec.Status != statusCompleted || rec.Attempt != 1 || rec.TraceID != "t1" || rec.SpanID != "" || len(rec.Events) != 4 {
 		t.Fatalf("record observability = status %q attempt %d trace/span %q/%q events %+v", rec.Status, rec.Attempt, rec.TraceID, rec.SpanID, rec.Events)
 	}
 	if _, ok := f.blobs["runs/t1/plan.attempt-1.run.json"]; !ok {
@@ -500,6 +555,22 @@ func TestProcessHappyPathWithToolCall(t *testing.T) {
 		if headers.Get("X-Trace-Id") != "t1" || headers.Get("X-Step-Id") != "plan" || headers.Get("X-Agent-Ref") != intakeRef || !regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`).MatchString(headers.Get("Traceparent")) {
 			t.Fatalf("correlation headers = %v", headers)
 		}
+	}
+}
+
+func TestProcessFailsBeforeModelCallWhenConfiguredToolIsMissing(t *testing.T) {
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/missing"]}`,
+		respond(finalResponse))
+
+	_, err := f.svc.Process(context.Background(), request())
+	if err == nil || !strings.Contains(err.Error(), `agent intake@v1 cannot start: configured tool "docs/missing" is not offered by the MCP gateway`) {
+		t.Fatalf("error = %v", err)
+	}
+	if len(f.llmReqs) != 0 {
+		t.Fatalf("model requests = %d, want 0", len(f.llmReqs))
+	}
+	if f.mcpDeletes != 1 {
+		t.Fatalf("MCP session deletes = %d, want 1", f.mcpDeletes)
 	}
 }
 
@@ -889,5 +960,63 @@ func TestStoredMaxRetriesStillLimitsTheTurns(t *testing.T) {
 	}
 	if len(f.llmReqs) != 2 {
 		t.Fatalf("model calls = %d", len(f.llmReqs))
+	}
+}
+
+func TestDiscoverToolsRoutesFactoryToToolGatewayAndExternalToMCPGateway(t *testing.T) {
+	var toolGatewayPaths []string
+	toolSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		toolGatewayPaths = append(toolGatewayPaths, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodGet && r.URL.Path == "/api/namespaces" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"namespaces":["factory"]}`))
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			ID     json.RawMessage `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"read_trace","description":"Read a trace","inputSchema":{"type":"object"}}]}}`, req.ID)
+		}
+	}))
+	defer toolSrv.Close()
+
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["factory/read_trace","docs/search"]}`, respond(finalResponse))
+	f.svc.ToolGatewayURL = toolSrv.URL
+	tools, routes, err := f.svc.discoverTools(context.Background(), []string{"factory/read_trace", "docs/search"})
+	if err != nil {
+		t.Fatalf("discoverTools: %v", err)
+	}
+	defer closeToolRoutes(routes, slog.New(slog.DiscardHandler))
+	if len(tools) != 2 {
+		t.Fatalf("tools = %d, want 2", len(tools))
+	}
+	if !strings.HasPrefix(routes["factory__read_trace"].client.url, toolSrv.URL+"/mcp/factory") {
+		t.Fatalf("factory route url = %q, want prefix %q", routes["factory__read_trace"].client.url, toolSrv.URL+"/mcp/factory")
+	}
+	if !strings.HasPrefix(routes["docs__search"].client.url, f.svc.MCPGatewayURL+"/mcp/docs") {
+		t.Fatalf("docs route url = %q, want prefix %q", routes["docs__search"].client.url, f.svc.MCPGatewayURL+"/mcp/docs")
+	}
+	if len(toolGatewayPaths) == 0 || toolGatewayPaths[0] != "GET /api/namespaces" {
+		t.Fatalf("toolGatewayPaths = %v", toolGatewayPaths)
+	}
+	// Missing tool in a tool-gateway namespace fails fast with a clear message.
+	if _, _, err := f.svc.discoverTools(context.Background(), []string{"factory/missing"}); err == nil || !strings.Contains(err.Error(), `configured tool "factory/missing" is not offered by the tool gateway`) {
+		t.Fatalf("missing factory tool err = %v", err)
+	}
+	// Failing /api/namespaces fails fast.
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", http.StatusServiceUnavailable) }))
+	defer badSrv.Close()
+	f.svc.ToolGatewayURL = badSrv.URL
+	if _, _, err := f.svc.discoverTools(context.Background(), []string{"factory/read_trace"}); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("namespaces failure err = %v", err)
 	}
 }

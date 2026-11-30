@@ -33,8 +33,8 @@ type StepRequest struct {
 	StepID            string `json:"step_id"`
 	Agent             string `json:"agent,omitempty"`
 	OutputArtifact    string `json:"output_artifact"`
-	ProducerRunID     string `json:"producer_run_id,omitempty"`
-	TargetRunID       string `json:"target_run_id,omitempty"`
+	ProducerTraceID   string `json:"producer_trace_id,omitempty"`
+	TargetTraceID     string `json:"target_trace_id,omitempty"`
 	TargetExecutionID string `json:"target_execution_id,omitempty"`
 	ExecutionID       string `json:"execution_id,omitempty"`
 	ParentExecutionID string `json:"parent_execution_id,omitempty"`
@@ -117,17 +117,13 @@ const (
 // and the model continues with its answer.
 const noThinking = "<think>\n\n</think>\n\n"
 
-// maxAnswerTokens limits one model answer. A small local model sometimes does not stop; without
-// a limit one such answer holds a step until its timeout.
-const maxAnswerTokens = 6000
-
 // jsonTypeObject is the JSON schema type of the one object an agent with an output contract answers with.
 const jsonTypeObject = "object"
 
 // chatRequest builds the model request of this agent for the given conversation. With the
 // effort "none" the model is asked not to think first: no reasoning_effort is sent and the
 // conversation ends with an empty thinking block.
-func (d *Definition) chatRequest(messages, tools []any) chatRequest {
+func (d *Definition) chatRequest(messages, tools []any, maxAnswerTokens int) chatRequest {
 	// An agent with an output contract answers with one JSON object. It asks for it with a JSON
 	// schema that accepts any object: the OpenAI API and compatible servers take it, while LM
 	// Studio refuses the older format json_object with 400 ("'response_format.type' must be
@@ -164,7 +160,6 @@ type RunRecord struct {
 	Error                 string            `json:"error,omitempty"`
 	TraceID               string            `json:"trace_id,omitempty"`
 	SpanID                string            `json:"span_id,omitempty"`
-	RunID                 string            `json:"run_id,omitempty"`
 	ExecutionID           string            `json:"execution_id,omitempty"`
 	ParentExecutionID     string            `json:"parent_execution_id,omitempty"`
 	ActivityID            string            `json:"activity_id,omitempty"`
@@ -312,7 +307,7 @@ func setCorrelationHeaders(req *http.Request) {
 // eventSpan starts the span of an event and returns a copy of the event with the span's IDs.
 func eventSpan(ctx context.Context, event *RunEvent, spanName string, attrs ...attribute.KeyValue) (context.Context, RunEvent, trace.Span) {
 	if c, ok := ctx.Value(correlationKey{}).(correlation); ok {
-		attrs = append(attrs, attribute.String("factory.run_id", c.traceID))
+		attrs = append(attrs, attribute.String("factory.trace_id", c.traceID))
 		if c.executionID != "" {
 			attrs = append(attrs, attribute.String("factory.execution_id", c.executionID))
 		}
@@ -455,10 +450,12 @@ type Service struct {
 	SkillRegistryURL      string
 	LLMURL                string
 	EvaluationURL         string
+	ToolGatewayURL        string
 	MCPGatewayURL         string
 	HTTP                  *http.Client
 	Logger                *slog.Logger
 	reconcileDirs         []string
+	Settings              agentSettings
 	reconcileMu           sync.Mutex
 	intentReconcileOffset int
 }
@@ -499,11 +496,11 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		executionID = activity.GetInfo(ctx).WorkflowExecution.RunID
 	}
 	ctx, processSpan := otel.Tracer("opensoftwarefactory/agent").Start(ctx, "agent.process",
-		trace.WithAttributes(attribute.String("factory.run_id", req.TraceID), attribute.String("factory.execution_id", executionID), attribute.String("factory.parent_execution_id", req.ParentExecutionID), attribute.String("factory.step", req.StepID), attribute.String("factory.agent", req.Agent)))
+		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.execution_id", executionID), attribute.String("factory.parent_execution_id", req.ParentExecutionID), attribute.String("factory.step", req.StepID), attribute.String("factory.agent", req.Agent)))
 	defer processSpan.End()
 	started := time.Now().UTC()
 	attempt := attemptOf(ctx)
-	record := RunRecord{Agent: req.Agent, Started: started, Attempt: attempt, Status: statusRunning, Messages: []any{}, RunID: req.TraceID}
+	record := RunRecord{Agent: req.Agent, Started: started, Attempt: attempt, Status: statusRunning, Messages: []any{}, TraceID: req.TraceID}
 	record.ExecutionID, record.ParentExecutionID, record.ActivityAttempt = executionID, req.ParentExecutionID, attempt
 	if activity.IsActivity(ctx) {
 		record.ActivityID = activity.GetInfo(ctx).ActivityID
@@ -513,8 +510,8 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		record.TraceID, record.SpanID = sc.TraceID().String(), sc.SpanID().String()
 	}
 	meta := Meta{Creator: "agent:" + req.Agent, TraceID: req.TraceID}
-	log := s.Logger.With("run_id", req.TraceID, "step", req.StepID, "agent", req.Agent,
-		"attempt", attempt, "trace_id", record.TraceID, "span_id", record.SpanID)
+	log := s.Logger.With("trace_id", record.TraceID, "step", req.StepID, "agent", req.Agent,
+		"attempt", attempt, "span_id", record.SpanID)
 	if previous, ok := s.resumeCompletedExtraction(ctx, req, log); ok {
 		return previous, nil
 	}
@@ -565,8 +562,8 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	ctx = withSkills(ctx, req.Skills, req.SkillScriptTimeoutSeconds)
 	record.Agent = ref
 	meta.Creator = "agent:" + ref
-	log = s.Logger.With("run_id", req.TraceID, "step", req.StepID, "agent", ref,
-		"attempt", attempt, "trace_id", record.TraceID, "span_id", record.SpanID)
+	log = s.Logger.With("trace_id", record.TraceID, "step", req.StepID, "agent", ref,
+		"attempt", attempt, "span_id", record.SpanID)
 
 	prompt, def, err := s.loadAgent(ctx, name, version)
 	if err != nil {
@@ -660,10 +657,10 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		if checkpointErr := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log); checkpointErr != nil {
 			return StepResult{}, checkpointErr
 		}
-		if tools, routes, err = s.discoverTools(eventCtx, selected, log); err != nil {
+		if tools, routes, err = s.discoverTools(eventCtx, selected); err != nil {
 			record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
 			_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
-			return StepResult{}, err
+			return StepResult{}, fmt.Errorf("agent %s cannot start: %w", req.Agent, err)
 		}
 		record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusCompleted, nil)
 		if err := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log); err != nil {
@@ -687,7 +684,7 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		calls++
 		record.ModelCalls = calls
 		record.Messages = messages
-		modelRequest := def.chatRequest(messages, tools)
+		modelRequest := def.chatRequest(messages, tools, s.Settings.MaxAnswerTokens)
 		inputEstimate := estimateJSONTokens(modelRequest)
 		eventCtx, event, eventTrace := eventSpan(ctx, &RunEvent{Kind: kindModelCall, Name: "chat completion", Model: def.Models[0], Turn: calls, Status: statusRunning, Started: time.Now().UTC(), Inputs: inputArtifacts(req), EstimatedInputTokens: &inputEstimate, EstimationMethod: estimationMethod}, "agent.model_call", attribute.String("gen_ai.request.model", def.Models[0]), attribute.Int("factory.turn", calls))
 		record.Events = append(record.Events, event)
@@ -1068,8 +1065,45 @@ func modelToolName(ref string, used map[string]string) string {
 	return alias + "_" + sum
 }
 
-// discoverTools asks each selected gateway service for its policy-filtered tools.
-func (s *Service) discoverTools(ctx context.Context, selected []string, log *slog.Logger) (tools []any, routes map[string]toolRoute, err error) {
+func (s *Service) toolGatewayNamespaces(ctx context.Context) (map[string]bool, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.ToolGatewayURL), "/")
+	if base == "" {
+		return nil, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/namespaces", http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("requesting tool gateway namespaces: %w", err)
+	}
+	client := s.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("listing tool gateway namespaces: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("listing tool gateway namespaces: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var payload struct {
+		Namespaces []string `json:"namespaces"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("decoding tool gateway namespaces: %w", err)
+	}
+	namespaces := make(map[string]bool, len(payload.Namespaces))
+	for _, ns := range payload.Namespaces {
+		if ns != "" {
+			namespaces[ns] = true
+		}
+	}
+	return namespaces, nil
+}
+
+// discoverTools asks tool-gateway for built-in factory namespaces and mcp-gateway for external MCP services.
+func (s *Service) discoverTools(ctx context.Context, selected []string) (tools []any, routes map[string]toolRoute, err error) {
 	byServer := map[string][]configuredTool{}
 	seenRef := map[string]bool{}
 	for _, ref := range selected {
@@ -1087,6 +1121,10 @@ func (s *Service) discoverTools(ctx context.Context, selected []string, log *slo
 		servers = append(servers, server)
 	}
 	sort.Strings(servers)
+	factoryNamespaces, nsErr := s.toolGatewayNamespaces(ctx)
+	if nsErr != nil {
+		return nil, nil, nsErr
+	}
 	routes = map[string]toolRoute{}
 	aliases := map[string]string{}
 	clients := []*mcpClient{}
@@ -1095,9 +1133,20 @@ func (s *Service) discoverTools(ctx context.Context, selected []string, log *slo
 			_ = client.close()
 		}
 	}
-	base := strings.TrimRight(s.MCPGatewayURL, "/")
+	toolBase := strings.TrimRight(s.ToolGatewayURL, "/")
+	mcpBase := strings.TrimRight(s.MCPGatewayURL, "/")
 	for _, server := range servers {
-		client := &mcpClient{url: base + "/mcp/" + url.PathEscape(server), service: server, http: s.HTTP}
+		base, gatewayLabel := mcpBase, "the MCP gateway"
+		if factoryNamespaces[server] {
+			base, gatewayLabel = toolBase, "the tool gateway"
+		}
+		client := &mcpClient{
+			url:                   base + "/mcp/" + url.PathEscape(server),
+			service:               server,
+			http:                  s.HTTP,
+			maxResponseBytes:      s.Settings.MaxMCPResponseBytes,
+			maxSkillResponseBytes: s.Settings.MaxSkillResponseBytes,
+		}
 		clients = append(clients, client)
 		if connectErr := client.connect(ctx); connectErr != nil {
 			closeClients()
@@ -1114,16 +1163,11 @@ func (s *Service) discoverTools(ctx context.Context, selected []string, log *slo
 				available[tool.Name] = tool
 			}
 		}
-		used := false
 		for _, selection := range byServer[server] {
 			tool, ok := available[selection.name]
 			if !ok {
-				if server == skillsService {
-					closeClients()
-					return nil, nil, fmt.Errorf("required skill tool %q is not offered by the MCP gateway", selection.ref)
-				}
-				log.Warn("configured tool not offered by MCP gateway", "tool", selection.ref)
-				continue
+				closeClients()
+				return nil, nil, fmt.Errorf("configured tool %q is not offered by %s", selection.ref, gatewayLabel)
 			}
 			alias := modelToolName(selection.ref, aliases)
 			aliases[alias] = selection.ref
@@ -1141,10 +1185,6 @@ func (s *Service) discoverTools(ctx context.Context, selected []string, log *slo
 				"name": alias, "description": tool.Description, "parameters": params,
 			}})
 			routes[alias] = toolRoute{client: client, server: server, name: selection.name}
-			used = true
-		}
-		if !used {
-			_ = client.close()
 		}
 	}
 	return tools, routes, nil

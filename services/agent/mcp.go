@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"mime"
 	"net/http"
 	"strings"
@@ -27,12 +26,14 @@ const (
 )
 
 type mcpClient struct {
-	url         string
-	service     string
-	http        *http.Client
-	session     string
-	nextID      atomic.Uint64
-	initialized bool
+	url                   string
+	service               string
+	http                  *http.Client
+	session               string
+	nextID                atomic.Uint64
+	initialized           bool
+	maxResponseBytes      int
+	maxSkillResponseBytes int
 }
 
 type mcpTool struct {
@@ -133,6 +134,9 @@ func (c *mcpClient) callTool(ctx context.Context, name string, args json.RawMess
 }
 
 func (c *mcpClient) call(ctx context.Context, method string, params map[string]any) (result json.RawMessage, err error) {
+	if c.maxResponseBytes <= 0 {
+		return nil, errors.New("max_mcp_response_bytes is required and must be greater than zero")
+	}
 	id := json.RawMessage(fmt.Sprint(c.nextID.Add(1)))
 	payload := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
 	resp, err := c.post(ctx, payload)
@@ -148,19 +152,19 @@ func (c *mcpClient) call(ctx context.Context, method string, params map[string]a
 		return nil, fmt.Errorf("mcp gateway: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	skillCall := c.service == skillsService && method == mcpToolsCall
+	limit := c.maxResponseBytes
+	if skillCall {
+		if c.maxSkillResponseBytes <= 0 {
+			return nil, errors.New("max_skill_response_bytes is required and must be greater than zero")
+		}
+		limit = c.maxSkillResponseBytes
+	}
 	var msg *rpcMessage
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/event-stream" {
-		limit := 16 << 20
-		if skillCall {
-			limit = math.MaxInt
-		}
 		msg, err = nextEvent(resp.Body, id, limit)
 	} else {
 		msg = &rpcMessage{}
-		var body io.Reader = resp.Body
-		if !skillCall {
-			body = io.LimitReader(body, 16<<20)
-		}
+		body := io.LimitReader(resp.Body, int64(limit))
 		err = json.NewDecoder(body).Decode(msg)
 	}
 	if err != nil {
@@ -254,7 +258,7 @@ func (c *mcpClient) close() (err error) {
 
 func nextEvent(r io.Reader, id json.RawMessage, limit int) (*rpcMessage, error) {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), limit)
+	sc.Buffer(make([]byte, min(64*1024, limit)), limit)
 	var data []string
 	flush := func() (*rpcMessage, error) {
 		if len(data) == 0 {

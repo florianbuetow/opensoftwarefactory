@@ -12,6 +12,7 @@ import (
 const (
 	teamPath         = "teams/t1/build"
 	teamMemberID     = teamPath + "/members/lead.json"
+	teamActivityID   = teamPath + "/activity/lead.json"
 	leadMember       = "lead"
 	coderMember      = "coder"
 	coderLeadChannel = "coder--lead"
@@ -78,6 +79,9 @@ func TestTeamTurnFirstTurnDeliversUnreadOldestFirst(t *testing.T) {
 	}
 	if len(messages) != 5 || messages[0]["role"] != roleSystem || messages[4]["role"] != roleAssistant {
 		t.Fatalf("messages = %v", messages)
+	}
+	if _, ok := f.blobs[teamActivityID]; ok {
+		t.Fatalf("partial team activity blob should not be written: %s", f.blobs[teamActivityID])
 	}
 	for i, want := range []string{
 		"[Message from workflow on channel lead--workflow]\nBuild a parser.",
@@ -206,6 +210,9 @@ func TestTeamTurnToolRoundCountsModelCalls(t *testing.T) {
 	}
 	if _, messages := storedMember(t, f, teamMemberID); len(messages) != 7 || messages[5]["role"] != roleTool {
 		t.Fatalf("messages = %v", messages)
+	}
+	if _, ok := f.blobs[teamActivityID]; ok {
+		t.Fatalf("partial team activity blob should not be written: %s", f.blobs[teamActivityID])
 	}
 	for i, c := range f.mcpCalls {
 		if h := f.mcpHeads[i]; c["method"] == mcpToolsCall && (h.Get("X-Trace-Id") != "t1" || h.Get("X-Step-Id") != "build" || h.Get("X-Agent-Ref") != intakeRef) {
@@ -419,7 +426,7 @@ func TestTeamTurnAutoReplyNeedsTheSendMessageTool(t *testing.T) {
 	}
 	f = teamFakes(t, teamToolsJSON, respond(finalResponse))
 	factoryMCP(t, f, false)
-	if _, err := f.svc.TeamTurn(context.Background(), coderTurn()); err == nil || !strings.Contains(err.Error(), "factory/send_message is not available") {
+	if _, err := f.svc.TeamTurn(context.Background(), coderTurn()); err == nil || !strings.Contains(err.Error(), `agent intake@v1 cannot start: configured tool "factory/send_message" is not offered by the MCP gateway`) {
 		t.Fatalf("gateway without the tool: %v", err)
 	}
 }

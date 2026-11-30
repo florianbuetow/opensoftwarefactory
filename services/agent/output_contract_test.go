@@ -48,8 +48,8 @@ func TestJudgeOutputStoredThenExtractionSubmitted(t *testing.T) {
 	defer eval.Close()
 	f.svc.EvaluationURL = eval.URL
 	req := request()
-	req.ProducerRunID = "producer"
-	req.TargetRunID = targetRun
+	req.ProducerTraceID = "producer"
+	req.TargetTraceID = targetRun
 	req.TargetExecutionID = "target-exec"
 	if _, err := f.svc.Process(context.Background(), req); err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestJudgeOutputStoredThenExtractionSubmitted(t *testing.T) {
 	if inner, _ := schema["schema"].(map[string]any); !ok || format["type"] != "json_schema" || inner["type"] != jsonTypeObject {
 		t.Fatalf("response format %v", f.llmReqs[0]["response_format"])
 	}
-	if extraction.ProducerRunID != "producer" || extraction.TargetRunID != targetRun || extraction.TargetExecutionID != "target-exec" || extraction.ArtifactID != planArtifact || extraction.AgentRef != intakeRef || extraction.MappingVersion != intakeRef || len(extraction.Mappings) != 2 {
+	if extraction.ProducerTraceID != "producer" || extraction.TargetTraceID != targetRun || extraction.TargetExecutionID != "target-exec" || extraction.ArtifactID != planArtifact || extraction.AgentRef != intakeRef || extraction.MappingVersion != intakeRef || len(extraction.Mappings) != 2 {
 		t.Fatalf("extraction %+v", extraction)
 	}
 }
@@ -78,7 +78,7 @@ func TestInvalidJudgeOutputIsPreservedWithoutPaidRerun(t *testing.T) {
 	defer eval.Close()
 	f.svc.EvaluationURL = eval.URL
 	req := request()
-	req.TargetRunID = targetRun
+	req.TargetTraceID = targetRun
 	req.TargetExecutionID = "exec"
 	if _, err := f.svc.Process(context.Background(), req); err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestCancellationAfterArtifactDoesNotLoseExtractionOrRerun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.svc.Store = cancelAfterArtifactStore{Store: f.svc.Store, artifact: planArtifact, cancel: cancel}
 	req := request()
-	req.TargetRunID = targetRun
+	req.TargetTraceID = targetRun
 	req.TargetExecutionID = "exec"
 	if _, err := f.svc.Process(ctx, req); err != nil {
 		t.Fatal(err)
@@ -194,8 +194,8 @@ func TestPeriodicRunReconciliationDeliversObligationWithoutPaidCall(t *testing.T
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
 	f.svc.EvaluationURL = eval.URL
-	intent := &extractionIntent{ID: "from-run", Request: extractionRequest{ProducerRunID: "producer", TargetRunID: targetRun, TargetExecutionID: "exec", ArtifactID: planArtifact, AgentRef: intakeRef, MappingVersion: intakeRef}, Status: intentPending, CreatedAt: time.Now(), UpdatedAt: time.Now()}
-	record := RunRecord{Agent: intakeRef, RunID: "producer", Attempt: 1, Status: statusCompleted, ExtractionObligation: intent}
+	intent := &extractionIntent{ID: "from-run", Request: extractionRequest{ProducerTraceID: "producer", TargetTraceID: targetRun, TargetExecutionID: "exec", ArtifactID: planArtifact, AgentRef: intakeRef, MappingVersion: intakeRef}, Status: intentPending, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	record := RunRecord{Agent: intakeRef, TraceID: "producer", Attempt: 1, Status: statusCompleted, ExtractionObligation: intent}
 	data, _ := json.Marshal(record)
 	f.mu.Lock()
 	f.blobs[planArtifact] = []byte(`{"score":1}`)

@@ -98,13 +98,13 @@ func checkToolRoundEvents(t *testing.T, events []TurnEvent) {
 	if first.Usage == nil || valueOf(first.Usage.PromptTokens) != 10 || valueOf(first.Usage.CompletionTokens) != 5 || valueOf(first.Usage.TotalTokens) != 15 {
 		t.Fatalf("first model call usage = %+v", first.Usage)
 	}
-	if tool.Kind != kindToolCall || tool.Name != "docs__search" || tool.Turn != 1 || tool.Status != statusCompleted || tool.Model != "" || tool.Usage != nil {
+	if tool.Kind != kindToolCall || tool.Name != docsSearchTool || tool.Turn != 1 || tool.Status != statusCompleted || tool.Model != "" || tool.Usage != nil {
 		t.Fatalf("tool call = %+v", tool)
 	}
 	if want := estimateTokens("found 3 hits"); tool.EstimatedOutputTokens == nil || *tool.EstimatedOutputTokens != want {
 		t.Fatalf("tool output estimate = %v, want %d", tool.EstimatedOutputTokens, want)
 	}
-	if want := estimateJSONTokens(map[string]string{"name": "docs__search", "arguments": `{"q":"auth"}`}); *tool.EstimatedInputTokens != want {
+	if want := estimateJSONTokens(map[string]string{"name": docsSearchTool, "arguments": `{"q":"auth"}`}); *tool.EstimatedInputTokens != want {
 		t.Fatalf("tool input estimate = %d, want %d", *tool.EstimatedInputTokens, want)
 	}
 	if last.Kind != kindModelCall || last.Turn != 2 || last.Status != statusCompleted || last.Usage == nil || valueOf(last.Usage.TotalTokens) != 27 {
@@ -367,7 +367,7 @@ func TestTeamTurnFailedModelCallIsRecorded(t *testing.T) {
 
 func TestEffortNoneEndsTheRequestWithAnEmptyThinkingBlock(t *testing.T) {
 	messages := []any{map[string]string{"role": roleUser, "content": "hi"}}
-	none := (&Definition{Models: []string{"m1"}, Effort: "none"}).chatRequest(messages, nil)
+	none := (&Definition{Models: []string{"m1"}, Effort: "none"}).chatRequest(messages, nil, testAgentSettings().MaxAnswerTokens)
 	last, ok := none.Messages[len(none.Messages)-1].(map[string]string)
 	if len(none.Messages) != 2 || !ok || last["role"] != roleAssistant || last["content"] != noThinking || none.ReasoningEffort != "" {
 		t.Fatalf("effort none: %+v", none)
@@ -375,7 +375,7 @@ func TestEffortNoneEndsTheRequestWithAnEmptyThinkingBlock(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatal("the conversation itself must not grow")
 	}
-	low := (&Definition{Models: []string{"m1"}, Effort: "low"}).chatRequest(messages, nil)
+	low := (&Definition{Models: []string{"m1"}, Effort: "low"}).chatRequest(messages, nil, testAgentSettings().MaxAnswerTokens)
 	if len(low.Messages) != 1 || low.ReasoningEffort != "low" {
 		t.Fatalf("effort low: %+v", low)
 	}

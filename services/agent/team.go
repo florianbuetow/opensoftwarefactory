@@ -281,11 +281,11 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	}
 
 	ctx, span := otel.Tracer("opensoftwarefactory/agent").Start(ctx, "agent.team_turn",
-		trace.WithAttributes(attribute.String("factory.run_id", req.TraceID), attribute.String("factory.step", req.StepID),
+		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.step", req.StepID),
 			attribute.String("factory.agent", ref), attribute.String("factory.team", req.Team), attribute.String("factory.team_member", req.Member)))
 	defer span.End()
 	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, StepID: req.StepID, Agent: ref, OutputArtifact: memberID}, ref, attemptOf(ctx))
-	log := s.Logger.With("run_id", req.TraceID, "step", req.StepID, "agent", ref, "team", req.Team, "member", req.Member)
+	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "team", req.Team, "member", req.Member)
 	started := time.Now()
 	delivered := 0
 	defer func() {
@@ -417,7 +417,7 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		return result, saveErr
 	}
 
-	turnCtx := withTeamTurnTools(withDevPod(ctx, req.DevPod, ref, req.TraceID), req.Team, req.Member)
+	turnCtx := withTeamTurnTools(withDevPod(ctx, req.DevPod, ref, req.TraceID), req.Team, req.Member, s.Settings.TeamRefusedSendsLimit)
 	turnCtx = withSkills(turnCtx, req.Skills, req.SkillScriptTimeoutSeconds)
 	reply, err := s.chatTurn(turnCtx, ref, &def, &turn, log)
 	if reason, ok := blockedReason(turnCtx); ok {
@@ -460,7 +460,7 @@ func (s *Service) saveTeamMember(ctx context.Context, memberID string, history *
 		return err
 	}
 	// A canceled or timed-out turn is still stored.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatSaveTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.Settings.ChatSaveTimeout)
 	defer cancel()
 	if err := s.Store.Put(ctx, memberID, data, meta); err != nil {
 		return fmt.Errorf("writing member history %q: %w", memberID, err)
@@ -545,7 +545,7 @@ func (s *Service) sendFinalAnswer(ctx context.Context, req *TeamTurnRequest, def
 		finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
 		return err
 	}
-	_, routes, err := s.discoverTools(eventCtx, []string{toolRef}, log)
+	_, routes, err := s.discoverTools(eventCtx, []string{toolRef})
 	if err != nil {
 		return fail(err)
 	}
@@ -577,25 +577,23 @@ type turnStoppedError struct{ text string }
 
 func (e turnStoppedError) Error() string { return e.text }
 
-// teamRefusedSendsLimit is the number of refused send_message calls that ends a turn.
-const teamRefusedSendsLimit = 2
-
 // teamTurnTools is the harness's control over the tool calls of one team turn.
 type teamTurnTools struct {
-	sent         map[string]bool // channels the member sent a message on in this turn
-	team, member string
-	refused      int
+	sent              map[string]bool // channels the member sent a message on in this turn
+	team, member      string
+	refused           int
+	refusedSendsLimit int
 }
 
 type teamTurnToolsKey struct{}
 
-func withTeamTurnTools(ctx context.Context, team, member string) context.Context {
-	return context.WithValue(ctx, teamTurnToolsKey{}, &teamTurnTools{team: team, member: member, sent: map[string]bool{}})
+func withTeamTurnTools(ctx context.Context, team, member string, refusedSendsLimit int) context.Context {
+	return context.WithValue(ctx, teamTurnToolsKey{}, &teamTurnTools{team: team, member: member, sent: map[string]bool{}, refusedSendsLimit: refusedSendsLimit})
 }
 
 // teamTurnStopped returns the error that ends a team turn early; nil outside a team turn.
 func teamTurnStopped(ctx context.Context) error {
-	if t, ok := ctx.Value(teamTurnToolsKey{}).(*teamTurnTools); ok && t.refused >= teamRefusedSendsLimit {
+	if t, ok := ctx.Value(teamTurnToolsKey{}).(*teamTurnTools); ok && t.refused >= t.refusedSendsLimit {
 		return turnStoppedError{fmt.Sprintf("member %q sent %d more messages on channels it had already used in this turn", t.member, t.refused)}
 	}
 	return nil

@@ -125,7 +125,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 
 	blobAddress := integrationAddr(t)
 	blobURL := "http://" + blobAddress
-	integrationLaunch(t, nil, blobBinary, "-addr", blobAddress, "-data", t.TempDir())
+	integrationLaunch(t, nil, blobBinary, "-addr", blobAddress, "-data", t.TempDir(), "-config", "../../infra/kubernetes/base/blobstore/config.yaml")
 	integrationWaitHTTP(t, blobURL+"/healthz")
 
 	mockAddress := integrationAddr(t)
@@ -135,7 +135,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 
 	gatewayAddress := integrationAddr(t)
 	gatewayURL := "http://" + gatewayAddress
-	integrationLaunch(t, []string{"BLOBSTORE_URL=" + blobURL}, gatewayBinary, "-addr", gatewayAddress)
+	integrationLaunch(t, []string{"BLOBSTORE_URL=" + blobURL}, gatewayBinary, "-addr", gatewayAddress, "-config", "../../infra/kubernetes/base/mcp-gateway/config.yaml")
 	integrationWaitHTTP(t, gatewayURL+"/healthz")
 
 	policy := map[string]any{"allowlist": []string{"echo", "blocked"}, "denylist": []string{"blocked"}}
@@ -148,19 +148,20 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 	integrationPutConfig(t, gatewayURL, "code", map[string]any{"mcpconfig": stdioConfig, "allowlist": policy["allowlist"], "denylist": policy["denylist"]})
 
 	service := &Service{
+		Settings:      testAgentSettings(),
 		MCPGatewayURL: gatewayURL,
 		HTTP:          http.DefaultClient,
 		Logger:        slog.New(slog.DiscardHandler),
 	}
-	modelTools, routes, err := service.discoverTools(context.Background(), []string{"docs/echo", "code/echo", "docs/blocked"}, service.Logger)
+	if _, _, err := service.discoverTools(context.Background(), []string{"docs/blocked"}); err == nil || !strings.Contains(err.Error(), `configured tool "docs/blocked" is not offered`) {
+		t.Fatalf("denied configured tool error = %v", err)
+	}
+	modelTools, routes, err := service.discoverTools(context.Background(), []string{"docs/echo", "code/echo"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(modelTools) != 2 || routes["docs__echo"].client == nil || routes["code__echo"].client == nil {
 		t.Fatalf("discovered tools/routes = %v / %v", modelTools, routes)
-	}
-	if _, exists := routes["docs__blocked"]; exists {
-		t.Fatal("gateway-denied tool was exposed to the agent")
 	}
 	defer closeToolRoutes(routes, service.Logger)
 
@@ -182,7 +183,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 		}
 	}
 
-	deniedClient := &mcpClient{url: gatewayURL + "/mcp/docs", http: http.DefaultClient}
+	deniedClient := &mcpClient{url: gatewayURL + "/mcp/docs", http: http.DefaultClient, maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
 	if connectErr := deniedClient.connect(context.Background()); connectErr != nil {
 		t.Fatal(connectErr)
 	}

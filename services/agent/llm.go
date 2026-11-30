@@ -72,11 +72,11 @@ func (u usage) MarshalJSON() ([]byte, error) {
 }
 
 type chatRequest struct {
-	Model           string         `json:"model"`
-	Messages        []any          `json:"messages"`
-	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 	Temperature     *float64       `json:"temperature,omitempty"`
 	ResponseFormat  map[string]any `json:"response_format,omitempty"`
+	Model           string         `json:"model"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	Messages        []any          `json:"messages"`
 	Tools           []any          `json:"tools,omitempty"`
 	// MaxTokens limits one answer, so a model that does not stop cannot hold a step for minutes.
 	MaxTokens int  `json:"max_tokens,omitempty"`
