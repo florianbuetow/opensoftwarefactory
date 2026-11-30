@@ -1,0 +1,67 @@
+rules:
+  - id: go.no-constant-assignments
+    languages: [go]
+    severity: ERROR
+    paths:
+      exclude:
+        - "**/*_test.go"
+    message: This assignment fixes a value in source. Read configurable values from configuration.
+    match:
+      all:
+        - any:
+            # Go requires the initializer of a const declaration to be constant.
+            - pattern: const $NAME = $VALUE
+            - pattern: const $NAME $TYPE = $VALUE
+            - all:
+                - any:
+                    - pattern: $NAME = $VALUE
+                    - pattern: $NAME := $VALUE
+                    - pattern: var $NAME = $VALUE
+                    - pattern: var $NAME $TYPE = $VALUE
+              where:
+                - metavariable: $VALUE
+                  regex: >-
+                      (?xs)\A(?:
+                        \s+ | [()+*/%<>&|^!~+-] |
+                        0[xX][\da-fA-F_]+ | 0[bB][01_]+ | 0[oO][0-7_]+ |
+                        (?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?i? |
+                        true\b | false\b | "(?:\\.|[^"\\])*" | `[^`]*` | '(?:\\.|[^'\\])*' |
+                        time\.(?:Nanosecond|Microsecond|Millisecond|Second|Minute|Hour)\b
+                      )+\z
+        - not:
+            any:
+              - pattern: |
+                  for $INIT; ...; ... { ... }
+              - pattern: |
+                  for $INIT; ...; { ... }
+            where:
+              - focus: $INIT
+        - not: const $NAME string = $VALUE
+        - not: var $NAME string = $VALUE
+        # A named type plus iota defines an enum. Untyped iota declarations remain findings.
+        - not: const $NAME $TYPE = iota
+        # Evaluation's decimal format bounds memory use when expanding powers of ten.
+        - not: const maxDecimalExponent = 1_000_000
+      where:
+        - metavariable: $VALUE
+          all:
+            - pattern: $EXPR
+            - not: '"..."'
+            - not: '0'
+            - not: '0.0'
+            - not: '1'
+            - not: '1.0'
+            - not: 'true'
+            - not: 'false'
+        # Go represents negative literals as unary expressions.
+        - metavariable: $VALUE
+          regex: '\A(?!\s*-\s*1(?:\.0+)?\s*\z)'
+        # A direct selector reuses a value. A formula such as 10 * time.Second still matches.
+        - metavariable: $VALUE
+          regex: '\A(?!\s*[\w]+\s*\.\s*[\w]+\s*\z)'
+        # String concatenations can include named constants as well as literal fragments.
+        - metavariable: $VALUE
+          regex: >-
+            (?xs)\A(?!(?=[\w.\s()+]*["`])
+              (?:\(*\s*(?:[\w.]+|"(?:\\.|[^"\\])*"|`[^`]*`)\s*\)*\s*\+\s*)*
+              \(*\s*(?:[\w.]+|"(?:\\.|[^"\\])*"|`[^`]*`)\s*\)*\s*\z)

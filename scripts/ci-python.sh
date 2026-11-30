@@ -90,7 +90,7 @@ check_coverage() {
     mkdir -p "$repo_root/reports/python"
     COVERAGE_FILE="$repo_root/reports/python/tool-gateway.coverage" \
         uv run --project "$repo_root/services/tool-gateway" --locked --with pytest-cov pytest -q \
-        --cov=factory --cov=server --cov=tools \
+        --cov=factory --cov=server --cov="$repo_root/services/tool-gateway/tools" \
         --cov-branch --cov-report=term-missing --cov-fail-under=80 \
         "$repo_root/services/tool-gateway/tests" || failed=1
     if ! (

@@ -181,7 +181,7 @@ check_architecture() {
 
 run_tests() {
     local module_path=$1
-    go -C "$module_path" test -race -v ./...
+    go -C "$module_path" test -race ./...
 }
 
 check_test() {

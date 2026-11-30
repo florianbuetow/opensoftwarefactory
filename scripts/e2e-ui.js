@@ -8,6 +8,7 @@ import path from "node:path";
 
 const BASE = process.env.FACTORY_UI || "http://localhost:8082";
 const CREATOR = "factory-test";
+const workflowsUnderTest = ["test/one-step", "test/waits-for-person", "test/team-turn-timeout"];
 
 export async function api(method, route, body, base = BASE) {
   const res = await fetch(`${base}${route}`, {
@@ -30,7 +31,7 @@ export async function preflight({ call = api, base = BASE } = {}) {
   const notReady = deployments.filter((d) => (d.status?.readyReplicas || 0) < (d.spec?.replicas ?? 1)).map((d) => `${d.metadata?.name} (${d.status?.readyReplicas || 0}/${d.spec?.replicas ?? 1})`);
   assert.deepEqual(notReady, [], `The factory is not fully up; not ready: ${notReady.join(", ")}`);
   const names = ((await call("GET", "/api/orchestrator/workflows")).workflows || []).map((w) => w.name);
-  const missing = ["test/one-step", "test/waits-for-person"].filter((n) => !names.includes(n));
+  const missing = workflowsUnderTest.filter((n) => !names.includes(n));
   assert.deepEqual(missing, [], `The test fixtures are not published (${missing.join(", ")}): run just deploy`);
 }
 
@@ -63,10 +64,10 @@ export async function sweep({ call = api, log = console.log } = {}) {
   return found;
 }
 
-// mcpTools lists the tools of one MCP service through the gateway, the way the Tools page and the
-// agent editor do: initialize, tools/list, then the session is closed.
-export async function mcpTools(service, base = BASE) {
-  const url = `${base}/api/mcp-gateway/mcp/${encodeURIComponent(service)}`, version = "2025-11-25";
+// mcpTools lists the tools of one namespace/service through tool-gateway or mcp-gateway, the way
+// the Tools page and the agent editor do: initialize, tools/list, then the session is closed.
+export async function mcpTools(service, base = BASE, gateway = "tool-gateway") {
+  const url = `${base}/api/${gateway}/mcp/${encodeURIComponent(service)}`, version = "2025-11-25";
   const headers = (session) => ({ "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": version, ...(session ? { "Mcp-Session-Id": session } : {}) });
   const rpc = async (id, method, params, session) => {
     const res = await fetch(url, { method: "POST", headers: headers(session), body: JSON.stringify({ jsonrpc: "2.0", ...(id ? { id } : {}), method, ...(params ? { params } : {}) }) });
@@ -107,13 +108,47 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   assert.match(diagram, /subgraph providers\[LLM providers\]/, "the diagram source has no LLM providers group");
   assert.match(diagram, /^\s*llm --> \w+$/m, "the diagram source connects the LLM gateway to no provider");
   log("system diagram: served with its LLM providers");
-  const services = ((await call("GET", "/api/mcp-gateway/api/services")).services || []).map((s) => (typeof s === "string" ? s : s.name));
-  for (const service of ["devpod", "factory", "skills"]) {
-    assert.ok(services.includes(service), `the MCP gateway does not list the service ${service}`);
-    const listed = await tools(service);
-    assert.ok(listed.length > 0, `the MCP service ${service} lists no tools`);
-    for (const tool of listed) assert.ok(tool.name && tool.description, `a tool of ${service} has no name or description: ${JSON.stringify(tool).slice(0, 120)}`);
-    log(`tools: ${service} lists ${listed.length}`);
+  const namespaces = (await call("GET", "/api/tool-gateway/api/namespaces")).namespaces || [];
+  for (const namespace of ["devpod", "factory", "skills"]) {
+    assert.ok(namespaces.includes(namespace), `the tool gateway does not list the namespace ${namespace}`);
+    const listed = await tools(namespace);
+    assert.ok(listed.length > 0, `the tool namespace ${namespace} lists no tools`);
+    for (const tool of listed) assert.ok(tool.name && tool.description, `a tool of ${namespace} has no name or description: ${JSON.stringify(tool).slice(0, 120)}`);
+    log(`tools: ${namespace} lists ${listed.length}`);
+  }
+  const mcpServices = (await call("GET", "/api/mcp-gateway/api/services")).services;
+  assert.ok(Array.isArray(mcpServices), "the MCP gateway did not return a services list");
+  for (const builtin of ["devpod", "factory", "skills"]) {
+    assert.ok(!mcpServices.some((s) => (typeof s === "string" ? s : s.name) === builtin), `the MCP gateway should not list built-in namespace ${builtin}`);
+  }
+  // MCP Gateway: register a disposable service pointing at a live MCP endpoint, verify unfiltered
+  // upstream tool visibility + allow/deny status + filtered tools/list, then remove it.
+  const probeService = "e2e-mcp-probe";
+  await call("PUT", `/api/mcp-gateway/api/services/${probeService}`, JSON.stringify({
+    mcpconfig: { transport: "streamable-http", url: "http://tool-gateway:8080/mcp/skills" },
+    allowlist: ["read_skill"],
+    denylist: [],
+  }));
+  try {
+    const upstream = (await call("GET", `/api/mcp-gateway/api/services/${probeService}/tools`)).tools || [];
+    const byName = Object.fromEntries(upstream.map((t) => [t.name, t.status]));
+    assert.equal(byName.read_skill, "allowed", `expected read_skill allowed, got ${JSON.stringify(byName)}`);
+    assert.equal(byName.run_skill_script, "unlisted", `expected run_skill_script unlisted, got ${JSON.stringify(byName)}`);
+    const filtered = await tools(probeService, BASE, "mcp-gateway");
+    assert.deepEqual(filtered.map((t) => t.name), ["read_skill"], "MCP gateway tools/list must return only allowed tools");
+    await call("PUT", `/api/mcp-gateway/api/services/${probeService}`, JSON.stringify({
+      mcpconfig: { transport: "streamable-http", url: "http://tool-gateway:8080/mcp/skills" },
+      allowlist: ["read_skill"],
+      denylist: ["read_skill"],
+    }));
+    const deniedUpstream = (await call("GET", `/api/mcp-gateway/api/services/${probeService}/tools`)).tools || [];
+    const deniedByName = Object.fromEntries(deniedUpstream.map((t) => [t.name, t.status]));
+    assert.equal(deniedByName.read_skill, "denied", `expected read_skill denied, got ${JSON.stringify(deniedByName)}`);
+    const deniedFiltered = await tools(probeService, BASE, "mcp-gateway");
+    assert.deepEqual(deniedFiltered, [], "denylist must override allowlist on MCP gateway tools/list");
+    log("mcp-gateway: unfiltered upstream discovery and allow/deny gating verified live");
+  } finally {
+    await call("DELETE", `/api/mcp-gateway/api/services/${probeService}`).catch(() => {});
   }
   // Runs: the trace of an event is read from the telemetry store; a trace that is not there is
   // an empty answer, never an error.
@@ -150,7 +185,7 @@ export async function run({ call = api, log = console.log } = {}) {
   try {
     // The fixtures are there: published by just sync-seeds, never an operator seed.
     const names = ((await call("GET", "/api/orchestrator/workflows")).workflows || []).map((w) => w.name);
-    for (const name of ["test/one-step", "test/waits-for-person"]) assert.ok(names.includes(name), `${name} is missing: run just deploy to publish the test fixtures`);
+    for (const name of workflowsUnderTest) assert.ok(names.includes(name), `${name} is missing: run just deploy to publish the test fixtures`);
 
     // One agent step: the run completes and stores the step's output.
     const one = await start("test/one-step", "A cat who reviews pull requests.");
@@ -176,6 +211,18 @@ export async function run({ call = api, log = console.log } = {}) {
     const answer = await call("GET", `/api/blobs/list/runs/${waits}`);
     assert.ok((answer.objects || []).some((o) => o.id === `runs/${waits}/answer`), "the step before the person finished first");
     log("test/waits-for-person: waits at talk after answer");
+
+    const timeout = await start("test/team-turn-timeout", "Check the team turn timeout.");
+    const failed = await waitFor("test/team-turn-timeout", async () => {
+      const st = await call("GET", `/api/orchestrator/runs/${timeout}`);
+      return { done: st.status !== "Running", status: st.status };
+    });
+    assert.equal(failed.status, "Failed", "the test turn must time out");
+    const metadata = await call("GET", `/api/blobs/blobs/runs/${timeout}/metadata.json`);
+    assert.equal(metadata.failed_step, "review");
+    assert.equal(metadata.failed_team_member, "echo");
+    assert.equal(metadata.failed_agent, "test/echo@v1");
+    log("test/team-turn-timeout: review failed in the turn of test/echo@v1");
   } finally {
     // Tear down: every run this check started is removed, whatever happened above.
     for (const trace of started) {

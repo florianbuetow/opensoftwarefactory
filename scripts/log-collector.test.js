@@ -70,5 +70,5 @@ test("collector exposes internal health and pipeline metrics without restart-on-
 test("project lifecycle waits for the collector without deleting it on stop", () => {
   assert.match(justfile, /rollout status daemonset\/log-collector/);
   assert.doesNotMatch(justfile, /delete daemonset log-collector/);
-  assert.match(justfile, /docker stop \$nodes/);
+  assert.match(justfile, /docker stop --time 60 \$nodes/);
 });

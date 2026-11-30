@@ -245,6 +245,7 @@ help:
     @printf "  %-38s %s\n" "just code-deptry" "Check Go module tidiness and Python imports"
     @printf "  %-38s %s\n" "just code-spell" "Check spelling in code and documentation"
     @printf "  %-38s %s\n" "just code-semgrep" "Run the Go and Python Semgrep rules"
+    @printf "  %-38s %s\n" "just code-docs" "Find Markdown links to git-ignored paths"
     @printf "  %-38s %s\n" "just code-audit" "Audit Go and Python dependencies"
     @printf "  %-38s %s\n" "just code-architecture" "Run arch-go and pytestarch"
     @printf "  %-38s %s\n" "just code-stats" "Write a source statistics report with pygount"
@@ -252,6 +253,7 @@ help:
     @echo ""
     @printf "\033[0;33mCI & Testing:\033[0m\n"
     @printf "  %-38s %s\n" "just test" "Run JS/UI, manifest, Go, and Python test suites"
+    @printf "  %-38s %s\n" "just integration" "Run the integration tests (no cluster needed)"
     @printf "  %-38s %s\n" "just e2e" "Run the end-to-end tests against the running factory"
     @printf "  %-38s %s\n" "just test-coverage" "Measure Go and Python test coverage"
     @printf "  %-38s %s\n" "just ci" "Run the guardrails quietly"
@@ -314,8 +316,11 @@ stop:
     nodes=$(docker ps -q --filter label=io.x-k8s.kind.cluster={{cluster}})
     if [ -n "$nodes" ]; then
         if kubectl --context {{context}} --request-timeout=5s get namespace {{namespace}} >/dev/null 2>&1; then
-            kubectl --context {{context}} --namespace {{namespace}} scale deployment temporal sqldb --replicas=0 --ignore-not-found >/dev/null 2>&1 || true
-            kubectl --context {{context}} --namespace {{namespace}} wait --for=delete pod -l "app.kubernetes.io/name in (temporal,sqldb)" --timeout=60s >/dev/null 2>&1 || true
+            if ! kubectl --context {{context}} --namespace {{namespace}} scale deployment temporal sqldb --replicas=0 --ignore-not-found >/dev/null 2>&1; then
+                printf "\033[0;33mWarning: could not scale down temporal/sqldb before stop\033[0m\n" >&2
+            elif ! kubectl --context {{context}} --namespace {{namespace}} wait --for=delete pod -l "app.kubernetes.io/name in (temporal,sqldb)" --timeout=60s >/dev/null 2>&1; then
+                printf "\033[0;33mWarning: timed out waiting for temporal/sqldb pods to stop\033[0m\n" >&2
+            fi
         fi
         docker stop --time 60 $nodes >/dev/null
     fi
@@ -441,23 +446,216 @@ _build-final-services:
 
 # Allow retained-artifact metadata migration to finish before liveness applies.
 _deploy-blobstore:
-    kubectl --context {{context}} --namespace {{namespace}} apply -f infra/kubernetes/base/blobstore/deployment.yaml
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/blobstore
     kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/blobstore --timeout=600s
+
+# Build and deploy only the blob store with its generated configuration.
+_update-blobstore:
+    docker build --tag opensoftwarefactory-blobstore:local services/blobstore
+    kind load docker-image opensoftwarefactory-blobstore:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/blobstore
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/blobstore
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/blobstore --timeout=600s
+
+# Verify the running blob store loaded its generated YAML limits.
+_verify-blobstore:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/port-forward-cleanup.sh
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/blobstore -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    diff -u infra/kubernetes/base/blobstore/config.yaml <(printf '%s\n' "$config")
+    port_forward_log=$(mktemp)
+    kubectl --context {{context}} --namespace {{namespace}} port-forward service/blobstore 18085:8080 >"$port_forward_log" 2>&1 &
+    port_forward_pid=$!
+    trap 'cleanup_port_forward "$?" "$port_forward_pid" "$port_forward_log"' EXIT
+    for _ in {1..20}; do
+        if curl -fsS http://127.0.0.1:18085/healthz >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+    curl -fsS http://127.0.0.1:18085/healthz >/dev/null
+
+# Build and deploy only connectors with its generated configuration.
+_update-connectors:
+    docker build --tag opensoftwarefactory-connectors:local services/connectors
+    kind load docker-image opensoftwarefactory-connectors:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/connectors
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/connectors
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/connectors --timeout=300s
+
+# Verify the running connector service loaded its generated YAML settings.
+_verify-connectors:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/port-forward-cleanup.sh
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/connectors -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    diff -u infra/kubernetes/base/connectors/config.yaml <(printf '%s\n' "$config")
+    port_forward_log=$(mktemp)
+    kubectl --context {{context}} --namespace {{namespace}} port-forward service/connectors 18086:8080 >"$port_forward_log" 2>&1 &
+    port_forward_pid=$!
+    trap 'cleanup_port_forward "$?" "$port_forward_pid" "$port_forward_log"' EXIT
+    for _ in {1..20}; do
+        if curl -fsS http://127.0.0.1:18086/healthz >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+    curl -fsS http://127.0.0.1:18086/healthz >/dev/null
 
 # Load and roll out only the already-built evaluation image.
 _deploy-evaluation:
     kind load docker-image opensoftwarefactory-evaluation:local --name {{cluster}}
-    kubectl --context {{context}} --namespace {{namespace}} apply -f infra/kubernetes/base/evaluation/deployment.yaml
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/evaluation
     kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/evaluation
     kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/evaluation --timeout=300s
+
+# Build and deploy only evaluation with its generated configuration.
+_update-evaluation:
+    docker build --tag opensoftwarefactory-evaluation:local services/evaluation
+    just _deploy-evaluation
+
+# Verify the running evaluation service loaded its generated YAML settings.
+_verify-evaluation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/evaluation -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    diff -u infra/kubernetes/base/evaluation/config.yaml <(printf '%s\n' "$config")
+    kubectl --context {{context}} --namespace {{namespace}} get pod -l app.kubernetes.io/name=evaluation -o jsonpath='{.items[0].status.containerStatuses[0].ready}' | grep -Fxq true
 
 # Build and roll out only the orchestrator after a focused recovery correction.
 _update-orchestrator:
     docker build --tag opensoftwarefactory-orchestrator:local services/orchestrator
     kind load docker-image opensoftwarefactory-orchestrator:local --name {{cluster}}
-    kubectl --context {{context}} --namespace {{namespace}} apply -f infra/kubernetes/base/orchestrator/deployment.yaml
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/orchestrator
     kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/orchestrator
     kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/orchestrator --timeout=300s
+
+# Verify the running orchestrator loaded its generated YAML settings.
+_verify-orchestrator:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/port-forward-cleanup.sh
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/orchestrator -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    diff -u infra/kubernetes/base/orchestrator/config.yaml <(printf '%s\n' "$config")
+
+    port_forward_log=$(mktemp)
+    kubectl --context {{context}} --namespace {{namespace}} port-forward service/orchestrator 18084:8080 >"$port_forward_log" 2>&1 &
+    port_forward_pid=$!
+    trap 'cleanup_port_forward "$?" "$port_forward_pid" "$port_forward_log"' EXIT
+    for _ in {1..20}; do
+        if curl -fsS http://127.0.0.1:18084/healthz >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+    curl -fsS http://127.0.0.1:18084/healthz >/dev/null
+    curl -fsS http://127.0.0.1:18084/api/workflows | grep -Fq '"editor_defaults"'
+
+# Rebuild the tool gateway when mounted tool definitions depend on a newer factory client.
+_update-tool-gateway:
+    docker build --tag opensoftwarefactory-tool-gateway:local services/tool-gateway
+    kind load docker-image opensoftwarefactory-tool-gateway:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/tool-gateway
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/tool-gateway
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/tool-gateway --timeout=300s
+
+# Build and deploy the agent worker independently.
+_update-agent:
+    docker build --tag opensoftwarefactory-agent:local services/agent
+    kind load docker-image opensoftwarefactory-agent:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/agent
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/agent
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/agent --timeout=300s
+
+# Verify the running agent loaded its generated YAML settings.
+_verify-agent:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/agent -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    diff -u infra/kubernetes/base/agent/config.yaml <(printf '%s\n' "$config")
+    kubectl --context {{context}} --namespace {{namespace}} get pod -l app.kubernetes.io/name=agent -o jsonpath='{.items[0].status.containerStatuses[0].ready}' | grep -Fxq true
+
+# Build and deploy only SQLDB with its generated configuration.
+_update-sqldb:
+    docker build --tag opensoftwarefactory-sqldb:local services/sqldb
+    kind load docker-image opensoftwarefactory-sqldb:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/sqldb
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/sqldb
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/sqldb --timeout=300s
+
+# Build and deploy only the MCP gateway with its generated configuration.
+_update-mcp-gateway:
+    docker build --tag opensoftwarefactory-mcp-gateway:local services/mcp-gateway
+    kind load docker-image opensoftwarefactory-mcp-gateway:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/mcp-gateway
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/mcp-gateway
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/mcp-gateway --timeout=300s
+
+# Verify the running MCP gateway loaded its generated YAML limits.
+_verify-mcp-gateway:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/port-forward-cleanup.sh
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/mcp-gateway -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    printf '%s\n' "$config" | grep -Fxq '  max_stdio_message_bytes: 16777216'
+    printf '%s\n' "$config" | grep -Fxq '  max_response_bytes: 16777216'
+
+    port_forward_log=$(mktemp)
+    trap 'cleanup_port_forward "$?" "$port_forward_pid" "$port_forward_log"' EXIT
+    kubectl --context {{context}} --namespace {{namespace}} port-forward service/mcp-gateway 18084:8080 >"$port_forward_log" 2>&1 &
+    port_forward_pid=$!
+    for _ in {1..20}; do
+        if curl -fsS http://127.0.0.1:18084/healthz >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+    curl -fsS http://127.0.0.1:18084/healthz >/dev/null
+
+# Verify the running SQLDB loaded its generated YAML limits.
+_verify-sqldb:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/port-forward-cleanup.sh
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/sqldb -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    printf '%s\n' "$config" | grep -Fxq '  default_limit: 10000'
+    printf '%s\n' "$config" | grep -Fxq '  max_limit: 10000'
+    printf '%s\n' "$config" | grep -Fxq '  default_page_size: 100'
+    printf '%s\n' "$config" | grep -Fxq '  max_page_size: 1000'
+
+    port_forward_log=$(mktemp)
+    response=$(mktemp)
+    kubectl --context {{context}} --namespace {{namespace}} port-forward service/sqldb 18083:8080 >"$port_forward_log" 2>&1 &
+    port_forward_pid=$!
+    trap 'cleanup_port_forward "$?" "$port_forward_pid" "$port_forward_log" "$response"' EXIT
+    for _ in {1..20}; do
+        if curl -fsS http://127.0.0.1:18083/healthz >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+    curl -fsS http://127.0.0.1:18083/healthz >/dev/null
+    status=$(curl -sS -o "$response" -w '%{http_code}' 'http://127.0.0.1:18083/api/runs?limit=10001')
+    [ "$status" = 400 ]
+    grep -Fq 'limit must be between 1 and 10000' "$response"
+    status=$(curl -sS -o "$response" -w '%{http_code}' 'http://127.0.0.1:18083/api/measurements?limit=1001')
+    [ "$status" = 400 ]
+    grep -Fq 'limit must be between 1 and 1000' "$response"
+
+# Rebuild the shared registry image and apply its YAML settings to all registry instances.
+_update-registries:
+    docker build --tag opensoftwarefactory-registry:local services/registry
+    kind load docker-image opensoftwarefactory-registry:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/registries
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/agent-registry deployment/policy-registry deployment/skill-registry
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/agent-registry --timeout=300s
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/policy-registry --timeout=300s
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/skill-registry --timeout=300s
+
+# Rebuild the LLM gateway against its host-mounted YAML configuration.
+_update-llm-gateway:
+    docker build --tag opensoftwarefactory-llm-gateway:local services/llm-gateway
+    kind load docker-image opensoftwarefactory-llm-gateway:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/llm-gateway
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/llm-gateway --timeout=300s
 
 # Build and deploy only the factory UI, preserving the other running services.
 update-ui:
@@ -467,7 +665,7 @@ update-ui:
     trap 'rm -rf "$DOCKER_CONFIG"' EXIT
     docker build --tag opensoftwarefactory-factory-ui:local services/factory-ui
     kind load docker-image opensoftwarefactory-factory-ui:local --name {{cluster}}
-    kubectl --context {{context}} --namespace {{namespace}} apply -f infra/kubernetes/base/factory-ui/deployment.yaml
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/factory-ui
     kubectl --context {{context}} --namespace {{namespace}} apply -f infra/kubernetes/base/git-host/service.yaml
     kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/factory-ui
     kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/factory-ui --timeout=300s
@@ -641,64 +839,114 @@ render:
 
 # Auto-fix code style and formatting.
 code-format:
-    @./scripts/ci-go.sh format-fix
-    @./scripts/ci-python.sh format-fix
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-format failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh format-fix
+    ./scripts/ci-python.sh format-fix
+    printf "\033[0;32m✓ code-format passed\033[0m\n"
 
 # Check code style and formatting without rewriting files.
 code-style:
-    @./scripts/ci-go.sh format
-    @./scripts/ci-python.sh style
-    @./scripts/ci-python.sh format
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-style failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh format
+    ./scripts/ci-python.sh style
+    ./scripts/ci-python.sh format
+    printf "\033[0;32m✓ code-style passed\033[0m\n"
 
 # Run go vet and mypy.
 code-typecheck:
-    @./scripts/ci-go.sh vet
-    @./scripts/ci-python.sh mypy
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-typecheck failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh vet
+    ./scripts/ci-python.sh mypy
+    printf "\033[0;32m✓ code-typecheck passed\033[0m\n"
 
 # Run Staticcheck and Pyright.
 code-lspchecks:
-    @./scripts/ci-go.sh staticcheck
-    @./scripts/ci-python.sh pyright
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-lspchecks failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh staticcheck
+    ./scripts/ci-python.sh pyright
+    printf "\033[0;32m✓ code-lspchecks passed\033[0m\n"
 
 # Run gosec and Bandit.
 code-security:
-    @./scripts/ci-go.sh security
-    @./scripts/ci-python.sh security
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-security failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh security
+    ./scripts/ci-python.sh security
+    printf "\033[0;32m✓ code-security passed\033[0m\n"
 
 # Check Go module tidiness and Python imports.
 code-deptry:
-    @./scripts/ci-go.sh deps
-    @./scripts/ci-python.sh deps
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-deptry failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh deps
+    ./scripts/ci-python.sh deps
+    printf "\033[0;32m✓ code-deptry passed\033[0m\n"
 
 # Check spelling in code and documentation.
 code-spell:
-    @git ls-files --cached --others --exclude-standard -z -- \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-spell failed\033[0m\n" >&2' ERR
+    git ls-files --cached --others --exclude-standard -z -- \
         '*.go' '*.py' '*.sh' '*.bash' '*.js' '*.mjs' '*.md' '*.toml' justfile \
         ':(exclude,glob)**/vendor/**' | \
         xargs -0 codespell --check-filenames --ignore-words config/ci/codespell.txt
+    printf "\033[0;32m✓ code-spell passed\033[0m\n"
 
 # Apply the Go and Python Semgrep policies.
 code-semgrep:
     #!/usr/bin/env bash
     set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-semgrep failed\033[0m\n" >&2' ERR
     semgrep_config_home=$(mktemp -d)
     trap 'rm -rf "$semgrep_config_home"' EXIT
     XDG_CONFIG_HOME="$semgrep_config_home" \
         semgrep scan --config config/ci/semgrep --error --metrics off --disable-version-check .
+    printf "\033[0;32m✓ code-semgrep passed\033[0m\n"
+
+# Find tracked Markdown files that link to git-ignored files or files inside git-ignored folders.
+code-docs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-docs failed\033[0m\n" >&2' ERR
+    node scripts/code-docs.js
+    printf "\033[0;32m✓ code-docs passed\033[0m\n"
 
 # Audit Go and Python dependencies.
 code-audit:
-    @./scripts/ci-go.sh audit
-    @./scripts/ci-python.sh audit
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-audit failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh audit
+    ./scripts/ci-python.sh audit
+    printf "\033[0;32m✓ code-audit passed\033[0m\n"
 
 # Run the template's Go meta-linter.
 code-lint:
-    @./scripts/ci-go.sh lint
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-lint failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh lint
+    printf "\033[0;32m✓ code-lint passed\033[0m\n"
 
 # Run Go and Python architecture checks.
 code-architecture:
-    @./scripts/ci-go.sh architecture
-    @./scripts/ci-python.sh architecture
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-architecture failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh architecture
+    ./scripts/ci-python.sh architecture
+    printf "\033[0;32m✓ code-architecture passed\033[0m\n"
 
 # Generate the Python template's source statistics report.
 code-stats:
@@ -711,6 +959,7 @@ code-stats:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
+    trap 'printf "\033[0;31m✗ test failed\033[0m\n" >&2' ERR
     node --check scripts/init-llm-gateway.js
     node --check scripts/generate-kind-config.js
     node --check scripts/init-openobserve.js
@@ -720,19 +969,28 @@ test:
     node --check scripts/init-jetstream.js
     node --check scripts/verify-factory-measurements.js
     node --check scripts/verify-workflow-events.js
-    node --test scripts/jetstream.test.js
-    node --test scripts/seeds.test.js
+    node --test --test-reporter=dot scripts/jetstream.test.js
+    node --test --test-reporter=dot scripts/seeds.test.js
     node --check scripts/auxiliary-targets.test.js
     node --check scripts/lifecycle.test.js
     node --check scripts/migrate-unpack-inputs.js
     node --check scripts/migrate-unpack-inputs.test.js
     for script in services/factory-ui/web/*.js; do node --check "$script"; done
-    node --test scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/openobserve.test.js scripts/log-collector.test.js
+    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/log-collector.test.js
     # Every UI test file, found by name: a new *_test.mjs runs here without being listed.
-    node --test services/factory-ui/*_test.mjs
+    node --test --test-reporter=dot services/factory-ui/*_test.mjs
     kubectl kustomize infra/kubernetes/overlays/local >/dev/null
     ./scripts/ci-go.sh test
     ./scripts/ci-python.sh test
+    printf "\033[0;32m✓ test passed\033[0m\n"
+
+# Run the integration tests with isolated temporary processes; no cluster needed.
+integration:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ integration failed\033[0m\n" >&2' ERR
+    ./scripts/integration.sh
+    printf "\033[0;32m✓ integration passed\033[0m\n"
 
 # Run the end-to-end tests against the running factory; they fail unless it is fully up.
 e2e:
@@ -740,12 +998,16 @@ e2e:
 
 # Run the tests and enforce the template coverage thresholds.
 test-coverage:
-    @./scripts/ci-go.sh coverage
-    @./scripts/ci-python.sh coverage
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ test-coverage failed\033[0m\n" >&2' ERR
+    ./scripts/ci-go.sh coverage
+    ./scripts/ci-python.sh coverage
+    printf "\033[0;32m✓ test-coverage passed\033[0m\n"
 
-ci-checks := "check init code-format code-style code-typecheck code-security code-deptry code-spell code-semgrep code-audit test code-architecture code-lint code-lspchecks test-coverage"
+ci-checks := "check init code-format code-style code-typecheck code-security code-deptry code-spell code-semgrep code-docs code-audit test integration code-architecture code-lint code-lspchecks test-coverage"
 
-# Run the guardrail recipes quietly and show the first failure's output.
+# Run the guardrail recipes quietly; show each recipe's own result line and the first failure's output.
 ci:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -753,11 +1015,10 @@ ci:
     trap 'rm -f "$ci_log"' EXIT
     for check in {{ci-checks}}; do
         just "$check" > "$ci_log" 2>&1 || {
-            printf 'FAIL %s\n' "$check" >&2
             cat "$ci_log" >&2
             exit 1
         }
-        printf 'PASS %s\n' "$check"
+        grep -v '^$' "$ci_log" | tail -n 1
     done
     printf 'All CI checks passed\n'
 

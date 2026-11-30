@@ -43,8 +43,8 @@ try{
  for(const service of ['blobstore','evaluation'])execFileSync('go',['build','-o',path.join(directory,service),'.'],{cwd:path.join(root,'services',service),stdio:'inherit'});
  const bp=await port(),ep=await port(),blobs=`http://127.0.0.1:${bp}`,evaluation=`http://127.0.0.1:${ep}`;
  await mkdir(path.join(directory,'state'));
- await start(path.join(directory,'blobstore'),['-data',path.join(directory,'blobs'),'-addr',`127.0.0.1:${bp}`],{},blobs);
- await start(path.join(directory,'evaluation'),[],{BLOBSTORE_URL:blobs,EVALUATION_ADDR:`127.0.0.1:${ep}`,EVALUATION_LOCK_PATH:path.join(directory,'state/writer.lock'),OPENOBSERVE_CONFIG:realObserve?observeConfig:path.join(directory,'absent.env'),OPENOBSERVE_URL:realObserve?observeURL:'http://127.0.0.1:1',EVALUATION_PROJECTION_STREAM:realObserve?testStream:'factory_measurements',ORCHESTRATOR_URL:'http://127.0.0.1:1'},evaluation);
+ await start(path.join(directory,'blobstore'),['-config',path.join(root,'infra/kubernetes/base/blobstore/config.yaml'),'-data',path.join(directory,'blobs'),'-addr',`127.0.0.1:${bp}`],{},blobs);
+ await start(path.join(directory,'evaluation'),['-config',path.join(root,'infra/kubernetes/base/evaluation/config.yaml')],{BLOBSTORE_URL:blobs,EVALUATION_ADDR:`127.0.0.1:${ep}`,EVALUATION_LOCK_PATH:path.join(directory,'state/writer.lock'),OPENOBSERVE_CONFIG:realObserve?observeConfig:path.join(directory,'absent.env'),OPENOBSERVE_URL:realObserve?observeURL:'http://127.0.0.1:1',EVALUATION_PROJECTION_STREAM:realObserve?testStream:'factory_measurements',ORCHESTRATOR_URL:'http://127.0.0.1:1'},evaluation);
  async function graph(expected,currency='USD'){
   const params=new URLSearchParams({metric:'cost',group_by:'model',from:'2026-11-20T09:00:00Z',to:'2026-11-20T11:00:00Z',currency});
   return eventually(async()=>{const result=await request(evaluation,'GET','/api/series?'+params);const line=result.data.series?.find(s=>s.key==='fixture-model');return result.data.projection?.status==='complete'&&line?.exact_total?.decimal===expected?result:null;},'actual projection '+currency+' '+expected,600,500);
@@ -54,7 +54,7 @@ try{
  const priceKey='/api/prices?'+new URLSearchParams({vendor:price.vendor,model:price.model,effort:price.effort,modes:JSON.stringify(price.modes),from:price.from});
  const sp=await request(evaluation,'POST','/api/prices',price);
  await request(evaluation,'POST','/api/conversions',{from_currency:'USD',to_currency:'EUR',rate:'0.9'});
- const usage={schema_version:1,id:'usage-test',kind:'usage',run_id:'12345678-1234-1234-1234-123456789abc',execution_id:'execution-test',workflow:'group/workflow',agent:'group/agent',vendor:'fixture',model:'fixture-model',effort:'not_applicable',modes:{},occurred_at:'2026-11-20T10:00:00Z',input_tokens:100,output_tokens:10,cached_input_tokens:20,uncached_input_tokens:80,status:'reported',missing:[],raw_usage:{prompt_tokens:100,completion_tokens:10,prompt_tokens_details:{cached_tokens:20}}};
+ const usage={schema_version:1,id:'usage-test',kind:'usage',trace_id:'12345678123412341234123456789abc',execution_id:'execution-test',workflow:'group/workflow',agent:'group/agent',vendor:'fixture',model:'fixture-model',effort:'not_applicable',modes:{},occurred_at:'2026-11-20T10:00:00Z',input_tokens:100,output_tokens:10,cached_input_tokens:20,uncached_input_tokens:80,status:'reported',missing:[],raw_usage:{prompt_tokens:100,completion_tokens:10,prompt_tokens_details:{cached_tokens:20}}};
  const su=await request(evaluation,'PUT','/api/measurements/usage-test',usage,create);
  const cost=await eventually(async()=>{const value=await request(blobs,'GET','/blobs/measurement-costs/usage-test.json');return value.data.amount==='0.22'?value:null;},'initial cost');assert.equal(cost.data.amount,'0.22');assert.equal(cost.data.price?.model,price.model);if(realObserve){await graph('0.22');await graph('0.198','EUR');}
  await request(evaluation,'PUT','/api/measurements/usage-test',usage,create,412);
@@ -64,13 +64,13 @@ try{
  const missing={...usage,id:'usage-missing',raw_usage:{prompt_tokens:100,completion_tokens:10}};delete missing.cached_input_tokens;delete missing.uncached_input_tokens;
  await request(evaluation,'PUT','/api/measurements/usage-missing',missing,create);
  const unknown=await eventually(()=>request(blobs,'GET','/blobs/measurement-costs/usage-missing.json'),'missing cost status');assert.equal(unknown.data.status,'unavailable');assert.ok(unknown.data.missing.length);
- const producer='22345678-1234-1234-1234-123456789abc';
- await request(blobs,'PUT','/blobs/workflow-executions/execution-test.json',{schema_version:1,execution_id:usage.execution_id,run_id:usage.run_id,artifact_prefix:`runs/${usage.run_id}`},{},204);
- await request(blobs,'PUT','/blobs/workflow-executions/judge-execution.json',{schema_version:1,execution_id:'judge-execution',run_id:producer,artifact_prefix:`runs/${producer}`},{},204);
- await request(blobs,'PUT',`/blobs/runs/${producer}/input`,{run_id:usage.run_id,execution_id:usage.execution_id},{},204);
+ const producer='22345678123412341234123456789abc';
+ await request(blobs,'PUT','/blobs/workflow-executions/execution-test.json',{schema_version:1,execution_id:usage.execution_id,trace_id:usage.trace_id,artifact_prefix:`runs/${usage.trace_id}`},{},204);
+ await request(blobs,'PUT','/blobs/workflow-executions/judge-execution.json',{schema_version:1,execution_id:'judge-execution',trace_id:producer,artifact_prefix:`runs/${producer}`},{},204);
+ await request(blobs,'PUT',`/blobs/runs/${producer}/input`,{trace_id:usage.trace_id,execution_id:usage.execution_id},{},204);
  await request(blobs,'PUT',`/blobs/runs/${producer}/run.json`,{execution_id:'judge-execution',input_artifact:`runs/${producer}/input`},{},204);
  await request(blobs,'PUT',`/blobs/runs/${producer}/result.json`,{score:0,explanation:'Evidence checked'},{},204);
- const extraction={producer_run_id:producer,target_run_id:usage.run_id,target_execution_id:usage.execution_id,artifact_id:`runs/${producer}/result.json`,agent_ref:'judges/test@v1',mapping_version:'v1',mappings:[{path:'/score',name:'quality',type:'number'},{path:'/explanation',name:'finding',type:'string'}]};
+ const extraction={producer_trace_id:producer,target_trace_id:usage.trace_id,target_execution_id:usage.execution_id,artifact_id:`runs/${producer}/result.json`,agent_ref:'judges/test@v1',mapping_version:'v1',mappings:[{path:'/score',name:'quality',type:'number'},{path:'/explanation',name:'finding',type:'string'}]};
  await request(evaluation,'POST','/api/extractions',extraction,{},201);await request(evaluation,'POST','/api/extractions',extraction);
  const results=await request(evaluation,'GET','/api/measurements?kind=judge');const items=results.data.items||results.data.measurements;
  assert.equal(items.length,2);assert.ok(items.some(m=>m.metric_name==='quality'&&Number(m.number_value)===0));
