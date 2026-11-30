@@ -32,9 +32,12 @@ const TeamsLogic = (() => {
   function teamFromHash(rest) {
     const [path, query = ""] = String(rest || "").split("?");
     const team = `teams/${path.replace(/^\/+|\/+$/g, "")}`;
-    let channel = /(?:^|&)channel=([^&]*)/.exec(query)?.[1] || "";
-    try { channel = decodeURIComponent(channel); } catch { /* kept as typed */ }
-    return { team: validTeam(team) ? team : "", channel };
+    const value = (name) => {
+      const encoded = query.split("&").find((part) => part.startsWith(name + "="))?.slice(name.length + 1) || "";
+      try { return decodeURIComponent(encoded); } catch { return encoded; }
+    };
+    const channel = value("channel"), member = value("member");
+    return { team: validTeam(team) ? team : "", channel, ...(member ? { member } : {}) };
   }
 
   // manifest reads the output of a team step, {"summary","team","files":[{"name","artifact"}]};
@@ -113,6 +116,144 @@ const TeamsLogic = (() => {
     const list = (Array.isArray(team?.members) ? team.members : []).filter((m) => m && m.name)
       .map((m) => ({ name: String(m.name), kind: m.kind === "workflow" ? "workflow" : "agent", ref: String(m.ref || ""), description: String(m.description || ""), lead: String(m.name) === lead }));
     return [...list.filter((m) => m.lead), ...list.filter((m) => !m.lead)];
+  }
+
+  // publicResponse removes explicit private-reasoning blocks from assistant text. Provider
+  // reasoning fields are separate message properties and are never read here.
+  function publicResponse(content) {
+    if (typeof content !== "string") return "";
+    return content.replace(/<(ant_?thinking|thinking|think|analysis)>[\s\S]*?(?:<\/\1>|$)/gi, "").trim();
+  }
+
+  // memberTurns describes the observable result of each delivered batch in a member's stored
+  // history. The agent service writes the user message before it asks the model, then writes the
+  // grown history when the turn ends. A final batch without any assistant or tool output is thus
+  // awaiting a model response only while its team is still running. Public assistant text is kept
+  // here for the separate turn history; the team chat still shows only messages actually sent.
+  function memberTurns(log, running = false) {
+    const turns = [];
+    let turn = null;
+    for (const raw of Array.isArray(log?.messages) ? log.messages : []) {
+      if (!raw || typeof raw !== "object") continue;
+      const role = String(raw.role || "");
+      if (role === "user") {
+        // One activity may deliver unread messages from several channels together. Consecutive
+        // user messages are one turn; an assistant or tool message separates the next batch.
+        if (!turn || turn.output) {
+          turn = { number: turns.length + 1, status: "completed", modelCalls: 0, toolCalls: 0, output: false, responses: [], calls: [] };
+          turns.push(turn);
+        }
+        continue;
+      }
+      if (!turn || (role !== "assistant" && role !== "tool")) continue;
+      turn.output = true;
+      if (role === "assistant") {
+        turn.modelCalls++;
+        const response = publicResponse(raw.content);
+        if (response) turn.responses.push(response);
+        for (const call of Array.isArray(raw.tool_calls) ? raw.tool_calls : []) {
+          turn.toolCalls++;
+          const name = String(call?.function?.name || "");
+          let args = call?.function?.arguments;
+          if (typeof args !== "string") {
+            try { args = args == null ? "" : JSON.stringify(args); } catch { args = String(args); }
+          }
+          turn.calls.push({ name, arguments: args });
+        }
+      }
+    }
+    // Events are authoritative for model calls, including a failed call that left no assistant
+    // message. Their call number restarts at one for each delivered batch.
+    const eventTurns = [];
+    let eventTurn = null;
+    for (const event of Array.isArray(log?.events) ? log.events : []) {
+      if (!event || typeof event !== "object") continue;
+      if (event.kind === "model_call" && Number(event.turn) === 1 && eventTurn?.modelCalls) eventTurn = null;
+      if (!eventTurn) {
+        eventTurn = { modelCalls: 0, failed: false, error: "", started: "", outputTokens: 0, hasOutputTokens: false };
+        eventTurns.push(eventTurn);
+      }
+      if (event.kind === "model_call") {
+        eventTurn.modelCalls++;
+        if (!eventTurn.started) eventTurn.started = String(event.started || "");
+        if (event.usage?.completion_tokens != null && Number.isFinite(Number(event.usage.completion_tokens))) {
+          eventTurn.outputTokens += Number(event.usage.completion_tokens);
+          eventTurn.hasOutputTokens = true;
+        }
+        if (event.status === "failed") {
+          eventTurn.failed = true;
+          if (event.error) eventTurn.error = String(event.error);
+        }
+      }
+    }
+    return turns.map((turn, i) => ({
+      number: turn.number,
+      status: eventTurns[i]?.failed ? "failed" : running && i === turns.length - 1 && !turn.output ? "awaiting" : !turn.output ? "unanswered" : "completed",
+      modelCalls: eventTurns[i]?.modelCalls || turn.modelCalls,
+      toolCalls: turn.toolCalls,
+      responses: turn.responses,
+      calls: turn.calls,
+      started: eventTurns[i]?.started || "",
+      outputTokens: eventTurns[i]?.hasOutputTokens ? eventTurns[i].outputTokens : null,
+      ...(eventTurns[i]?.error ? { error: eventTurns[i].error } : {}),
+    }));
+  }
+
+  // outputTurns returns the member's turns from its stored transcript. A timeout can stop the
+  // activity before it writes a final event; the run status then owns the terminal failure and
+  // the latest delivered batch is the turn that failed.
+  function outputTurns(transcript, running, externalError = "") {
+    const turns = memberTurns(transcript, running);
+    const last = turns.at(-1);
+    if (last && externalError && !turns.some((turn) => turn.status === "failed") && ["awaiting", "unanswered"].includes(last.status)) {
+      last.status = "failed";
+      last.error = externalError;
+    }
+    return turns;
+  }
+
+  // A failed model call may leave no assistant message, so its event record is authoritative.
+  function memberFailure(transcript, running) {
+    const failed = outputTurns(transcript, running).findLast((turn) => turn.status === "failed");
+    return failed ? { turn: failed.number, error: String(failed.error || "") } : null;
+  }
+
+  // failureLocation is shared by Runs and Teams. New runs persist the owning node, agent and
+  // team member separately; historical runs are reconstructed from their wrapped error chain.
+  function failureLocation(error, metadata = {}) {
+    const validSegment = (value) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(String(value || ""));
+    const validPath = (value) => String(value || "").split("/").filter(Boolean).every(validSegment);
+    const storedPath = String(metadata?.failed_step || "");
+    const recorded = storedPath && validPath(storedPath) ? storedPath.split("/") : [];
+    const primary = String(error || "").split(/ \(type: wrapError, retryable:/)[0];
+    const namedAll = [...primary.matchAll(/(?:step|merge|batch) "([^"]+)"/g)].map((match) => match[1]).filter(validSegment);
+    let named = namedAll;
+    // Temporal may repeat the complete cause chain. Only collapse a repeated multi-node chain,
+    // since two adjacent equal names may be real same-name steps in nested workflows.
+    for (let size = 2; size * 2 <= namedAll.length; size++) {
+      if (namedAll.slice(0, size).every((part, index) => part === namedAll[size + index])) {
+        named = namedAll.slice(0, size);
+        break;
+      }
+    }
+    const parts = recorded.length > 1 ? recorded
+      : recorded.length && named[0] === recorded[0] ? named
+      : recorded.length ? recorded : named;
+    const paths = parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+    const storedMember = String(metadata?.failed_team_member || "");
+    const member = validSegment(storedMember)
+      ? storedMember : /team member "([^"]+)"/.exec(String(error || ""))?.[1] || "";
+    const storedAgent = String(metadata?.failed_agent || "");
+    const agent = /^[A-Za-z0-9_-][A-Za-z0-9._/-]*@v[1-9][0-9]*$/.test(storedAgent) ? storedAgent : "";
+    return { step: parts[0] || "", paths, member, agent };
+  }
+
+  function failureBelongsToTeam(error, metadata, team) {
+    const step = stepOf(team), owner = step.replace(/\.pass-[1-9][0-9]*$/, "");
+    const exactPassTeams = [...String(error || "").matchAll(/workflowID: ([A-Za-z0-9_-]+\/[A-Za-z0-9_./-]+\.pass-[1-9][0-9]*)/g)].map((match) => `teams/${match[1]}`);
+    if (exactPassTeams.some((path) => stepOf(path).replace(/\.pass-[1-9][0-9]*$/, "") === owner)) return exactPassTeams.includes(team);
+    const leaf = failureLocation(error, metadata).paths.at(-1) || "";
+    return leaf === step || leaf === owner;
   }
 
   // messages returns a channel log's messages in the order they were sent: by seq, or as merged
@@ -253,7 +394,7 @@ const TeamsLogic = (() => {
   }
 
   return {
-    validTeam, teamPath, traceOf, stepOf, teamHash, defOf, teamSteps, teamFromHash, manifest, documentKind, channelMembers, channelLabel, channels, members,
+    validTeam, teamPath, traceOf, stepOf, teamHash, defOf, teamSteps, teamFromHash, manifest, documentKind, channelMembers, channelLabel, channels, members, publicResponse, memberTurns, outputTurns, memberFailure, failureLocation, failureBelongsToTeam,
     messages, channelSources, queueSources, mergeQueues, channelLog, roundLabel, isRoundRecord, roundOf, roundRecords, stepAt, stepRows, failedPaths, reloadDue, hasFinished,
   };
 })();
@@ -288,6 +429,24 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
   const tabId = (channel) => `channel:${channel}`;
   const channels = () => TeamsLogic.channels(state.info, [...state.logs.values()].map((l) => l.log));
 
+  function teamFailure() {
+    const status = runIndex.statuses.get(TeamsLogic.traceOf(state.team));
+    if (status?.status !== "Failed") return null;
+    const location = TeamsLogic.failureLocation(status.error, status);
+    return TeamsLogic.failureBelongsToTeam(status.error, status, state.team) ? { error: String(status.error || ""), location } : null;
+  }
+
+  function failureReason(failure) {
+    if (!failure) return "";
+    let message = failure.error.split("): ").at(-1).replace(/(\s*\(type: [^)]*\))+\s*$/, "").trim();
+    if (/^activity \w+ timeout$/i.test(message)) {
+      const owner = failure.location.member || failure.location.paths.at(-1) || "Team";
+      return `${titleCase(owner)} timed out`;
+    }
+    message = message.replace(/^(?:step|merge|batch) "([^"]+)"(?:: )?/, (_, id) => `${titleCase(id)}: `).replace(/: $/, "");
+    return message || "Team failed";
+  }
+
   // readJSON returns a stored JSON document, or null when there is none (or it does not parse).
   async function readJSON(id) {
     const res = await fetch(`/api/blobs/blobs/${id}`);
@@ -304,23 +463,32 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
 
   // The team's state: running while the orchestrator lists it, completed once the lead finished it.
   function chip() {
-    if (teamRunning(state.team)) return statusChip("running");
     if (!state.loaded) return statusChip("idle", "…");
+    const failure = teamFailure();
+    if (failure) return statusChip("failed", "Failed", failureReason(failure));
+    if (teamRunning(state.team)) return statusChip("running");
     if (state.finished) return statusChip("done");
-    // A run that failed took its team with it: the team stalled, used its turns, or a turn failed.
-    if (runIndex.statuses.get(TeamsLogic.traceOf(state.team))?.status === "Failed") return statusChip("failed");
     return statusChip("idle", "Idle", "The team is not running and its lead has not finished it");
   }
 
   // ---- Sidebar ----
 
   function renderList(force = false) {
-    const list = channels(), people = TeamsLogic.members(state.info);
+    const list = channels(), running = teamRunning(state.team) && !state.finished;
+    const externalFailure = teamFailure();
+    const namedFailure = externalFailure?.location.member || "";
+    const people = TeamsLogic.members(state.info).map((member) => {
+      const transcript = state.docs.get(`${state.team}/members/${member.name}.json`)?.doc;
+      const failure = TeamsLogic.memberFailure(transcript, running)
+        || (namedFailure === member.name ? { turn: 0, error: failureReason(externalFailure) } : null);
+      return { ...member, failure };
+    });
     const active = state.controller?.activeTab() || "";
     const problem = state.error && !state.loaded ? state.error : "";
     const key = JSON.stringify([list, people, active, problem, state.loaded]);
     if (!force && key === state.listKey) return;
     state.listKey = key;
+
     fill(listState, problem ? errorPanel(problem) : state.loaded && !list.length ? emptyPanel("No channels") : null);
     channelList.replaceChildren(...list.map((c) => {
       const li = h("li", { role: "option", tabIndex: 0, "aria-selected": String(active === tabId(c.id)) },
@@ -340,9 +508,23 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       return li;
     }));
     membersTitle.hidden = !people.length;
-    memberList.replaceChildren(...people.map((m) => h("li", { title: [m.ref, m.description].filter(Boolean).join(" · ") || undefined },
-      h("div", { className: "row-title", dataset: { full: m.name } }, m.name),
-      m.lead ? h("span", { className: "teamview-count" }, "Lead") : null)));
+    const focused = memberList.contains(document.activeElement) ? document.activeElement.dataset.member : "";
+    memberList.replaceChildren(...people.map((m) => {
+      const row = h("li", { role: "option", tabIndex: 0, dataset: { member: m.name },
+        className: m.failure ? "teamview-member-failed" : "",
+        "aria-selected": String(active === `member:${m.name}`), title: [m.ref, m.description].filter(Boolean).join(" · ") },
+        h("div", { className: "row-title", dataset: { full: m.name } }, m.name),
+        m.lead ? h("span", { className: "teamview-count" }, "Lead") : null,
+        m.failure ? statusChip("failed", "Failed", m.failure.error || `Turn ${m.failure.turn} failed`) : null);
+      row.addEventListener("click", () => openMember(m.name));
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openMember(m.name); }
+        if (event.key === "ArrowDown") { event.preventDefault(); row.nextElementSibling?.focus(); }
+        if (event.key === "ArrowUp") { event.preventDefault(); row.previousElementSibling?.focus(); }
+      });
+      return row;
+    }));
+    if (focused) [...memberList.children].find((row) => row.dataset.member === focused)?.focus();
   }
 
   // ---- Channel logs ----
@@ -377,11 +559,59 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       InteractiveSession.renderMarkdown(m.text, resized));
   }
 
+  function renderOutput(v) {
+    const running = teamRunning(state.team) && !state.finished;
+    const labels = { awaiting: "Awaiting model response", completed: "Response received", unanswered: "No final response recorded", failed: "Model call failed" };
+    const name = v.id.slice("member:".length);
+    const transcript = state.docs.get(`${state.team}/members/${name}.json`)?.doc;
+    const failure = teamFailure();
+    const memberFailed = failure?.location.member === name;
+    const reason = memberFailed ? failureReason(failure) : "";
+    const rows = TeamsLogic.outputTurns(transcript, running, reason);
+    const key = JSON.stringify([rows, reason]);
+    if (key === v.key) return;
+    v.key = key;
+    const stick = v.atEnd;
+    v.nodes = rows.map((row, i) => {
+      const key = JSON.stringify(row);
+      if (v.nodes[i]?.key === key) return v.nodes[i];
+      const node = h("article", { className: `chat-message assistant${row.status === "failed" ? " team-turn-failed" : ""}` },
+        h("div", { className: "chat-author" }, h("strong", {}, name), `Turn ${row.number}`,
+          row.status === "failed" ? statusChip("failed", "Failed", row.error || "Model call failed") : `· ${labels[row.status]}`,
+          row.started ? timeEl(row.started) : null),
+        ...row.responses.map((reply) => h("div", { className: "team-response" }, reply)),
+        row.error ? h("div", { className: "error" }, row.error) : null,
+        ...row.calls.map((call) => h("details", {}, h("summary", {}, call.name), h("pre", {}, call.arguments))),
+        row.outputTokens != null ? h("small", { className: "muted" }, `${row.outputTokens} output tokens${row.toolCalls ? "" : " · "}`) : null,
+        row.status === "completed" && !row.toolCalls ? h("small", { className: "muted" }, "No tool calls") : null);
+      return { key, node };
+    });
+    const memberLevelFailure = memberFailed && !rows.some((row) => row.status === "failed");
+    const failureNode = memberLevelFailure ? h("article", { className: "team-turn-failed", title: failure.error || undefined },
+      h("div", { className: "chat-author" }, h("strong", {}, name), statusChip("failed")),
+      h("div", { className: "error" }, reason)) : null;
+    v.history.replaceChildren(...[failureNode, ...(v.nodes.length ? v.nodes.map((entry) => entry.node) : failureNode ? [] : [emptyPanel("No agent output yet")])].filter(Boolean));
+    if (stick) toEnd(v);
+  }
+
+  function openMember(name) {
+    const member = TeamsLogic.members(state.info).find((m) => m.name === name);
+    if (!member || !state.controller) return false;
+    const v = view(`member:${name}`);
+    v.history.setAttribute("aria-label", `${name} output`);
+    renderOutput(v);
+    state.opened = true;
+    state.controller.openView(v.id, name, v.pane);
+    return true;
+  }
+
   // renderView draws a channel's log. A log only grows, so the nodes of messages already shown
   // are kept (a drawn diagram is not drawn again), and the view stays at the end when it was there.
   function renderView(v) {
+    if (v.id.startsWith("member:")) return renderOutput(v);
     const list = TeamsLogic.messages(state.logs.get(v.id)?.log);
-    const key = JSON.stringify(list);
+    const failure = teamFailure(), reason = failureReason(failure);
+    const key = JSON.stringify([list, reason]);
     if (key === v.key) return;
     v.key = key;
     const stick = v.atEnd;
@@ -389,7 +619,8 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       const k = JSON.stringify(m);
       return v.nodes[i]?.key === k ? v.nodes[i] : { key: k, node: messageNode(v, m) };
     });
-    v.history.replaceChildren(...(v.nodes.length ? v.nodes.map((n) => n.node) : [emptyPanel("No messages yet")]));
+    const failureNode = failure ? h("div", { className: "team-failure", title: failure.error || undefined }, statusChip("failed"), h("span", {}, reason)) : null;
+    v.history.replaceChildren(...[failureNode, ...(v.nodes.length ? v.nodes.map((n) => n.node) : [emptyPanel("No messages yet")])].filter(Boolean));
     if (stick) toEnd(v);
   }
 
@@ -404,22 +635,25 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     return true;
   }
 
-  // The channel the hash asks for opens once the team has loaded; without one, the first channel.
+  // A channel link opens its conversation; a bare team link opens the lead member.
   function openWanted() {
     if (!state.loaded || !state.controller) return;
     const list = channels();
+    if (state.wantMember && openMember(state.wantMember)) { state.wantMember = ""; return; }
     if (state.want && openChannel(state.want)) { state.want = ""; return; }
     if (state.want && list.length) state.want = ""; // a channel that does not exist gives way to the first
-    if (!state.opened && list.length) openChannel(list[0].id);
+    if (!state.opened && state.info && !openMember(state.info.lead) && list.length) openChannel(list[0].id);
   }
 
   // The open tab is the selection: the sidebar and the hash follow it.
   function onActivate(id) {
     renderList();
-    const v = id.startsWith("channel:") ? views.get(id.slice(8)) : null;
+    const member = id.startsWith("member:") ? TeamsLogic.members(state.info).find((m) => m.name === id.slice(7)) : null;
+    TeamDefinition.show(files, member);
+    const v = member ? views.get(id) : id.startsWith("channel:") ? views.get(id.slice(8)) : null;
     if (v?.atEnd) toEnd(v);
     if (activeTab !== "teams" || !state.opened || !state.team) return;
-    const want = TeamsLogic.teamHash(state.team, v ? v.id : "");
+    const want = member ? TeamsLogic.teamHash(state.team) + `?member=${encodeURIComponent(member.name)}` : TeamsLogic.teamHash(state.team, v?.id);
     if (location.hash !== want) history.replaceState(null, "", want);
   }
 
@@ -455,7 +689,8 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       // Whether the team runs is asked beside the read, never before it: a slow orchestrator must not hold up the blobstore.
       if (ask) refreshTeams().then(() => { if (state.generation === generation) state.controller?.renderMeta(); });
       // finished.json is looked for in the listing, not fetched: a team that has not finished has none.
-      const [info, listing, own] = await Promise.all([readJSON(`${team}/team.json`), listPrefix(`${team}/channels`), listObjects(team)]);
+      const [info, listing, root] = await Promise.all([readJSON(`${team}/team.json`), listPrefix(`${team}/channels`), listPrefix(team)]);
+      const own = root.objects || [];
       const finished = TeamsLogic.hasFinished(team, own.map((x) => x.id));
       const { dirs, files: whole } = TeamsLogic.channelSources(listing);
       // A directory that cannot be listed now keeps the queues read before.
@@ -464,7 +699,14 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       });
       if (state.generation !== generation) return;
       const queues = dirs.map((id, i) => listed[i] || [...state.docs.values()].filter((d) => d.channel === id));
-      const stored = [...whole, ...queues.flat()];
+      const agents = TeamsLogic.members(info).filter((m) => m.kind === "agent");
+      const rootDirs = new Set((root.directories || []).map((dir) => String(dir).replace(/\/+$/, "").split("/").pop()));
+      const memberFiles = agents.length && rootDirs.has("members") ? await listObjects(`${team}/members`) : [];
+      if (state.generation !== generation) return;
+      const memberPaths = new Set(agents.map((m) => `${team}/members/${m.name}.json`));
+      const transcripts = memberFiles.filter((f) => memberPaths.has(f.id))
+        .map((f) => ({ object: f.id, version: `${f.created}|${f.size}` }));
+      const stored = [...whole, ...queues.flat(), ...transcripts];
       const read = await pool(stored.filter((x) => state.docs.get(x.object)?.version !== x.version), 4, async (x) => {
         try { return { ...x, doc: await readJSON(x.object) }; } catch { return null; }
       });
@@ -480,7 +722,12 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       if (info) state.info = info;
       state.finished = finished;
       // The run's status tells a failed team from an idle one; status only, no listing.
-      if (!finished) runIndex.status(TeamsLogic.traceOf(state.team), 3000, "").then(() => { if (state.generation === generation) state.controller?.renderMeta(); }, () => {});
+      if (!finished) runIndex.status(TeamsLogic.traceOf(state.team), 3000, "").then(() => {
+        if (state.generation !== generation) return;
+        for (const view of views.values()) renderView(view);
+        renderList(true);
+        state.controller?.renderMeta();
+      }, () => {});
       state.loaded = true;
       state.error = "";
     } catch (e) {
@@ -525,6 +772,7 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
         if (!team) { location.replace("#runs"); return; }
       }
       state.want = asked.channel;
+      state.wantMember = asked.member;
       if (team !== state.team) open(team);
       else openWanted();
       if (!asked.team) history.replaceState(null, "", TeamsLogic.teamHash(team, state.want));

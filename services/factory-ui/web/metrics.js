@@ -193,8 +193,8 @@
       if (!state.active || request !== state.request) return;
       const rows = measurementUI.rows(data).filter(record => record.text_value !== undefined || record.status === "invalid" || record.status === "missing");
       const nodes = rows.map(record => {
-        const targetTrace = record.target_trace_id || record.target_run_id;
-        const producerTrace = record.producer_trace_id || record.producer_run_id;
+        const targetTrace = record.target_trace_id;
+        const producerTrace = record.producer_trace_id;
         return h("details", { className: "measurement-finding" },
           h("summary", {}, record.metric_name || "Finding"),
           h("p", {}, record.text_value ?? ((record.missing || []).join("; ") || "Unavailable")),

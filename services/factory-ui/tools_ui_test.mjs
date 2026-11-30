@@ -29,16 +29,22 @@ const context = {
       async select(id) { tree.selected = id; },
     };
   },
-  api: async () => ({ services: ["factory", { name: "devpod" }, { name: "broken", error: "down" }, { name: "dead" }] }),
+  api: async (_method, path) => {
+    if (path === "/api/tool-gateway/api/namespaces") return { namespaces: ["devpod", "factory"] };
+    return { services: [{ name: "docs" }, { name: "broken", error: "down" }, { name: "dead" }] };
+  },
   location: { hash: "#tools" },
   activeTab: "tools",
   tabs: {},
   window: {
+    discoverFactoryToolNamespace: async (ns) => (
+      ns === "devpod"
+        ? [{ name: "run_command", description: "Runs a command" }, { name: "read_file", description: "Reads a file", inputSchema: { type: "object" } }]
+        : [{ name: "read_trace", description: "Reads a trace" }]
+    ),
     discoverMcpServiceTools: async (service) => {
       if (service === "dead") throw new Error("unreachable");
-      return service === "devpod"
-        ? [{ name: "run_command", description: "Runs a command" }, { name: "read_file", description: "Reads a file", inputSchema: { type: "object" } }]
-        : [{ name: "read_trace", description: "Reads a trace" }];
+      return [{ name: "search", description: "Searches docs" }];
     },
   },
   AbortController, setTimeout, clearTimeout,
@@ -46,10 +52,10 @@ const context = {
 vm.runInNewContext(source, context);
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-test("the sidebar is a tree: every MCP service is a folder that holds its tools", async () => {
+test("the sidebar is a tree: every Factory namespace and MCP service is a folder that holds its tools", async () => {
   await context.tabs.tools.show("");
   assert.deepEqual(plain(tree.roots.map((n) => [n.label, n.children.map((c) => c.label)])),
-    [["devpod", ["read_file", "run_command"]], ["factory", ["read_trace"]]]);
+    [["devpod", ["read_file", "run_command"]], ["docs", ["search"]], ["factory", ["read_trace"]]]);
   assert.match(text(context.$("tools-empty")), /Cannot list tools from broken, dead/);
 });
 

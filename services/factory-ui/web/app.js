@@ -418,7 +418,7 @@ function promptEvidenceLinks(record) {
   if (!evidence) return null;
   const rows = [];
   const row = (label, ...pairs) => {
-    const links = pairs.map(([text, id]) => memoryObjectLink(id, text, record.run_id)).filter(Boolean);
+    const links = pairs.map(([text, id]) => memoryObjectLink(id, text, record.trace_id)).filter(Boolean);
     if (links.length) rows.push(h("dt", {}, label), h("dd", {}, ...links.flatMap((link, i) => i ? [" · ", link] : [link])));
   };
   row("Source prompt", ["Recorded", evidence.source_prompt_artifact], ["Registry", evidence.agent_source_artifact]);
@@ -486,24 +486,39 @@ function idText(id, max = 40) {
   return h("span", { className: "mono", title: id }, midTruncate(id, max));
 }
 
-// copyButton copies text to the clipboard; what names it for screen readers and the notice.
+async function copyText(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch {
+    // Older browsers copy through the copy event. Supplying the text directly preserves line endings.
+    let copied = false;
+    const onCopy = (ev) => {
+      if (!ev.clipboardData) return;
+      ev.clipboardData.setData("text/plain", value);
+      ev.preventDefault();
+      copied = true;
+    };
+    document.addEventListener("copy", onCopy);
+    try {
+      if (!document.execCommand("copy") || !copied) throw new Error("Clipboard access was denied");
+    } catch (e) {
+      setStatus(`Cannot copy: ${e.message}`, "error");
+      return;
+    } finally {
+      document.removeEventListener("copy", onCopy);
+    }
+  }
+  setSaveState("Copied");
+}
+
+// copyButton copies text to the clipboard; what names it for screen readers.
 function copyButton(text, what) {
   return h("button", {
     className: "copy-button", type: "button", "aria-label": `Copy ${what}`, title: `Copy ${what}`,
-    onclick: async (ev) => {
+    onclick: (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const value = typeof text === "function" ? text() : text;
-      try {
-        await navigator.clipboard.writeText(value);
-      } catch {
-        const area = h("textarea", { value, style: "position:fixed;opacity:0" });
-        document.body.append(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-      }
-      setSaveState("Copied");
+      return copyText(typeof text === "function" ? text() : text);
     },
   }, icon("copy", 14));
 }
@@ -835,6 +850,7 @@ function openDialog({ title, body, footer, width = 440, onClose, labelledBy }) {
     if (closed) return;
     closed = true;
     window.removeEventListener("hashchange", close);
+    if (box.contains(menu)) closeMenu();
     backdrop.remove();
     release();
     onClose?.();
@@ -1100,7 +1116,7 @@ const runIndex = {
     if (!current) {
       try {
         const st = await api("GET", `/api/orchestrator/runs/${trace}`);
-        entry = { status: st.status, workflow: st.workflow || "", started: st.started && !st.started.startsWith("0001") ? st.started : "", artifacts: st.artifacts || {}, nodes: st.nodes && typeof st.nodes === "object" ? st.nodes : {}, error: st.error || "", ...runExtras(st), at: Date.now() }; // nodes: what the merge and batch steps hold
+        entry = { status: st.status, workflow: st.workflow || "", started: st.started && !st.started.startsWith("0001") ? st.started : "", artifacts: st.artifacts || {}, nodes: st.nodes && typeof st.nodes === "object" ? st.nodes : {}, error: st.error || "", failed_step: st.failed_step || "", failed_agent: st.failed_agent || "", failed_team_member: st.failed_team_member || "", ...runExtras(st), at: Date.now() }; // nodes: what the merge and batch steps hold
       } catch (e) {
         entry = { status: "", artifacts: {}, error: e.message, gone: /not found/i.test(e.message), at: Date.now() };
         if (!entry.gone) return entry;
@@ -1341,7 +1357,7 @@ const PANELS = {
   ],
   teams: [
     { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
-    { column: ".teamview-files", prop: "--col-detail", min: 320, max: 720, edge: "left" },
+    { column: ".teamview-files", prop: "--col-detail", min: 0, max: 720, edge: "left" },
   ],
   judges: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   tools: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
@@ -1434,8 +1450,8 @@ function setupPanels() {
     new ResizeObserver(() => placers.forEach((p) => p())).observe(grid);
     for (const c of columns) {
       try {
-        const saved = Number(localStorage.getItem(widthKey(tab, c.prop)));
-        if (saved) grid.style.setProperty(c.prop, `${Math.min(c.max, Math.max(c.min, saved))}px`);
+        const saved = Number(localStorage.getItem(widthKey(tab, c.prop)) ?? NaN);
+        if (Number.isFinite(saved)) grid.style.setProperty(c.prop, `${Math.min(c.max, Math.max(c.min, saved))}px`);
       } catch { /* storage unavailable */ }
       const col = grid.querySelector(`:scope > ${c.column}`);
       if (!col) continue;
@@ -1513,14 +1529,17 @@ function openMenu(ev, items) {
   ev.stopPropagation();
   // The row the menu acts on is outlined while the menu is open; the selection stays put.
   for (const e of document.querySelectorAll(".menu-target")) e.classList.remove("menu-target");
-  if (ev.currentTarget instanceof Element && ev.currentTarget.matches(".tree-row, tr, .rows li")) ev.currentTarget.classList.add("menu-target");
+  if (ev.currentTarget instanceof Element && ev.currentTarget.matches(".tree-row, tr, .rows li, .pick-list li")) ev.currentTarget.classList.add("menu-target");
   menuReturn = document.activeElement;
+  // Keep a dialog's menu above its backdrop and inside its keyboard focus boundary.
+  const host = ev.currentTarget?.closest?.(".dialog") || document.body;
+  if (menu.parentElement !== host) host.append(menu);
   showMenuItems(items);
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.min(ev.clientX, window.innerWidth - r.width - 8)}px`;
   menu.style.top = `${Math.min(ev.clientY, window.innerHeight - r.height - 8)}px`;
-  menu.querySelector("button:not(.disabled)")?.focus();
+  (menu.querySelector("button:not(.disabled)") || menu.querySelector("button"))?.focus();
 }
 
 // showMenuItems fills the open menu with items; back is the item list a submenu returns to.
@@ -1546,6 +1565,7 @@ function showMenuItems(items, back = null, label = "") {
 
 function closeMenu() {
   menu.hidden = true;
+  if (menu.parentElement !== document.body) document.body.append(menu);
   for (const e of document.querySelectorAll(".menu-target")) e.classList.remove("menu-target");
 }
 

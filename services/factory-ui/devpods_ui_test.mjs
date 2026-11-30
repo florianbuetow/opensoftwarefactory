@@ -74,9 +74,9 @@ test("a dev pod is a hexagon, a command a slanted box and a stop step a notched 
 
 test("the tiles say what the step works on: repository and work branch, the command, or that the pod is deleted", () => {
   const { podSubtitle, DEFAULT_WORK_BRANCH } = editor();
-  assert.equal(DEFAULT_WORK_BRANCH, "agent/{run}");
-  assert.equal(podSubtitle({ service: "devpod", repository: "claims-build", work_branch: "agent/pay-{run}" }), "claims-build · agent/pay-{run}");
-  assert.equal(podSubtitle({ service: "devpod", repository: "claims-build" }), "claims-build · agent/{run}", "the default work branch");
+  assert.equal(DEFAULT_WORK_BRANCH, "agent/{trace_id}");
+  assert.equal(podSubtitle({ service: "devpod", repository: "claims-build", work_branch: "agent/pay-{trace_id}" }), "claims-build · agent/pay-{trace_id}");
+  assert.equal(podSubtitle({ service: "devpod", repository: "claims-build" }), "claims-build · agent/{trace_id}", "the default work branch");
   assert.equal(podSubtitle({ service: "devpod" }), "No repository");
   assert.equal(podSubtitle({ service: "command", command: " ./verify.sh " }), "./verify.sh");
   assert.equal(podSubtitle({ service: "command" }), "No command");
@@ -94,10 +94,10 @@ test("the kinds are offered in the canvas menu and the Service suggestions", () 
 test("a step keeps only the fields of its kind", () => {
   const { dropForeignFields } = editor();
   const all = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 }, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, size: 3,
-    repository: "r", source_branch: "main", work_branch: "agent/{run}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
+    repository: "r", source_branch: "main", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
   const kept = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 } };
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod" })), { ...kept, timeout: "5m", max_attempts: 2,
-    repository: "r", source_branch: "main", work_branch: "agent/{run}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
+    repository: "r", source_branch: "main", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "command" })), { ...kept, timeout: "5m", command: "ls", allow_failure: true, service: "command" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod-stop" })), { ...kept, service: "devpod-stop" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "agent" })), { ...kept, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, service: "agent" });
@@ -117,7 +117,7 @@ test("protected paths are read one per line, and a rule is stored with what it h
 
 test("what the orchestrator would refuse about the dev pod steps shows as problems", () => {
   const { stepProblems } = editor();
-  const pod = { id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/{run}" };
+  const pod = { id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/{trace_id}" };
   const w = { steps: [pod,
     { id: "build", service: "agent", depends_on: ["pod"] },
     { id: "verify", service: "command", depends_on: ["build"], command: "./verify.sh" },
@@ -290,7 +290,7 @@ test("the editor draws the back edge dashed in the failed colour and the Rejecte
   assert.match(workflows, /const refusal = L\.rejectRefusal\(workflow\(\), d\.from, target\.id, titleCase\);\n\s+if \(refusal\) setStatus\(refusal, "error"\);/);
   assert.match(workflows, /field\("Rejections go to", "on_reject", onReject,/);
   assert.match(workflows, /h\("option", \{ value: "" \}, "Nobody: a rejection ends the run"\)/);
-  assert.match(workflows, /onReject && s\.on_reject \? field\("Max rejections", "max_rejections", digits\("max_rejections", "5"\), true,/);
+  assert.match(workflows, /onReject && s\.on_reject \? field\("Max rejections", "max_rejections", digits\("max_rejections", String\(state\.editorDefaults\.max_rejections\)\), true,/);
 });
 
 // ---- Runs: rounds, the dev pod, the pull request, Blocked ----
@@ -405,9 +405,15 @@ test("a failed step is never shown completed, and a run that failed outside its 
   assert.equal(runEndLine("TimedOut", "Review"), "Run timed out after Review");
   assert.equal(runEndLine("Terminated", "Build"), "Run was terminated after Build");
   assert.equal(runEndLine("Failed"), "Run failed");
+  assert.match(runs, /TeamsLogic\.failureLocation\(st\.error, \{ \.\.\.metadata, \.\.\.st \}\)/, "Runs and Teams share one failure-location parser and prefer the fresh status fields");
   assert.match(runs, /if \(failedAt\(id\)\) return "failed";[^\n]*\n\s*if \(artifactOf\(id\)\) return "done";/, "the failure wins over an earlier round's result");
   assert.match(runs, /return failedAt\(step\) \? null : outputLink\(step, output\);/, "a failed step does not link an earlier round's output as its own");
   assert.match(runs, /const runEnd = failedRun && !rows\.some\(\(\{ id \}\) => stepState\(id\) === "failed"\)/);
+  assert.match(runs, /\.\.\.failure\.paths\.filter\(\(id\) => id\.includes\("\/"\)\)/, "a failed nested node is listed even when it wrote no output");
+  assert.match(runs, /id === failure\.paths\.at\(-1\) && failure\.member \? `\?member=\$\{encodeURIComponent\(failure\.member\)\}`/, "View messages opens the failed member on the owning team node");
+  assert.match(runs, /href: teamMessagesHash\(p\.team, id, p\.state === "failed"\)/, "only the failed team pass opens its failed member and keeps its pass-specific team route");
+  assert.match(runs, /Failed agent/);
+  assert.match(runs, /Failed workflow member/, "a workflow member is never labelled as a failed agent");
 });
 
 test("a pull request record is read in one place", () => {

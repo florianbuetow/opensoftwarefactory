@@ -16,6 +16,7 @@ let lastMenu;
 const context = {
   $: (id) => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
   h: element,
+  dataTable: (headings, rows) => element("table", {}, ...headings, ...rows),
   iconButton: (icon, title, onclick) => element("button", { title, onclick }),
   emptyPanel: (title, action) => element("div", {}, title, action && element("button", { onclick: action.run }, action.label)),
   openMenu: (event, items) => { lastMenu = items; },
@@ -304,4 +305,48 @@ test("an obsolete discovery response cannot delete a newer service session", asy
   await loading;
   assert.equal(context.__test.state.session.id, "new-session");
   assert.deepEqual(deleted, ["old-session"]);
+});
+
+test("upstream tools table shows all tools and updates allowlist and denylist editors", async () => {
+  context.api = async (method, path) => {
+    if (method === "GET" && path === "/api/mcp-gateway/api/services/example/tools") {
+      return {
+        tools: [
+          { name: "echo", description: "Echo input", status: "allowed" },
+          { name: "drop", description: "Drop table", status: "denied" },
+          { name: "new_tool", description: "Brand new tool", status: "unlisted" },
+        ],
+      };
+    }
+    return {};
+  };
+  context.__test.state.selected = "example";
+  context.__test.state.config = {
+    mcpconfig: { transport: "streamable-http", url: "https://example.invalid/mcp" },
+    allowlist: ["echo"],
+    denylist: ["drop"],
+  };
+  context.__test.renderConfig();
+  await settle();
+  const findSelect = (node, label) => {
+    if (!node || typeof node === "string") return null;
+    if (node.tag === "select" && node.props?.["aria-label"] === label) return node;
+    for (const child of node.children || []) {
+      const found = findSelect(child, label);
+      if (found) return found;
+    }
+    return null;
+  };
+  const newToolSelect = findSelect(elements.get("mcp-config"), "Access for new_tool");
+  assert.ok(newToolSelect);
+  assert.equal(newToolSelect.value, "unlisted");
+  newToolSelect.value = "allowed";
+  newToolSelect.events.change();
+  assert.deepEqual(JSON.parse(elements.get("mcp-allowlist-json").value), ["echo", "new_tool"]);
+  assert.deepEqual(JSON.parse(elements.get("mcp-denylist-json").value), ["drop"]);
+  const echoSelect = findSelect(elements.get("mcp-config"), "Access for echo");
+  echoSelect.value = "denied";
+  echoSelect.events.change();
+  assert.deepEqual(JSON.parse(elements.get("mcp-allowlist-json").value), ["new_tool"]);
+  assert.deepEqual(JSON.parse(elements.get("mcp-denylist-json").value), ["drop", "echo"]);
 });

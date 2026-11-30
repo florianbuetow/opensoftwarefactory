@@ -306,14 +306,15 @@ const RunsLogic = (() => {
 
   // runMetadata reads runs/<trace>/metadata.json once the run's listing shows it: the workflow
   // version, the nested workflow versions and the agents the run used. null for a run without it.
-  const metadataCache = new Map(); // trace -> metadata
+  const metadataCache = new Map(); // trace -> { status, value }
   async function runMetadata(trace, st) {
     if (!st.metadata) return null;
-    if (metadataCache.has(trace)) return metadataCache.get(trace);
+    const cached = metadataCache.get(trace);
+    if (cached && cached.status === st.status) return cached.value;
     try {
       const value = JSON.parse((await loadBlob(`runs/${trace}/metadata.json`)).text);
       if (!value || typeof value !== "object") return null;
-      metadataCache.set(trace, value);
+      metadataCache.set(trace, { status: st.status, value });
       return value;
     } catch { return null; }
   }
@@ -728,7 +729,7 @@ const RunsLogic = (() => {
   // statement that a legacy record has none (today's registry prompt is never substituted).
   function promptEvidence(record, event, trace) {
     if (event.kind !== "model_call" && event.kind !== "agent_execution") return null;
-    const links = promptEvidenceLinks({ ...record, run_id: trace });
+    const links = promptEvidenceLinks({ ...record, trace_id: trace });
     if (links) return links;
     const hasSystem = Array.isArray(record.messages) && record.messages.some((message) => message?.role === "system");
     return h("p", { className: "evidence-note" }, hasSystem
@@ -763,10 +764,9 @@ const RunsLogic = (() => {
       promptEvidence(record, event, context.trace),
       ...conversationEvidence(record, event), spans, logs,
     );
-    const traceID = event.trace_id || record.trace_id;
+    const traceID = event.trace_id || record.trace_id || context.trace;
     const logsPromise = (async () => {
-      const params = new URLSearchParams({ run_id: context.trace });
-      if (traceID) params.set("trace_id", traceID);
+      const params = new URLSearchParams({ trace_id: traceID });
       if (step) params.set("step", step);
       if (record.attempt) params.set("attempt", record.attempt);
       const started = event.started || record.started, finished = event.finished || record.finished;
@@ -922,7 +922,9 @@ const RunsLogic = (() => {
     const artifacts = st.artifacts || {};
     // A failed run names the step it failed at; a merge that timed out or ran full names itself.
     // A blocked run did not fail: its error is the reason the agent gave.
-    const failedStep = st.status && !["Running", "Completed", "Blocked"].includes(st.status) ? /(?:step|merge|batch) "([^"]+)"/.exec(st.error || "")?.[1] : "";
+    const failure = st.status && !["Running", "Completed", "Blocked"].includes(st.status)
+      ? TeamsLogic.failureLocation(st.error, { ...metadata, ...st }) : TeamsLogic.failureLocation("");
+    const failedStep = failure.step;
     // The steps that ran, in order; then the failed one; while running, the rest of the definition.
     const stepIds = [...(st.order || [])];
     if (failedStep && !stepIds.includes(failedStep)) stepIds.push(failedStep);
@@ -931,13 +933,18 @@ const RunsLogic = (() => {
     // Under a workflow node come the steps of its nested workflow, "<node>/<step>", as rows of
     // their own; the earlier decision records of a gate (<gate>.<n>) are not steps.
     const nestedArtifacts = st.nestedArtifacts || {};
-    const observed = [...Object.keys(nestedArtifacts), ...[...(st.records || [])].map((key) => stepPass(key).step).filter((id) => id.includes("/"))];
+    const observed = [...Object.keys(nestedArtifacts), ...[...(st.records || [])].map((key) => stepPass(key).step).filter((id) => id.includes("/")),
+      ...failure.paths.filter((id) => id.includes("/"))];
     const rows = TeamsLogic.stepRows(stepIds, observed, defs, root, st.status === "Running");
     const definedStep = (id) => TeamsLogic.stepAt(defs, root, id);
     const artifactOf = (id) => artifacts[id] || nestedArtifacts[id];
     const teamOf = (id) => TeamsLogic.teamPath(trace, id);
-    const failedNested = new Set(failedStep ? TeamsLogic.failedPaths(st.error) : []);
-    const failedAt = (id) => (id.includes("/") ? failedNested.has(id) : id === failedStep);
+    const teamMessagesHash = (team, id, failed = true) => TeamsLogic.teamHash(team)
+      + (failed && id === failure.paths.at(-1) && failure.member ? `?member=${encodeURIComponent(failure.member)}` : "");
+    const failedPaths = new Set(failure.paths);
+    const failedNested = new Set(failure.paths.filter((id) => id.includes("/")));
+    const failedAt = (id) => failedPaths.has(id);
+    const failureLeaf = failure.paths.at(-1) || "";
     // A gate waits at the step whose output it will write; a nested session at its own path.
     // A gate that runs in passes waits at the output of its pass, <step>.pass-<n>.
     // A publish decision (<step>.publish-<n>) waits at the step whose agent asked to publish.
@@ -1082,7 +1089,7 @@ const RunsLogic = (() => {
               const waitingGate = waitingGateOf(step);
               if (waitingGate) return h("a", { className: "step-output", href: `#decisions/${encodeURIComponent(`p:${waitingGate.workflow_id}|${waitingGate.step}`)}` }, "View decision");
               // A team step links to its team: its channels and workspace, while it runs and afterwards.
-              if (teamRunning(teamOf(step)) || (service === "team" && stepState(step) !== "idle")) return h("a", { className: "step-output step-action", href: TeamsLogic.teamHash(teamOf(step)), title: "Opens the messages between the team's agents and the files they wrote" }, "View messages");
+              if (teamRunning(teamOf(step)) || (service === "team" && stepState(step) !== "idle")) return h("a", { className: "step-output step-action", href: teamMessagesHash(teamOf(step), step), title: "Opens the messages between the team's agents and the files they wrote" }, "View messages");
               // An interactive step links to its session: open while it waits, read-only afterwards.
               const nested = child && (sessionsState.pending.some((p) => p.session === nestedSession(step)) || (service === "interactive" && output)) && ChatLogic.validSession(nestedSession(step));
               const session = child ? (nested ? nestedSession(step) : "") : stepSession(sessionsState.pending, sessions, trace, step);
@@ -1100,13 +1107,19 @@ const RunsLogic = (() => {
             const passLink = (p) => {
               const service = definedStep(id)?.service || "";
               if (p.gate) return h("a", { className: "step-output", href: `#decisions/${encodeURIComponent(`p:${p.gate.workflow_id}|${p.gate.step}`)}` }, "View decision");
-              if (service === "team" && (teamRunning(p.team) || p.state !== "idle")) return h("a", { className: "step-output step-action", href: TeamsLogic.teamHash(p.team), title: "Opens the messages between the team's agents and the files they wrote" }, "View messages");
+              if (service === "team" && (teamRunning(p.team) || p.state !== "idle")) return h("a", { className: "step-output step-action", href: teamMessagesHash(p.team, id, p.state === "failed"), title: "Opens the messages between the team's agents and the files they wrote" }, "View messages");
               if ((p.sessionWaits || (service === "interactive" && p.artifact)) && ChatLogic.validSession(p.session)) return h("a", { className: "step-output", href: ChatLogic.sessionHash(p.session) }, "View session");
               return outputLink(id, p.artifact);
             };
             const notes = RunsLogic.nodeLines(nodeOf(id), now, titleCase);
             const ref = agents[i];
             const [name, version] = ref.split("@");
+            const failedMember = id === failureLeaf && definedStep(id)?.service === "team"
+              ? WorkflowLogic.teamMembers(definedStep(id)).find((member) => member.name === failure.member || member.ref === failure.agent) : null;
+            const failureNote = id !== failureLeaf || !failure.member ? ""
+              : failedMember?.kind === "agent" ? `Failed agent ${failure.member} · ${failedMember.ref}`
+              : failedMember?.kind === "workflow" ? `Failed workflow member ${failure.member} · ${failedMember.ref}`
+              : `Failed team member ${failure.member}`;
             // A step that ran again after a rejection has one entry per round under it; the
             // newest round carries the step's own link.
             const rounds = passes.length ? [] : RunsLogic.roundRows(st.rounds?.[id], st.roundCounts?.[id], failedAt(id) ? artifactOf(id) || "" : "");
@@ -1121,7 +1134,9 @@ const RunsLogic = (() => {
               !ref ? null : known.has(ref) ? h("a", { className: "step-agent", href: `#agents/${name}/${version}`, title: "Opens the agent in Agents" }, ref) : h("span", { className: "step-agent" }, ref),
               link,
               // A merge or batch step says what it holds, under its name.
-              notes.length ? h("span", { className: "step-notes" }, ...notes.map((line) => h("span", { className: "step-note" }, line))) : null,
+              notes.length || failureNote ? h("span", { className: "step-notes" },
+                failureNote ? h("span", { className: "step-note error-line" }, failureNote) : null,
+                ...notes.map((line) => h("span", { className: "step-note" }, line))) : null,
               stepDoc(docs[i], `${trace}/${id}`));
             // A step after a merge or batch has one entry per pass, indented under it.
             return [row, ...passes.map((p) => {

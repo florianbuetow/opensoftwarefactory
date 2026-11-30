@@ -36,8 +36,9 @@ test("the run detail reads the metadata only when the run has it and shows the w
  let loads=0;const ctx={loadBlob:async(id)=>{loads++;assert.equal(id,"runs/t1/metadata.json");return{text:JSON.stringify({workflow:{name:"demo",version:3},workflows:[{name:"inner",version:1}]})}}};
  vm.runInNewContext(`${block}\nglobalThis.runMetadata=runMetadata;`,ctx);
  assert.equal(await ctx.runMetadata("t0",{}),null);assert.equal(loads,0,"a run without metadata asks for nothing");
- const value=await ctx.runMetadata("t1",{metadata:true});assert.equal(value.workflow.version,3);
- await ctx.runMetadata("t1",{metadata:true});assert.equal(loads,1,"read once");
+ const value=await ctx.runMetadata("t1",{metadata:true,status:"Running"});assert.equal(value.workflow.version,3);
+ await ctx.runMetadata("t1",{metadata:true,status:"Running"});assert.equal(loads,1,"read once while the status is unchanged");
+ await ctx.runMetadata("t1",{metadata:true,status:"Failed"});assert.equal(loads,2,"the terminal status reloads failure metadata written at finish");
  const broken={loadBlob:async()=>{throw new Error("gone")}};vm.runInNewContext(`${block}\nglobalThis.runMetadata=runMetadata;`,broken);
  assert.equal(await broken.runMetadata("t2",{metadata:true}),null,"a run whose metadata cannot be read still shows");
  assert.match(source,/`Workflow v\$\{version\}`/);

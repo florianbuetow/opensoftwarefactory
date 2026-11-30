@@ -422,8 +422,8 @@ const WorkflowLogic = (() => {
   // results from any source and forwards them together once it holds its size. Both only route.
   const NODE_KINDS = ["merge", "batch"];
   const isNode = (s) => NODE_KINDS.includes(s?.service);
-  // The parameters of each kind, with the default the orchestrator uses when one is left out.
-  const NODE_PARAMS = { merge: { capacity: 16, input_timeout: 300 }, batch: { size: null, input_timeout: 300 } };
+  // The parameters accepted by each node kind.
+  const NODE_PARAMS = { merge: ["capacity", "input_timeout"], batch: ["size", "input_timeout"] };
   const PARAM_NAME = { capacity: "Capacity", size: "Size", input_timeout: "Input timeout" };
   const KEPT_FIELDS = ["id", "service", "depends_on", "position"]; // what every kind of step has
 
@@ -436,7 +436,7 @@ const WorkflowLogic = (() => {
   // deletes it.
   const POD_KINDS = ["devpod", "command", "devpod-stop"];
   const isPodKind = (s) => POD_KINDS.includes(s?.service);
-  const DEFAULT_WORK_BRANCH = "agent/{run}"; // {run} stands for the first 8 characters of the run ID
+  const DEFAULT_WORK_BRANCH = "agent/{trace_id}"; // {trace_id} stands for the full trace ID
   const RULE_TOOLS = ["write_file", "edit_file", "run_command"];
   // What each kind has beyond the fields of every step, and the fields only these kinds have.
   const POD_FIELDS = {
@@ -470,7 +470,7 @@ const WorkflowLogic = (() => {
   // batch keeps only its parameters, a dev pod, command or stop step only its own fields, and
   // any other kind loses the fields only those kinds have.
   function dropForeignFields(s) {
-    const own = isNode(s) ? Object.keys(NODE_PARAMS[s.service]) : isPodKind(s) ? POD_FIELDS[s.service] : null;
+    const own = isNode(s) ? NODE_PARAMS[s.service] : isPodKind(s) ? POD_FIELDS[s.service] : null;
     for (const key of Object.keys(s)) {
       if (KEPT_FIELDS.includes(key)) continue;
       if (own ? !own.includes(key) : key in PARAM_NAME || POD_ONLY.includes(key)) delete s[key];
@@ -523,7 +523,7 @@ const WorkflowLogic = (() => {
       const word = s.service === "merge" ? "A merge" : "A batch";
       if (!deps.length) problems.push(`${word} needs at least one source`);
       if (s.service === "batch" && (s.size === undefined || s.size === null || s.size === "")) problems.push("A batch needs a size");
-      for (const key of Object.keys(NODE_PARAMS[s.service])) {
+      for (const key of NODE_PARAMS[s.service]) {
         const value = s[key];
         if (value === undefined || value === null || value === "") continue;
         if (!Number.isInteger(value) || value < 1) problems.push(`${PARAM_NAME[key]} must be a whole number of 1 or more`);
@@ -752,6 +752,7 @@ const WorkflowLogic = (() => {
     try {
       const cfg = await api("GET", `${API}/workflows`);
       const before = entry()?.name;
+      state.editorDefaults = cfg.editor_defaults;
       state.workflows = (cfg.workflows || []).map((w) => withVersions(w));
       versionCache.clear();
       state.current = state.workflows.findIndex((w) => w.name === before);
@@ -1514,7 +1515,7 @@ const WorkflowLogic = (() => {
   function stepGroupDialog(index = -1, nodes = []) {
     const w = workflow();
     const b = index >= 0 ? stepGroupsOf(w)[index] : null;
-    const label = h("input", { type: "text", id: "step-group-label", value: b?.label || "", maxLength: 80, autocomplete: "off" });
+    const label = h("input", { type: "text", id: "step-group-label", value: b?.label || "", autocomplete: "off" });
     const problem = h("p", { className: "error-text", role: "alert" });
     const apply = () => {
       const text = label.value.replace(/\s+/g, " ").trim();
@@ -1578,7 +1579,7 @@ const WorkflowLogic = (() => {
     if (!w) { box.replaceChildren(); return; }
     if (s) {
       const card = usesAgent(s) && s.agent ? agentCard(s.agent)
-        : s.service === "team" ? teamPanel(s) : s.service === "workflow" ? nestedCard(s) : null;
+        : s.service === "team" ? teamPanel(s, { inspect: true }) : s.service === "workflow" ? nestedCard(s) : null;
       // What the orchestrator would refuse on Save shows under the fields, like a team's problems.
       const problems = L.stepProblems(w, s, titleCase).map((p) => h("p", { className: "error-text team-problem" }, p.replace(/: (.+)$/, (_, id) => `: ${titleCase(id)}`)));
       box.replaceChildren(
@@ -1795,7 +1796,7 @@ const WorkflowLogic = (() => {
     // Input timeout is in seconds; the unit shows beside the field.
     const seconds = (control) => h("div", { className: "row unit-row" }, control, h("span", { className: "unit", "aria-hidden": "true" }, "s"));
     const timeoutField = (tip) => {
-      const control = digits("input_timeout", String(L.NODE_PARAMS[s.service].input_timeout));
+      const control = digits("input_timeout", String(state.editorDefaults.input_timeout));
       control.id = fid("input_timeout");
       control.dataset.field = "input_timeout";
       return h("div", { className: "field short" }, h("label", { htmlFor: control.id, title: tip }, "Input timeout"), seconds(control));
@@ -1815,26 +1816,26 @@ const WorkflowLogic = (() => {
         activity ? field("Activity", "activity", activity) : null,
         repository ? field("Repository", "repository", repository, false, "The Git repository the dev pod clones, one of those on the Connectors page") : null,
         repository ? field("Source branch", "source_branch", input(s.source_branch, { placeholder: "Not set", spellcheck: false }), false, "The branch the work starts from") : null,
-        repository ? field("Work branch", "work_branch", input(s.work_branch, { placeholder: L.DEFAULT_WORK_BRANCH, spellcheck: false }), false, "The branch the agents commit to, never the source or the default branch; {run} stands for the first 8 characters of the run ID") : null,
+        repository ? field("Work branch", "work_branch", input(s.work_branch, { placeholder: L.DEFAULT_WORK_BRANCH, spellcheck: false }), false, "The branch the agents commit to, never the source or the default branch; {trace_id} stands for the full trace ID") : null,
         repository ? field("Name", "name", input(s.name, { placeholder: "No name", spellcheck: false }), false, "A later run with the same repository and name continues in the live dev pod of that name; without a name every run gets a new dev pod") : null,
         field("Service", "service", service, false, "agent runs an agent; gate waits for a person; interactive opens a chat session with its agents; route starts the workflow named in the route field of its input; workflow runs another workflow; team lets a lead agent and its members work together; merge waits for a result from every source and forwards them together; batch collects results and forwards them together once it holds its size; devpod starts a dev pod with a clone of a repository on a work branch; command runs one command in the dev pod without a model; devpod-stop deletes the dev pod; any other name is a Temporal task queue"),
         s.service === "merge" ? h("div", { className: "field-pair" },
-          field("Capacity", "capacity", digits("capacity", String(L.NODE_PARAMS.merge.capacity)), true, "How many entries may wait for a missing source at the same time; one more fails the run"),
+          field("Capacity", "capacity", digits("capacity", String(state.editorDefaults.capacity)), true, "How many entries may wait for a missing source at the same time; one more fails the run"),
           timeoutField("Seconds an entry may wait for its missing sources, counted from its first result; after that the run fails")) : null,
         s.service === "batch" ? h("div", { className: "field-pair" },
           field("Size", "size", digits("size", "Not set"), true, "How many results the batch collects before it forwards them together"),
           timeoutField("Seconds after the last result until a batch that is not full is forwarded anyway")) : null,
         onReject ? field("Rejections go to", "on_reject", onReject, false, "The earlier step that receives a rejection with its reason and runs again, with the steps between it and the gate; the gate then opens again. A team gets the reason as a message to its lead") : null,
-        onReject && s.on_reject ? field("Max rejections", "max_rejections", digits("max_rejections", "5"), true, "How many rejections go back; one more ends the run as rejected") : null,
+        onReject && s.on_reject ? field("Max rejections", "max_rejections", digits("max_rejections", String(state.editorDefaults.max_rejections)), true, "How many rejections go back; one more ends the run as rejected") : null,
         // A command runs for at most 10 minutes; a failing one fails the run unless it may fail.
-        command ? field("Timeout", "timeout", input(s.timeout, { placeholder: "10m", size: 4, maxLength: 6 }), true, "How long the command may run, such as 30s or 5m; 10m at most") : null,
+        command ? field("Timeout", "timeout", input(s.timeout, { placeholder: state.editorDefaults.command_timeout, size: 4, maxLength: 6 }), true, `How long the command may run, up to ${state.editorDefaults.max_command_timeout}`) : null,
         allowFailure ? h("div", { className: "field check-field" },
           h("label", { htmlFor: fid("allow_failure"), title: "Ticked, the run goes on when the command ends with an exit code other than 0; unticked, it fails the run" }, allowFailure, "Allow failure")) : null,
         // Timeout and Retries stay together at the right, also when the row wraps. Gates and routes
         // run no activity, so neither would do anything there.
         s.service === "team" ? h("div", { className: "field-pair" },
-          field("Timeout", "timeout", input(s.timeout, { placeholder: "15m", size: 4, maxLength: 6 }), true, "How long one turn of a member may take, such as 5m or 15m"),
-          field("Max turns", "max_turns", input(s.max_turns ?? "", { placeholder: "40", size: 4, maxLength: 4, inputMode: "numeric" }), true, "How many turns the members may take together before the team fails")) : null,
+          field("Timeout", "timeout", input(s.timeout, { placeholder: state.editorDefaults.turn_timeout, size: 4, maxLength: 6 }), true, "How long one turn of a member may take, such as 5m or 15m"),
+          field("Max turns", "max_turns", input(s.max_turns ?? "", { placeholder: String(state.editorDefaults.max_turns), size: 4, maxLength: 4, inputMode: "numeric" }), true, "How many turns the members may take together before the team fails")) : null,
         s.service === "gate" || s.service === "route" || s.service === "interactive" || s.service === "workflow" || s.service === "team" || node || L.isPodKind(s) ? null : h("div", { className: "field-pair" },
           field("Timeout", "timeout", input(s.timeout, { placeholder: s.service === "agent" ? "2m" : "10m", size: 4, maxLength: 6 }), true, "How long one attempt may take, such as 30s or 10m"),
           field("Retries", "attempts", input(s.max_attempts ? s.max_attempts - 1 : "", { type: "number", min: 0, max: 99, placeholder: "0" }), true, "How often a failed attempt is retried"))),
@@ -1962,19 +1963,18 @@ const WorkflowLogic = (() => {
     return trigger;
   }
 
-  // The member picked in the team panel; picking a second one adds or removes their channel.
-  // Make lead and Remove end the pick, so the next click picks a member instead of drawing a channel.
+  // The canvas picks channel endpoints. The inspector remembers the member viewed in each team.
+  const inspectedMembers = new WeakMap();
   let teamPick = null; // { step, name }
   let justDragged = false; // set for the click that ends a drag of a member tile
-  // A team shows in the node panel and, opened by a double-click, on the canvas: a pick shows in
-  // both, and the focus returns to the one last used.
+  // After editing the team, focus returns to the panel last used.
   let teamHost = "inspector";
   const focusMember = (name) => [...$(teamHost).querySelectorAll(".team-member")].find((b) => b.dataset.member === name)?.focus();
   const renderTeams = () => { renderInspector(); if (state.teamOpen) renderCanvas(); };
 
   // teamPanel shows a team's members as tiles on a ring, the lead at the top, with the channels
   // as lines between them. Dashed lines are the default: the lead has a channel to every member.
-  function teamPanel(s) {
+  function teamPanel(s, { inspect = false } = {}) {
     const members = L.teamMembers(s);
     const { pairs, isDefault } = L.teamChannels(s);
     const layout = L.teamLayout(members.length);
@@ -1985,7 +1985,23 @@ const WorkflowLogic = (() => {
     const height = Math.max(layout.height, ...[...at.values()].map((p) => Math.round(p.y + L.MEMBER_H / 2 + 4)));
     const segments = []; // { a, b, els }: the lines of a channel, moved along while a member is dragged
     if (teamPick && (teamPick.step !== s.id || !at.has(teamPick.name))) teamPick = null;
-    const picked = teamPick ? members.find((m) => m.name === teamPick.name) : null;
+    const picked = inspect ? members.find((m) => m.ref === inspectedMembers.get(s))
+      : teamPick && members.find((m) => m.name === teamPick.name);
+    const definition = inspect ? h("div", { className: "team-member-definition" }) : null;
+    const showMemberDefinition = (m) => {
+      if (!m) { definition.replaceChildren(); return; }
+      const card = m.kind === "agent" ? agentCard(m.ref) : nestedCard({ workflow: m.ref });
+      definition.replaceChildren(h("h3", { className: "section-title" }, m.ref), ...(card ? [card] : []));
+    };
+    const inspectMember = (m) => {
+      if (m) inspectedMembers.set(s, m.ref); else inspectedMembers.delete(s);
+      for (const tile of tiles) {
+        const selected = tile.dataset.member === m?.name;
+        tile.classList.toggle("picked", selected);
+        tile.setAttribute("aria-pressed", String(selected));
+      }
+      showMemberDefinition(m);
+    };
     const edit = (change, undoWord = "") => {
       const run = () => {
         const current = step(s.id);
@@ -2051,7 +2067,7 @@ const WorkflowLogic = (() => {
         type: "button", className: `team-member${on ? " picked" : ""}${m.lead ? " lead" : ""}${gone ? " missing" : ""}`,
         "aria-pressed": String(on), dataset: { member: m.name },
         "aria-label": `${m.name}${word ? `, ${word.toLowerCase()}` : ""}`,
-        title: L.memberTip(m, picked, pairs),
+        title: inspect ? `Show the definition of ${m.ref}` : L.memberTip(m, picked, pairs),
         style: `left:${at.get(m.name).x}%;top:${at.get(m.name).y}px`,
       }, h("span", { className: "team-member-name" }, m.name), word ? h("span", { className: "team-member-kind" }, word) : null);
       tile.addEventListener("focusin", () => { teamHost = tile.closest("#team-canvas") ? "team-canvas" : "inspector"; });
@@ -2124,13 +2140,16 @@ const WorkflowLogic = (() => {
       tile.addEventListener("dblclick", () => { if (m.kind === "workflow" && !gone) { teamPick = null; openNested(m.ref); } });
       tile.addEventListener("click", () => {
         if (justDragged) return;
+        if (inspect) { inspectMember(m); return; }
         if (picked && !on) { toggle(picked.name, m.name); return; }
         teamPick = on ? null : { step: s.id, name: m.name };
         renderTeams();
         focusMember(m.name);
       });
       tile.addEventListener("keydown", (ev) => {
-        if (ev.key !== "Escape" || !teamPick) return;
+        if (ev.key !== "Escape") return;
+        if (inspect) { inspectMember(null); return; }
+        if (!teamPick) return;
         teamPick = null;
         renderTeams();
         focusMember(m.name);
@@ -2189,6 +2208,7 @@ const WorkflowLogic = (() => {
     });
 
     const problems = L.teamProblems(s);
+    if (inspect) showMemberDefinition(picked);
     return h("div", { className: "team-panel" },
       h("div", { className: "file-head" },
         h("h3", { className: "section-title" }, "Members and channels"),
@@ -2197,7 +2217,7 @@ const WorkflowLogic = (() => {
       members.length
         ? h("div", { className: "team-ring", role: "group", "aria-label": "Team members", style: `height:${height}px` }, lines, ...tiles)
         : null,
-      ...problems.map((p) => h("p", { className: "error-text team-problem" }, p)));
+      ...problems.map((p) => h("p", { className: "error-text team-problem" }, p)), definition);
   }
 
   // nestedCard lists the steps of the workflow version a workflow node runs, with a link that opens it.
@@ -2237,11 +2257,11 @@ const WorkflowLogic = (() => {
 
   function agentDef(ref) {
     if (!agentDefs.has(ref)) {
-      agentDefs.set(ref, { status: "loading" });
+      const entry = { status: "loading" };
+      agentDefs.set(ref, entry);
       const [name, version] = ref.split("@");
-      api("GET", `/api/agents/agents/${name.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(version)}`)
-        .then((def) => agentDefs.set(ref, { status: "ok", def }), (e) => agentDefs.set(ref, { status: "error", error: e.message }))
-        .then(refreshAfterEdit);
+      entry.ready = api("GET", `/api/agents/agents/${name.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(version)}`)
+        .then((def) => { entry.status = "ok"; entry.def = def; }, (e) => { entry.status = "error"; entry.error = e.message; });
     }
     return agentDefs.get(ref);
   }
@@ -2254,18 +2274,28 @@ const WorkflowLogic = (() => {
     const [name, version] = ref.split("@");
     const link = h("a", { href: `#agents/${name}/${version}` }, "View agent");
     const entry = agentDef(ref);
-    if (entry.status === "loading") return h("div", { className: "agent-card" });
-    if (entry.status === "error") return h("div", { className: "agent-card" }, h("p", { className: "error-text" }, `Cannot load ${ref}: ${entry.error}`));
-    const files = entry.def.files || {};
-    let config = files["agent.json"] ?? {};
-    if (typeof config === "string") { try { config = JSON.parse(config); } catch { /* shown as stored */ } }
-    const prompt = typeof files["systemprompt.md"] === "string" ? files["systemprompt.md"] : "";
-    const promptView = textView(prompt, { detectJSON: false });
-    return h("div", { className: "agent-card" },
-      h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "System prompt (systemprompt.md)"), link, promptView.toggle),
-      promptView.body,
-      h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Config (agent.json)")),
-      h("div", { className: "file-block code" }, typeof config === "string" ? config : JSON.stringify(config, null, 2)));
+    const card = h("div", { className: "agent-card" });
+    const renderFiles = () => {
+      if (entry.status === "error") {
+        card.replaceChildren(h("p", { className: "error-text" }, `Cannot load ${ref}: ${entry.error}`));
+        return;
+      }
+      const files = entry.def.files || {};
+      let config = files["agent.json"] ?? {};
+      if (typeof config === "string") { try { config = JSON.parse(config); } catch { /* shown as stored */ } }
+      const prompt = typeof files["systemprompt.md"] === "string" ? files["systemprompt.md"] : "";
+      const promptView = textView(prompt, { detectJSON: false });
+      card.replaceChildren(
+        h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "System prompt (systemprompt.md)"), link, promptView.toggle),
+        promptView.body,
+        h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Config (agent.json)")),
+        h("div", { className: "file-block code" }, typeof config === "string" ? config : JSON.stringify(config, null, 2)));
+    };
+    if (entry.status === "loading") {
+      card.append(h("span", { role: "status" }, "Loading agent definition…"));
+      entry.ready.then(() => { if (card.isConnected) renderFiles(); });
+    } else renderFiles();
+    return card;
   }
 
   // The node panel toggle sits in the toggles row with the sidebar toggle.

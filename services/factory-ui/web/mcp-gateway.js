@@ -5,9 +5,10 @@
 (() => {
   const API = "/api/mcp-gateway/api/services";
   const MCP = "/api/mcp-gateway/mcp";
+  const TOOL_MCP = "/api/tool-gateway/mcp";
   const VERSION = "2025-11-25";
   const DISCOVERY_TIMEOUT = 5000;
-  const state = { services: [], selected: "", config: null, seq: 0, request: 0, tools: [], discovery: null, session: null, call: null, editor: null, testValues: null };
+  const state = { services: [], selected: "", config: null, seq: 0, request: 0, tools: [], upstreamTools: null, upstreamError: "", discovery: null, session: null, call: null, editor: null, testValues: null };
   const list = $("mcp-services"), empty = $("mcp-empty"), config = $("mcp-config"), test = $("mcp-test");
 
   const enc = encodeURIComponent;
@@ -103,6 +104,75 @@
     catch (e) { area.focus(); throw new Error(`${label}: ${e.message}`); }
   }
 
+  function renderUpstreamTools(container, areas) {
+    const heading = h("h3", { className: "section-title" }, "Upstream tools");
+    if (state.upstreamTools === null && !state.upstreamError) {
+      container.replaceChildren(heading, h("p", { className: "muted" }, "Loading upstream tools…"));
+      return;
+    }
+    if (state.upstreamError) {
+      container.replaceChildren(heading, h("p", { className: "error-text", role: "alert" }, `Cannot list upstream tools: ${state.upstreamError}`));
+      return;
+    }
+    if (!state.upstreamTools.length) {
+      container.replaceChildren(heading, h("p", { className: "muted" }, "No upstream tools offered"));
+      return;
+    }
+    const readList = (area) => {
+      try { const v = JSON.parse(area.value); return Array.isArray(v) ? v : []; }
+      catch { return []; }
+    };
+    const statusOf = (name) => {
+      const denied = readList(areas.denylist);
+      if (denied.includes(name)) return "denied";
+      const allowed = readList(areas.allowlist);
+      if (allowed.includes(name)) return "allowed";
+      return "unlisted";
+    };
+    const applyStatus = (name, next) => {
+      const allowed = readList(areas.allowlist).filter((t) => t !== name);
+      const denied = readList(areas.denylist).filter((t) => t !== name);
+      if (next === "allowed") allowed.push(name);
+      else if (next === "denied") denied.push(name);
+      allowed.sort((a, b) => a.localeCompare(b));
+      denied.sort((a, b) => a.localeCompare(b));
+      areas.allowlist.value = JSON.stringify(allowed, null, 2);
+      areas.denylist.value = JSON.stringify(denied, null, 2);
+    };
+    const rows = state.upstreamTools.map((tool) => {
+      const select = h("select", { "aria-label": `Access for ${tool.name}` },
+        h("option", { value: "allowed" }, "Allowed"),
+        h("option", { value: "denied" }, "Denied"),
+        h("option", { value: "unlisted" }, "Unlisted"),
+      );
+      select.value = statusOf(tool.name);
+      select.addEventListener("change", () => applyStatus(tool.name, select.value));
+      return h("tr", {},
+        h("td", { className: "mono fit" }, tool.name),
+        h("td", { className: "wrap-cell" }, tool.description || "No description"),
+        h("td", { className: "fit" }, select),
+      );
+    });
+    container.replaceChildren(heading, dataTable(["Tool", "Description", "Access"], rows));
+  }
+
+  async function loadUpstreamTools(name, seq, container, areas) {
+    state.upstreamTools = null;
+    state.upstreamError = "";
+    renderUpstreamTools(container, areas);
+    try {
+      const res = await api("GET", `${API}/${enc(name)}/tools`);
+      if (seq !== state.seq || name !== state.selected) return;
+      state.upstreamTools = Array.isArray(res.tools) ? res.tools : [];
+      state.upstreamError = "";
+    } catch (e) {
+      if (seq !== state.seq || name !== state.selected) return;
+      state.upstreamTools = [];
+      state.upstreamError = e.message;
+    }
+    renderUpstreamTools(container, areas);
+  }
+
   function renderConfig() {
     $("mcp-config-title").textContent = state.selected;
     if (!state.selected || !state.config) { state.editor = null; config.replaceChildren(); return; }
@@ -110,8 +180,12 @@
     const allowlist = editor("mcp-allowlist-json", "allowlist.json", state.config.allowlist || []);
     const denylist = editor("mcp-denylist-json", "denylist.json", state.config.denylist || []);
     const areas = { mcpconfig: mcpconfig.area, allowlist: allowlist.area, denylist: denylist.area };
-    const editorState = { name: state.selected, areas, original: Object.fromEntries(Object.entries(areas).map(([key, area]) => [key, area.value])) };
+    const upstreamSection = h("section", { className: "section mcp-upstream-tools" });
+    const editorState = { name: state.selected, areas, upstreamSection, original: Object.fromEntries(Object.entries(areas).map(([key, area]) => [key, area.value])) };
     state.editor = editorState;
+    for (const area of [allowlist.area, denylist.area]) {
+      area.addEventListener("input", () => { if (state.upstreamTools?.length) renderUpstreamTools(upstreamSection, areas); });
+    }
     const problem = h("p", { className: "error-text", role: "alert" });
     const save = h("button", { type: "button", className: "primary", onclick: async () => {
       problem.textContent = "";
@@ -134,7 +208,11 @@
         if (name !== state.selected || state.editor !== editorState) return;
         state.config = body;
         editorState.original = submitted;
-        if (seq === state.seq) { setSaveState(); void loadTools(name, seq, false); }
+        if (seq === state.seq) {
+          setSaveState();
+          void loadTools(name, seq, false);
+          void loadUpstreamTools(name, seq, upstreamSection, areas);
+        }
       } catch (e) {
         if (current(seq, name)) {
           setStatus(`Not saved: ${e.message}`, "error");
@@ -143,8 +221,9 @@
       }
       finally { save.disabled = false; }
     } }, "Save");
-    config.replaceChildren(mcpconfig.section, allowlist.section, denylist.section,
+    config.replaceChildren(mcpconfig.section, upstreamSection, allowlist.section, denylist.section,
       h("section", { className: "section actions" }, problem, save));
+    void loadUpstreamTools(state.selected, state.seq, upstreamSection, areas);
   }
 
   const requestHeaders = (session = "") => ({
@@ -154,12 +233,12 @@
     ...(session ? { "Mcp-Session-Id": session } : {}),
   });
 
-  async function deleteSession(session) {
+  async function deleteSession(session, base = MCP) {
     if (!session?.id) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2000);
     try {
-      await fetch(`${MCP}/${enc(session.service)}`, {
+      await fetch(`${base}/${enc(session.service)}`, {
         method: "DELETE", headers: requestHeaders(session.id), signal: controller.signal,
       });
     } catch { /* session deletion is optional and best effort */ }
@@ -228,10 +307,10 @@
     throw new Error("MCP response did not contain the request result");
   }
 
-  async function mcpCall(service, method, params = {}, session = "", signal, onRequest) {
+  async function mcpCall(service, method, params = {}, session = "", signal, onRequest, base = MCP) {
     const id = ++state.request;
     onRequest?.(id);
-    const res = await fetch(`${MCP}/${enc(service)}`, {
+    const res = await fetch(`${base}/${enc(service)}`, {
       method: "POST", headers: requestHeaders(session),
       signal,
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
@@ -258,60 +337,66 @@
     return { response, session: responseSession };
   }
 
-  async function mcpNotification(service, method, params, session, signal) {
-    const res = await fetch(`${MCP}/${enc(service)}`, {
+  async function mcpNotification(service, method, params, session, signal, base = MCP) {
+    const res = await fetch(`${base}/${enc(service)}`, {
       method: "POST", headers: requestHeaders(session), signal,
       body: JSON.stringify({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) }),
     });
     if (!res.ok) { const text = await res.text(); throw new Error(errorMessage(text, res)); }
   }
 
-  async function initializeSession(service, signal) {
+  async function initializeSession(service, signal, base = MCP) {
     let response, session;
     try {
       ({ response, session } = await mcpCall(service, "initialize", {
         protocolVersion: VERSION,
         capabilities: {},
         clientInfo: { name: "factory-ui", version: "1" },
-      }, "", signal));
+      }, "", signal, undefined, base));
     } catch (error) {
-      if (error.session) await deleteSession({ service, id: error.session });
+      if (error.session) await deleteSession({ service, id: error.session }, base);
       throw error;
     }
     const result = response.result;
     if (result?.protocolVersion !== VERSION) {
-      await deleteSession({ service, id: session });
+      await deleteSession({ service, id: session }, base);
       throw new Error(`MCP server selected unsupported protocol ${result?.protocolVersion || "version"}`);
     }
     if (!result.capabilities || typeof result.capabilities.tools !== "object" || result.capabilities.tools === null) {
-      await deleteSession({ service, id: session });
+      await deleteSession({ service, id: session }, base);
       throw new Error("MCP server does not advertise tools");
     }
     try {
-      await mcpNotification(service, "notifications/initialized", undefined, session, signal);
+      await mcpNotification(service, "notifications/initialized", undefined, session, signal, base);
       return { service, id: session };
     } catch (error) {
-      await deleteSession({ service, id: session });
+      await deleteSession({ service, id: session }, base);
       throw error;
     }
   }
 
-  async function discoverTools(service, session, signal) {
+  async function discoverTools(service, session, signal, base = MCP) {
     const tools = [];
     let cursor = "";
     do {
-      const { response } = await mcpCall(service, "tools/list", cursor ? { cursor } : {}, session, signal);
+      const { response } = await mcpCall(service, "tools/list", cursor ? { cursor } : {}, session, signal, undefined, base);
       tools.push(...(response.result?.tools || []));
       cursor = response.result?.nextCursor || "";
     } while (cursor);
     return tools;
   }
 
-  // The Agents page uses the same policy-filtered discovery as this page's quick test.
+  // The Agents and Tools pages share discovery for both external MCP services and built-in Factory tool namespaces.
   window.discoverMcpServiceTools = async (service, signal) => {
-    const session = await initializeSession(service, signal);
-    try { return await discoverTools(service, session.id, signal); }
-    finally { await deleteSession(session); }
+    const session = await initializeSession(service, signal, MCP);
+    try { return await discoverTools(service, session.id, signal, MCP); }
+    finally { await deleteSession(session, MCP); }
+  };
+
+  window.discoverFactoryToolNamespace = async (namespace, signal) => {
+    const session = await initializeSession(namespace, signal, TOOL_MCP);
+    try { return await discoverTools(namespace, session.id, signal, TOOL_MCP); }
+    finally { await deleteSession(session, TOOL_MCP); }
   };
 
   async function loadTools(service, seq, report = true) {

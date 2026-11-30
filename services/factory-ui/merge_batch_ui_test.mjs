@@ -275,7 +275,7 @@ test("the gate, session and team of a pass are found under <step>.pass-<n>", () 
   assert.equal(teams.out.validTeam("teams/t/build.pass-2"), true);
   assert.match(runs, /const gate = decisionsState\.pending\.find\(\(d\) => d\.trace_id === trace && d\.artifact === `runs\/\$\{trace\}\/\$\{key\}`\);/);
   assert.match(runs, /const session = `user-sessions\/\$\{trace\}\/\$\{key\}`, team = `teams\/\$\{trace\}\/\$\{key\}`;/);
-  assert.match(runs, /href: TeamsLogic\.teamHash\(p\.team\)/);
+  assert.match(runs, /href: teamMessagesHash\(p\.team, id, p\.state === "failed"\)/);
   assert.match(runs, /href: ChatLogic\.sessionHash\(p\.session\)/);
 });
 
@@ -337,8 +337,8 @@ test("a failed merge reads as a sentence in the page's words", () => {
   assert.equal(rootError('workflow failed (type: wf): merge "collect" timed out: no result from "long-b"', "t"), "Collect timed out: no result from Long B");
   assert.equal(rootError('merge "collect" is full: capacity 16', "t"), "Collect is full: capacity 16");
   assert.equal(rootError('step "plan": model failed', "t"), "Plan: model failed", "a step failure reads as before");
-  // The run names the merge as the place it failed.
-  assert.match(runs, /\/\(\?:step\|merge\|batch\) "\(\[\^"\]\+\)"\/\.exec\(st\.error \|\| ""\)/);
+  // The shared failure parser names the merge as the place it failed.
+  assert.match(runs, /TeamsLogic\.failureLocation\(st\.error, \{ \.\.\.metadata, \.\.\.st \}\)/);
 });
 
 test("Runs draws a node's lines under its name and one entry per pass under a step", () => {

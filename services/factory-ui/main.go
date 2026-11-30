@@ -11,6 +11,7 @@
 //	/api/agent/chat      ORCHESTRATOR_URL     /api/sessions/chat (POST only: one message of an interactive session)
 //	/api/cluster/*       the Kubernetes API, read-only, see clusterProxy
 //	/api/llm/v1/models   LLM_GATEWAY_URL      /v1/models (the model list only; the UI never calls a model)
+//	/api/tool-gateway/*  TOOL_GATEWAY_URL     /*
 //	/api/mcp-gateway/*   MCP_GATEWAY_URL      /*
 //	/git/*               GIT_HOST_URL         /*  (clone, fetch, and push)
 //
@@ -43,13 +44,14 @@ var webFiles embed.FS
 
 // backends names the proxy targets.
 type backends struct {
-	cluster                                                      *clusterProxy
-	observability                                                *observabilityClient
-	orchestrator, agents, policies, blobs, llm, mcp, evaluations string
-	sqldb                                                        string
-	skills                                                       string
-	connectors                                                   string // the connector service: repositories and dev pods
-	gitHost                                                      string // the demo Git server
+	cluster                                                             *clusterProxy
+	observability                                                       *observabilityClient
+	orchestrator, agents, policies, blobs, llm, mcp, tools, evaluations string
+	sqldb                                                               string
+	skills                                                              string
+	connectors                                                          string // the connector service: repositories and dev pods
+	gitHost                                                             string // the demo Git server
+	chatTimeout                                                         time.Duration
 }
 
 func main() {
@@ -61,9 +63,15 @@ func main() {
 
 func run() error {
 	addr := flag.String("addr", ":8080", "listen address")
+	searchPath := flag.String("search-config", "/config/search.yaml", "OpenObserve search settings YAML")
 	flag.Parse()
+	config, err := loadSearchConfig(*searchPath)
+	if err != nil {
+		return err
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	handler, err := newHandler(&backends{
+		chatTimeout:  config.chatTimeout,
 		orchestrator: env("ORCHESTRATOR_URL", "http://orchestrator:8080"),
 		agents:       env("AGENT_REGISTRY_URL", "http://agent-registry:8080"),
 		policies:     env("POLICY_REGISTRY_URL", "http://policy-registry:8080"),
@@ -71,12 +79,13 @@ func run() error {
 		blobs:        env("BLOBSTORE_URL", "http://blobstore:8080"),
 		llm:          env("LLM_GATEWAY_URL", "http://llm-gateway:8080"),
 		mcp:          env("MCP_GATEWAY_URL", "http://mcp-gateway:8080"),
+		tools:        env("TOOL_GATEWAY_URL", "http://tool-gateway:8080"),
 		evaluations:  env("EVALUATION_URL", "http://evaluation:8080"),
 		sqldb:        env("SQLDB_URL", "http://sqldb:8080"),
 		connectors:   env("CONNECTORS_URL", "http://connectors:8080"),
 		gitHost:      env("GIT_HOST_URL", "http://git-host:8080"),
 		cluster:      &clusterProxy{apiBase: inClusterAPI(), dir: serviceAccountDir, logger: logger},
-		observability: loadObservability(validateObservabilityURL(env("OBSERVABILITY_URL", "http://openobserve:5080")),
+		observability: loadObservability(config, validateObservabilityURL(env("OBSERVABILITY_URL", "http://openobserve:5080")),
 			env("OBSERVABILITY_CONFIG", "/openobserve/config/openobserve.env"),
 			validateObservabilityURL(env("LOG_COLLECTOR_URL", "http://log-collector:2020")),
 			validateObservabilityURL(env("TRACING_HEALTH_URL", "http://telemetry-collector:13133")),
@@ -177,6 +186,13 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 		}
 		mux.Handle("/api/mcp-gateway/", p)
 	}
+	if b.tools != "" {
+		p, err := newProxy("/api/tool-gateway", b.tools, "", logger)
+		if err != nil {
+			return nil, err
+		}
+		mux.Handle("/api/tool-gateway/", p)
+	}
 	if b.cluster != nil {
 		mux.Handle("/api/cluster/", b.cluster)
 	}
@@ -200,7 +216,7 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 			return nil, err
 		}
 		mux.Handle("POST /api/agent/chat", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx, cancel := context.WithTimeout(r.Context(), chatTimeout)
+			ctx, cancel := context.WithTimeout(r.Context(), b.chatTimeout)
 			defer cancel()
 			p.ServeHTTP(w, r.WithContext(ctx))
 		}))
@@ -251,10 +267,6 @@ func newProxy(prefix, target, replace string, logger *slog.Logger) (http.Handler
 // writablePrefixes are the only blobstore paths the UI may write: predefined
 // task inputs and task templates.
 var writablePrefixes = []string{"/api/blobs/blobs/tasks/", "/api/blobs/blobs/templates/tasks/"}
-
-// chatTimeout bounds one interactive chat message. The agent service allows a turn ten
-// minutes; the proxy waits a little longer so the agent's own answer arrives.
-var chatTimeout = 11 * time.Minute
 
 // sessionFile matches the files of an interactive session, the only objects under
 // user-sessions/ the UI may write or delete: user-sessions/<trace>/<step...>/files/<name>.

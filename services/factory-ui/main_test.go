@@ -75,7 +75,7 @@ func newTestUI(t *testing.T) (ui *httptest.Server, got chan seen) {
 	t.Helper()
 	got = make(chan seen, 1)
 	b := fakeBackend(t, got)
-	h, err := newHandler(&backends{orchestrator: b.URL, agents: b.URL, policies: b.URL, blobs: b.URL, llm: b.URL, mcp: b.URL, evaluations: b.URL, connectors: b.URL, gitHost: b.URL}, slog.New(slog.DiscardHandler))
+	h, err := newHandler(&backends{chatTimeout: time.Minute, orchestrator: b.URL, agents: b.URL, policies: b.URL, blobs: b.URL, llm: b.URL, mcp: b.URL, tools: b.URL, evaluations: b.URL, connectors: b.URL, gitHost: b.URL}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,9 +114,12 @@ func TestProxyRewritesPaths(t *testing.T) {
 		{"GET", "/api/llm/v1/models", "/v1/models", ""},
 		{"GET", "/api/mcp-gateway/api/services", "/api/services", ""},
 		{"PUT", "/api/mcp-gateway/api/services/context7", "/api/services/context7", `{"allowlist":[]}`},
+		{"GET", "/api/mcp-gateway/api/services/context7/tools", "/api/services/context7/tools", ""},
 		{"POST", "/api/mcp-gateway/api/services/context7/test-connection", "/api/services/context7/test-connection", ""},
 		{"POST", "/api/mcp-gateway/mcp/context7", "/mcp/context7", `{"jsonrpc":"2.0"}`},
 		{"DELETE", "/api/mcp-gateway/mcp/context7", "/mcp/context7", ""},
+		{"GET", "/api/tool-gateway/api/namespaces", "/api/namespaces", ""},
+		{"POST", "/api/tool-gateway/mcp/factory", "/mcp/factory", `{"jsonrpc":"2.0"}`},
 		{"GET", "/git/", "/", ""},
 		{"GET", "/git/claims-review.git/info/refs", "/claims-review.git/info/refs", ""},
 		{"POST", "/git/claims-review.git/git-receive-pack", "/claims-review.git/git-receive-pack", "pack data"},
@@ -176,7 +179,7 @@ func TestBlobsProxyIsReadOnly(t *testing.T) {
 }
 
 func TestBackendDownReturnsJSONError(t *testing.T) {
-	h, err := newHandler(&backends{orchestrator: "http://127.0.0.1:1", agents: "http://127.0.0.1:1", policies: "http://127.0.0.1:1", blobs: "http://127.0.0.1:1"}, slog.New(slog.DiscardHandler))
+	h, err := newHandler(&backends{chatTimeout: time.Minute, orchestrator: "http://127.0.0.1:1", agents: "http://127.0.0.1:1", policies: "http://127.0.0.1:1", blobs: "http://127.0.0.1:1"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,8 +273,6 @@ func TestChatProxyForwardsOnlyThroughTheOrchestrator(t *testing.T) {
 
 // A chat turn may take minutes: the proxy waits for a slow answer and gives up only at its deadline.
 func TestAgentChatProxyWaitsUntilItsDeadline(t *testing.T) {
-	old := chatTimeout
-	t.Cleanup(func() { chatTimeout = old })
 	release := make(chan struct{})
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -282,22 +283,21 @@ func TestAgentChatProxyWaitsUntilItsDeadline(t *testing.T) {
 		_, _ = w.Write([]byte(`{"reply":"done"}`))
 	}))
 	t.Cleanup(agent.Close)
-	h, err := newHandler(&backends{orchestrator: agent.URL, agents: agent.URL, policies: agent.URL, blobs: agent.URL}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ui := httptest.NewServer(h)
-	t.Cleanup(ui.Close)
-	chat := func() answer {
+	chat := func(timeout time.Duration) answer {
+		h, err := newHandler(&backends{chatTimeout: timeout, orchestrator: agent.URL, agents: agent.URL, policies: agent.URL, blobs: agent.URL}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ui := httptest.NewServer(h)
+		defer ui.Close()
 		req := newRequest(t, http.MethodPost, ui.URL+"/api/agent/chat", `{}`)
 		req.Header.Set("Content-Type", "application/json")
 		return exchange(t, http.DefaultClient, req)
 	}
 
-	chatTimeout = 50 * time.Millisecond
-	late := chat()
+	late := chat(50 * time.Millisecond)
 	var failure map[string]string
-	err = json.Unmarshal([]byte(late.body), &failure)
+	err := json.Unmarshal([]byte(late.body), &failure)
 	if err != nil {
 		t.Fatalf("past the deadline: body %q: %v", late.body, err)
 	}
@@ -305,9 +305,8 @@ func TestAgentChatProxyWaitsUntilItsDeadline(t *testing.T) {
 		t.Fatalf("past the deadline: status %d %v, want 502 with an error", late.status, failure)
 	}
 
-	chatTimeout = time.Minute
 	go func() { time.Sleep(300 * time.Millisecond); close(release) }()
-	slow := chat()
+	slow := chat(time.Minute)
 	if slow.status != http.StatusOK || slow.body != `{"reply":"done"}` {
 		t.Fatalf("slow answer: status %d %q", slow.status, slow.body)
 	}
@@ -452,7 +451,7 @@ func TestEnvAndCloseAfter(t *testing.T) {
 func TestNewHandlerValidationAndOptionalRoutes(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	base := func() *backends {
-		return &backends{orchestrator: "http://x", agents: "http://x", policies: "http://x", blobs: "http://x"}
+		return &backends{chatTimeout: time.Minute, orchestrator: "http://x", agents: "http://x", policies: "http://x", blobs: "http://x"}
 	}
 	const badURL = "not-a-url"
 	badCases := []struct {

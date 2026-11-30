@@ -81,6 +81,104 @@ test("members are listed with the lead first and marked", () => {
   assert.deepEqual(plain(members(null)), []);
 });
 
+test("member turns distinguish an awaiting model response from completed work and tool calls", () => {
+  const { memberTurns } = logic();
+  const log = { messages: [
+    { role: "system", content: "Private instructions" },
+    { role: "user", content: "First task" },
+    { role: "user", content: "Another message delivered with it" },
+    { role: "assistant", content: "<antThinking>private plan</antThinking>\nWorking", reasoning_content: "private provider reasoning", tool_calls: [
+      { id: "list-1", function: { name: "devpod__list_files", arguments: { path: "." } } },
+      { id: "send-1", function: { name: "factory__send_message", arguments: "{\"member\":\"coder\"}" } },
+    ] },
+    { role: "tool", tool_call_id: "list-1", content: "[]" },
+    { role: "tool", tool_call_id: "send-1", content: "Sent" },
+    { role: "assistant", content: "<analysis>hidden</analysis>Done", tool_calls: [] },
+    { role: "user", content: "Second task" },
+    { role: "assistant", content: "Trying", tool_calls: [
+      { id: "send-2", function: { name: "send_message" } },
+    ] },
+    { role: "tool", tool_call_id: "send-2", content: "Error: channel is closed" },
+    { role: "user", content: "Third task" },
+  ], events: [
+    { kind: "model_call", turn: 1, status: "completed", started: "2026-01-01T00:00:01Z", usage: { completion_tokens: 21 } },
+    { kind: "tool_call", status: "completed" },
+    { kind: "tool_call", status: "completed" },
+    { kind: "model_call", turn: 2, status: "completed", started: "2026-01-01T00:00:02Z", usage: { completion_tokens: 5 } },
+    { kind: "model_call", turn: 1, status: "completed", started: "2026-01-01T00:01:00Z", usage: { completion_tokens: 8 } },
+    { kind: "tool_call", status: "failed" },
+  ] };
+  assert.deepEqual(plain(memberTurns(log, true)), [
+    { number: 1, status: "completed", modelCalls: 2, toolCalls: 2, responses: ["Working", "Done"], calls: [
+      { name: "devpod__list_files", arguments: "{\"path\":\".\"}" }, { name: "factory__send_message", arguments: "{\"member\":\"coder\"}" },
+    ], started: "2026-01-01T00:00:01Z", outputTokens: 26 },
+    { number: 2, status: "completed", modelCalls: 1, toolCalls: 1, responses: ["Trying"], calls: [
+      { name: "send_message", arguments: "" },
+    ], started: "2026-01-01T00:01:00Z", outputTokens: 8 },
+    { number: 3, status: "awaiting", modelCalls: 0, toolCalls: 0, responses: [], calls: [], started: "", outputTokens: null },
+  ]);
+  assert.equal(memberTurns(log, false)[2].status, "unanswered", "a stopped team is not presented as still awaiting the model");
+  assert.deepEqual(plain(memberTurns(null, true)), []);
+});
+
+test("a failed model call identifies the member turn and keeps its reason", () => {
+  const { failureBelongsToTeam, failureLocation, memberFailure, memberTurns, publicResponse } = logic();
+  const log = {
+    messages: [{ role: "system", content: "prompt" }, { role: "user", content: "task" }],
+    events: [{ kind: "model_call", turn: 1, status: "failed", error: "gateway unavailable" }],
+  };
+  assert.deepEqual(plain(memberTurns(log, false)), [
+    { number: 1, status: "failed", modelCalls: 1, toolCalls: 0, responses: [], calls: [], started: "", outputTokens: null, error: "gateway unavailable" },
+  ]);
+  assert.deepEqual(plain(memberFailure(log, false)), { turn: 1, error: "gateway unavailable" });
+  assert.equal(memberFailure({ messages: [{ role: "user", content: "task" }, { role: "assistant", content: "done" }] }, false), null);
+  assert.deepEqual(plain(failureLocation('step "review" failed: turn of team member "echo" failed: activity timeout')),
+    { step: "review", paths: ["review"], member: "echo", agent: "" });
+  assert.deepEqual(plain(failureLocation('step "outer" failed: step "review" failed', {
+    failed_step: "outer/review", failed_team_member: "echo", failed_agent: "test/echo@v1",
+  })), { step: "outer", paths: ["outer", "outer/review"], member: "echo", agent: "test/echo@v1" });
+  assert.deepEqual(plain(failureLocation('step "outer" failed: step "review" failed', { failed_step: "outer" })).paths,
+    ["outer", "outer/review"], "a proven owning root extends through its legacy nested chain");
+  assert.deepEqual(plain(failureLocation('step "same" failed: step "same" failed', { failed_step: "same" })).paths,
+    ["same", "same/same"], "same-name nested steps are preserved");
+  assert.deepEqual(plain(failureLocation('step "outer" failed: step "review" failed: step "outer" failed: step "review" failed')).paths,
+    ["outer", "outer/review"], "a repeated Temporal cause chain does not create extra nodes");
+  assert.deepEqual(plain(failureLocation('step "check" failed: child workflow: step "review" failed: activity timeout (type: wrapError, retryable: true): child workflow: step "review" failed')).paths,
+    ["check", "check/review"], "the wrapped nested-team failure keeps only its primary descent");
+  const wrapped = 'step "check" failed: child workflow failed: step "review" failed (type: wrapError, retryable: true): step "review" failed';
+  assert.deepEqual(plain(failureLocation(wrapped)).paths, ["check", "check/review"], "repeated wrapped causes are outside the primary descent");
+  assert.equal(failureBelongsToTeam(wrapped, null, "teams/t/check/review"), true);
+  assert.equal(failureBelongsToTeam(wrapped, null, "teams/t/check/review.pass-2"), true, "a failed pass belongs to its pass-specific team");
+  assert.equal(failureBelongsToTeam(wrapped, null, "teams/t/sibling/review"), false, "a sibling team with the same member names stays unmarked");
+  const passFailure = 'step "build" failed: child workflow execution error (type: Team, workflowID: t/build.pass-2, runID: r)';
+  assert.equal(failureBelongsToTeam(passFailure, { failed_step: "build" }, "teams/t/build.pass-2"), true);
+  assert.equal(failureBelongsToTeam(passFailure, { failed_step: "build" }, "teams/t/build.pass-1"), false, "an exact failed pass does not mark a sibling pass");
+  assert.deepEqual(plain(failureLocation('step "safe" failed', { failed_step: "../bad", failed_team_member: "bad/member", failed_agent: "latest" })),
+    { step: "safe", paths: ["safe"], member: "", agent: "" }, "invalid structured fields are ignored");
+  assert.equal(publicResponse("<think>secret</think>Public answer"), "Public answer");
+  assert.equal(publicResponse({ text: "not a public string" }), "");
+});
+
+test("agent output turns reflect stored transcript state and external terminal failures", () => {
+  const { outputTurns } = logic();
+  const transcript = { messages: [
+    { role: "system", content: "prompt" },
+    { role: "user", content: "task" },
+  ] };
+  assert.deepEqual(plain(outputTurns(transcript, true)), [{
+    number: 1, status: "awaiting", modelCalls: 0, toolCalls: 0, responses: [], calls: [],
+    started: "", outputTokens: null,
+  }]);
+  assert.equal(outputTurns(transcript, false)[0].status, "unanswered", "a stopped team is not shown as awaiting");
+  assert.deepEqual(plain(outputTurns(transcript, false, "activity timed out"))[0], {
+    number: 1, status: "failed", modelCalls: 0, toolCalls: 0, responses: [], calls: [],
+    started: "", outputTokens: null, error: "activity timed out",
+  }, "the run's terminal member failure marks the exact in-flight turn even when its activity was interrupted");
+  const completed = { messages: [{ role: "user", content: "earlier" }, { role: "assistant", content: "done" }] };
+  assert.equal(outputTurns(completed, false, "later activity timed out")[0].status, "completed",
+    "a member-level timeout without a transcript does not reclassify the previous completed turn");
+});
+
 test("a channel log's messages are shown in the order they were sent", () => {
   const { messages } = logic();
   const log = { messages: [{ seq: 2, from: "coder", text: "done", sent: "2026-01-01T00:00:02Z" }, { seq: 1, from: "lead", text: "go", sent: "2026-01-01T00:00:01Z" }, null, { seq: 3, from: "lead" }] };
@@ -162,6 +260,28 @@ test("the team view has no menu item and keeps Runs active", () => {
   assert.doesNotMatch(app.slice(app.indexOf("const PAGES = ["), app.indexOf("];", app.indexOf("const PAGES = ["))), /teams/);
   assert.match(html, /<section class="page page-teams" id="tab-teams" hidden>/);
   assert.ok(html.indexOf('src="chat.js"') < html.indexOf('src="teams.js"') && html.indexOf('src="teams.js"') < html.indexOf('src="runs.js"'));
+});
+
+test("workspace files fit their names by default and can be resized to zero", () => {
+  const app = read("app.js"), css = read("style.css");
+  const teamsPanels = app.slice(app.indexOf("  teams: ["), app.indexOf("  judges:", app.indexOf("  teams: [")));
+  assert.match(teamsPanels, /column: "\.teamview-files", prop: "--col-detail", min: 0/);
+  assert.match(css, /\.page-teams \{ grid-template-columns: var\(--list-fit\) minmax\(0, 1fr\) auto; \}/);
+  assert.match(css, /\.teamview-files \{[\s\S]*width: var\(--col-detail, max-content\);/);
+  assert.match(app, /Number\(localStorage\.getItem\(widthKey\(tab, c\.prop\)\) \?\? NaN\)/,
+    "a saved zero width is restored after reload");
+});
+
+test("a member selection opens its own output and survives reload", () => {
+  assert.deepEqual(plain(logic().teamFromHash("/t-1/solve?member=test-writer")), { team: "teams/t-1/solve", channel: "", member: "test-writer" });
+  assert.doesNotMatch(read("index.html"), /id="team-output"/);
+  assert.match(teams, /openMember\(state.info.lead\)/);
+  assert.match(teams, /openView\(v.id, name, v.pane\)/);
+  assert.match(teams, /statusChip\("failed", "Failed"/);
+  assert.match(teams, /memberLevelFailure.*failureNode.*failureNode \? \[\] : \[emptyPanel\("No agent output yet"\)\]/s,
+    "a failed member without a transcript shows its failure instead of an empty state");
+  assert.match(read("app.js"), /failed_step: st\.failed_step.*failed_agent: st\.failed_agent.*failed_team_member: st\.failed_team_member/);
+  assert.match(read("style.css"), /\.teamview-member-failed .*var\(--failed\)/s);
 });
 
 test("a gate that returns rejections to a team asks for a reason and does not say the run ends", () => {

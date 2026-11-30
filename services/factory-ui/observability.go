@@ -17,8 +17,7 @@ import (
 )
 
 var (
-	runIDPattern   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	traceIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	spanIDPattern  = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
 	stepPattern    = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
 )
@@ -34,8 +33,9 @@ type observabilityClient struct {
 	http                                         *http.Client
 	base, user, password                         string
 	collectorBase, tracingHealth, tracingMetrics string
-	retentionDays                                int
-	retentionKnown                               bool
+	searchLimits
+	retentionDays  int
+	retentionKnown bool
 }
 
 type observabilityLog struct {
@@ -44,7 +44,6 @@ type observabilityLog struct {
 	Message   string `json:"message,omitempty"`
 	Container string `json:"container,omitempty"`
 	Pod       string `json:"pod,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
 	Step      string `json:"step,omitempty"`
 	Agent     string `json:"agent,omitempty"`
 	Attempt   any    `json:"attempt,omitempty"`
@@ -72,9 +71,10 @@ type observabilitySearch struct {
 	Partial bool             `json:"is_partial"`
 }
 
-func loadObservability(base, configPath, collectorBase, tracingHealth, tracingMetrics string) *observabilityClient {
+func loadObservability(limits searchLimits, base, configPath, collectorBase, tracingHealth, tracingMetrics string) *observabilityClient {
 	client := &observabilityClient{
-		base: strings.TrimRight(base, "/"), collectorBase: strings.TrimRight(collectorBase, "/"),
+		searchLimits: limits,
+		base:         strings.TrimRight(base, "/"), collectorBase: strings.TrimRight(collectorBase, "/"),
 		tracingHealth: strings.TrimRight(tracingHealth, "/"), tracingMetrics: strings.TrimRight(tracingMetrics, "/"),
 		http: &http.Client{Timeout: 15 * time.Second},
 	}
@@ -120,11 +120,8 @@ func (o *observabilityClient) search(ctx context.Context, sql string, start, end
 }
 
 func (o *observabilityClient) searchType(ctx context.Context, sql string, start, end time.Time, size int, signal string) (observabilitySearch, error) {
-	return o.searchWithin(ctx, sql, start, end, size, signal, searchSeconds)
+	return o.searchWithin(ctx, sql, start, end, size, signal, o.searchSeconds)
 }
-
-// searchSeconds is how long the store may take for one search before it gives up.
-const searchSeconds = 12
 
 // searchWithin is one search that the store gives up on after the given number of seconds.
 func (o *observabilityClient) searchWithin(ctx context.Context, sql string, start, end time.Time, size int, signal string, seconds int) (_ observabilitySearch, err error) {
@@ -188,7 +185,7 @@ func normalizeLog(row map[string]any) observabilityLog {
 		Timestamp: row["_timestamp"], Level: stringField(row, "level"), Message: stringField(row, "msg", "message", "log"),
 		Container: firstNonempty(nestedString(row, "kubernetes", "container_name"), stringField(row, "kubernetes_container_name")),
 		Pod:       firstNonempty(nestedString(row, "kubernetes", "pod_name"), stringField(row, "kubernetes_pod_name")),
-		RunID:     stringField(row, "run_id"), Step: stringField(row, "step"), Agent: stringField(row, "agent"), Attempt: row["attempt"],
+		Step:      stringField(row, "step"), Agent: stringField(row, "agent"), Attempt: row["attempt"],
 		TraceID: stringField(row, "trace_id"), SpanID: stringField(row, "span_id"), Status: row["status"], Error: stringField(row, "error"),
 	}
 }
@@ -205,14 +202,14 @@ func firstNonempty(values ...string) string {
 func observabilityHandler(client *observabilityClient) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/observability/logs", func(w http.ResponseWriter, r *http.Request) {
-		runID := r.URL.Query().Get("run_id")
-		if !runIDPattern.MatchString(runID) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "run_id must be a UUID"})
+		traceID := r.URL.Query().Get("trace_id")
+		if !traceIDPattern.MatchString(traceID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "trace_id must be 32 lowercase hexadecimal characters"})
 			return
 		}
-		traceID, spanID, step := r.URL.Query().Get("trace_id"), r.URL.Query().Get("span_id"), r.URL.Query().Get("step")
-		if traceID != "" && !traceIDPattern.MatchString(traceID) || spanID != "" && !spanIDPattern.MatchString(spanID) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "trace_id or span_id is invalid"})
+		spanID, step := r.URL.Query().Get("span_id"), r.URL.Query().Get("step")
+		if spanID != "" && !spanIDPattern.MatchString(spanID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "span_id is invalid"})
 			return
 		}
 		if step != "" && !stepPattern.MatchString(step) {
@@ -220,10 +217,7 @@ func observabilityHandler(client *observabilityClient) http.Handler {
 			return
 		}
 		now := time.Now().UTC()
-		where := `run_id = '` + runID + `'`
-		if traceID != "" {
-			where += ` AND trace_id = '` + traceID + `'`
-		}
+		where := `trace_id = '` + traceID + `'`
 		if spanID != "" {
 			where += ` AND span_id = '` + spanID + `'`
 		}
@@ -286,7 +280,7 @@ func observabilityHandler(client *observabilityClient) http.Handler {
 				return
 			}
 			// The time of the attempt is read an hour at a time, from its beginning, and all of it.
-			result, searchedAll, err = client.searchByHour(r.Context(), sql, started.Add(-traceSearchMargin), finished.Add(traceSearchMargin), 500, "traces", false)
+			result, searchedAll, err = client.searchByHour(r.Context(), sql, started.Add(-client.traceSearchMargin), finished.Add(client.traceSearchMargin), 500, "traces", false)
 		} else {
 			// Without a time, the newest hours are read first, until the trace is found or the
 			// time for an answer is used up; the answer then says that not everything was
@@ -522,24 +516,10 @@ func validateObservabilityURL(raw string) string {
 	return raw
 }
 
-// unlimitedSearchDays bounds a search that has no time of its own when nothing expires.
-// OpenObserve refuses a search from Unix time 0 ("invalid time range") and gives up on one
-// over decades (408 Request Timeout), since it looks at every hour of the range. A caller
-// that knows when its run happened passes start and end instead and is not bound by this.
-const unlimitedSearchDays = 90
-
 // errSearchTooSlow is the telemetry store giving up on a search: the period was too long for it.
 var errSearchTooSlow = errors.New("the telemetry store took too long to answer")
 
-// The store answers a search over about an hour of traces in a few seconds and gives up on
-// much more. So a period is read an hour at a time: each hour may take the store
-// hourSearchSeconds, and all of them together hourSearchBudget; what could not be read in that
-// time is left out, and the answer says so.
-const (
-	searchSlice       = time.Hour
-	hourSearchSeconds = 6
-	hourSearchBudget  = 10 * time.Second
-)
+const searchSlice = time.Hour
 
 // searchByHour searches the period from start to end one hour at a time and returns the hits
 // of all hours, at most size. newestFirst reads the latest hour first and stops at the first
@@ -567,13 +547,13 @@ func (o *observabilityClient) searchByHour(ctx context.Context, sql string, star
 			hours = append(hours, hour{from, to})
 		}
 	}
-	deadline := time.Now().Add(hourSearchBudget)
+	deadline := time.Now().Add(o.hourSearchBudget)
 	takeAlong := false
 	for _, h := range hours {
 		if time.Now().After(deadline) {
 			return result, false, nil
 		}
-		found, searchErr := o.searchWithin(ctx, sql, h.from, h.to, size, signal, hourSearchSeconds)
+		found, searchErr := o.searchWithin(ctx, sql, h.from, h.to, size, signal, o.hourSearchSeconds)
 		if errors.Is(searchErr, errSearchTooSlow) {
 			return result, false, nil
 		}
@@ -599,13 +579,10 @@ func (o *observabilityClient) searchByHour(ctx context.Context, sql string, star
 	return result, true, nil
 }
 
-// traceSearchMargin widens the time of an attempt when its trace is searched.
-const traceSearchMargin = 10 * time.Minute
-
 // No configured expiry must not silently narrow a query to seven days.
 func (o *observabilityClient) searchStart(now time.Time) time.Time {
 	if o.retentionDays > 0 {
 		return now.AddDate(0, 0, -o.retentionDays)
 	}
-	return now.AddDate(0, 0, -unlimitedSearchDays)
+	return now.AddDate(0, 0, -o.unlimitedSearchDays)
 }

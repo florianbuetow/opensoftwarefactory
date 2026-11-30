@@ -275,25 +275,37 @@ function agentFields(area, areas = {}) {
     catalog = null;
     toolErrors = [];
     renderPicker?.();
-    let next = [], errors = [];
+    const next = [], errors = [];
+    const targets = [];
+    if (typeof window.discoverFactoryToolNamespace === "function") {
+      try {
+        const res = await api("GET", "/api/tool-gateway/api/namespaces");
+        for (const name of (res.namespaces || []).filter((n) => n && n !== "skills")) {
+          targets.push({ name, discover: window.discoverFactoryToolNamespace });
+        }
+      } catch { errors.push("the tool gateway"); }
+    }
     try {
       const response = await api("GET", "/api/mcp-gateway/api/services");
       const catalogServices = (response.services || []).filter((service) => service.name !== "skills");
-      const services = catalogServices.filter((service) => service.name && !service.error);
-      errors = catalogServices.filter((service) => service.error).map((service) => service.name);
-      const results = await Promise.allSettled(services.map(async (service) => {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 10000);
-        try { return (await window.discoverMcpServiceTools(service.name, controller.signal)).map((tool) => ({
-          ref: `${service.name}/${tool.name}`, description: tool.description || "",
-        })); }
-        finally { clearTimeout(timeout); }
-      }));
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled") next.push(...result.value);
-        else errors.push(services[index].name);
-      });
-    } catch { errors = ["the MCP gateway"]; }
+      for (const service of catalogServices) {
+        if (!service.name) continue;
+        if (service.error) errors.push(service.name);
+        else targets.push({ name: service.name, discover: window.discoverMcpServiceTools });
+      }
+    } catch { errors.push("the MCP gateway"); }
+    const results = await Promise.allSettled(targets.map(async (target) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try { return (await target.discover(target.name, controller.signal)).map((tool) => ({
+        ref: `${target.name}/${tool.name}`, description: tool.description || "",
+      })); }
+      finally { clearTimeout(timeout); }
+    }));
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") next.push(...result.value);
+      else errors.push(targets[index].name);
+    });
     if (request !== latestToolsRequest) return;
     catalog = next.sort((a, b) => a.ref.localeCompare(b.ref));
     toolErrors = errors;

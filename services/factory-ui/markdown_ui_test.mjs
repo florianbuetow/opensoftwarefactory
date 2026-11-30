@@ -142,7 +142,7 @@ test("all requested surfaces use the shared view and JSON editors remain exclude
 
 test("prompt evidence exposes exact snapshot and registry objects as Memory links", () => {
   const { promptEvidenceLinks } = setup();
-  const panel = promptEvidenceLinks({ run_id: "run-1", prompt_evidence: {
+  const panel = promptEvidenceLinks({ trace_id: "run-1", prompt_evidence: {
     agent_source_artifact: "agents/build/v3/systemprompt.md",
     source_prompt_artifact: "runs/run-1/_evidence/build/attempt-2/systemprompt.source.md",
     effective_prompt_artifact: "runs/run-1/_evidence/build/attempt-2/systemprompt.effective.md",

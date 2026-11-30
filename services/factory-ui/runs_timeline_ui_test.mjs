@@ -174,13 +174,13 @@ test("selecting an event shows its artifacts, recorded tool evidence and correla
       { role: "assistant", tool_calls: [{ id: "call-1", function: { arguments: "{\"query\":\"safe\"}" } }] },
       { role: "tool", tool_call_id: "call-1", content: "result" },
     ],
-    events: [{ kind: "tool_call", name: "lookup", status: "completed", tool_call_id: "call-1", trace_id: "trace-a", span_id: "span-a", input_artifacts: ["runs/run-1/input"], output_artifact: "runs/run-1/research" }],
-  }] }], { trace: "11111111-1111-1111-1111-111111111111", artifacts: {}, retentionDays: 7 });
+    events: [{ kind: "tool_call", name: "lookup", status: "completed", tool_call_id: "call-1", trace_id: "11111111111111111111111111111111", span_id: "span-a", input_artifacts: ["runs/run-1/input"], output_artifact: "runs/run-1/research" }],
+  }] }], { trace: "11111111111111111111111111111111", artifacts: {}, retentionDays: 7 });
   const button = nodes(timeline, "timeline-select")[0];
   button.onclick();
   await new Promise(setImmediate);
   assert.equal(button.props["aria-selected"], "true");
-  assert.match(requested[0], /run_id=11111111-1111-1111-1111-111111111111/);
+  assert.match(requested[0], /trace_id=11111111111111111111111111111111/);
   assert.match(requested[0], /step=research/);
   assert.match(requested[0], /attempt=1/);
   assert.deepEqual(allNodes(timeline).filter((item) => item.tag === "a").map((item) => item.children[0]), ["View input", "View output", "View execution record"]);

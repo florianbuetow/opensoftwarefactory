@@ -26,21 +26,21 @@ func TestObservabilityLogsAreFilteredAndNormalized(t *testing.T) {
 		user, pass, _ := r.BasicAuth()
 		auth = user + ":" + pass
 		_, _ = io.WriteString(w, `{"total":1,"hits":[
-			{"_timestamp":10,"run_id":"11111111-1111-1111-1111-111111111111","trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","span_id":"bbbbbbbbbbbbbbbb","msg":"matched","password":"secret","kubernetes":{"container_name":"agent","pod_name":"agent-1"}}
+			{"_timestamp":10,"trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","span_id":"bbbbbbbbbbbbbbbb","msg":"matched","password":"secret","kubernetes":{"container_name":"agent","pod_name":"agent-1"}}
 		]}`)
 	}))
 	defer upstream.Close()
-	client := &observabilityClient{base: upstream.URL, user: "ada", password: "secret", http: upstream.Client()}
+	client := &observabilityClient{searchLimits: testSearchLimits(), base: upstream.URL, user: "ada", password: "secret", http: upstream.Client()}
 	ui := httptest.NewServer(observabilityHandler(client))
 	defer ui.Close()
-	resp := get(t, ui.URL+"/api/observability/logs?run_id=11111111-1111-1111-1111-111111111111&trace_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&span_id=bbbbbbbbbbbbbbbb&step=review&attempt=2&start=2026-01-01T00%3A00%3A00Z&end=2026-01-01T00%3A00%3A02Z")
+	resp := get(t, ui.URL+"/api/observability/logs?trace_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&span_id=bbbbbbbbbbbbbbbb&step=review&attempt=2&start=2026-01-01T00%3A00%3A00Z&end=2026-01-01T00%3A00%3A02Z")
 	var result struct {
 		Logs []observabilityLog `json:"logs"`
 	}
 	if err := json.Unmarshal([]byte(resp.body), &result); err != nil {
 		t.Fatal(err)
 	}
-	if auth != "ada:secret" || !strings.Contains(query, "run_id = '11111111-1111-1111-1111-111111111111'") || !strings.Contains(query, "span_id = 'bbbbbbbbbbbbbbbb'") || !strings.Contains(query, "attempt = 2 OR attempt IS NULL") || !strings.Contains(query, "_timestamp >=") {
+	if auth != "ada:secret" || !strings.Contains(query, "trace_id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'") || !strings.Contains(query, "span_id = 'bbbbbbbbbbbbbbbb'") || !strings.Contains(query, "attempt = 2 OR attempt IS NULL") || !strings.Contains(query, "_timestamp >=") {
 		t.Fatalf("auth/query = %q / %q", auth, query)
 	}
 	if len(result.Logs) != 1 || result.Logs[0].Message != "matched" || result.Logs[0].Container != "agent" {
@@ -53,9 +53,9 @@ func TestObservabilityLogsAreFilteredAndNormalized(t *testing.T) {
 }
 
 func TestObservabilityRejectsInvalidRunID(t *testing.T) {
-	ui := httptest.NewServer(observabilityHandler(&observabilityClient{}))
+	ui := httptest.NewServer(observabilityHandler(&observabilityClient{searchLimits: testSearchLimits()}))
 	defer ui.Close()
-	resp := get(t, ui.URL+"/api/observability/logs?run_id='OR%201=1")
+	resp := get(t, ui.URL+"/api/observability/logs?trace_id='OR%201=1")
 	if resp.status != http.StatusBadRequest {
 		t.Fatalf("status = %d", resp.status)
 	}
@@ -75,7 +75,7 @@ func TestObservabilitySpansAreRestrictedAndNormalized(t *testing.T) {
 		_, _ = io.WriteString(w, `{"total":1,"hits":[{"trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","span_id":"bbbbbbbbbbbbbbbb","reference_parent_span_id":"cccccccccccccccc","operation_name":"agent.process","service_name":"agent","span_status":"ERROR","duration":42,"secret":"hidden"}]}`)
 	}))
 	defer upstream.Close()
-	client := &observabilityClient{base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionDays: 7}
+	client := &observabilityClient{searchLimits: testSearchLimits(), base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionDays: 7}
 	ui := httptest.NewServer(observabilityHandler(client))
 	defer ui.Close()
 	resp := get(t, ui.URL+"/api/observability/spans?trace_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -106,19 +106,19 @@ func TestObservabilitySpansSearchTheTimeOfTheAttempt(t *testing.T) {
 		_, _ = io.WriteString(w, `{"total":0,"hits":[]}`)
 	}))
 	defer upstream.Close()
-	client := &observabilityClient{base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionKnown: true}
+	client := &observabilityClient{searchLimits: testSearchLimits(), base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionKnown: true}
 	ui := httptest.NewServer(observabilityHandler(client))
 	defer ui.Close()
 	trace := "/api/observability/spans?trace_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	started := time.Date(2026, 11, 26, 23, 53, 22, 0, time.UTC)
 	finished := started.Add(20 * time.Second)
 	resp := get(t, ui.URL+trace+"&start="+started.Format(time.RFC3339Nano)+"&end="+finished.Format(time.RFC3339Nano))
-	if resp.status != http.StatusOK || from != started.Add(-traceSearchMargin).UnixMicro() || to != finished.Add(traceSearchMargin).UnixMicro() {
+	if resp.status != http.StatusOK || from != started.Add(-client.traceSearchMargin).UnixMicro() || to != finished.Add(client.traceSearchMargin).UnixMicro() {
 		t.Fatalf("status %d, searched %d to %d", resp.status, from, to)
 	}
 	// Without a time, the search goes back an hour at a time and never starts at Unix time 0 or
 	// before the bound for a store where nothing expires: the store refuses those.
-	if resp := get(t, ui.URL+trace); resp.status != http.StatusOK || from <= 0 || time.Since(time.UnixMicro(from)) > (unlimitedSearchDays+1)*24*time.Hour || to-from > searchSlice.Microseconds() {
+	if resp := get(t, ui.URL+trace); resp.status != http.StatusOK || from <= 0 || time.Since(time.UnixMicro(from)) > time.Duration(client.unlimitedSearchDays+1)*24*time.Hour || to-from > searchSlice.Microseconds() {
 		t.Fatalf("status %d, an untimed search covered %d to %d", resp.status, from, to)
 	}
 	if resp := get(t, ui.URL+trace+"&start="+finished.Format(time.RFC3339Nano)+"&end="+started.Format(time.RFC3339Nano)); resp.status != http.StatusBadRequest {
@@ -147,7 +147,7 @@ func TestObservabilitySpansOfALongAttemptAreReadByTheHour(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"total":1,"hits":[{"span_id":"bbbbbbbbbbbbbbb%d","operation_name":"hour-%d"}]}`, len(windows), len(windows))
 	}))
 	defer upstream.Close()
-	client := &observabilityClient{base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionKnown: true}
+	client := &observabilityClient{searchLimits: testSearchLimits(), base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionKnown: true}
 	ui := httptest.NewServer(observabilityHandler(client))
 	defer ui.Close()
 	started := time.Date(2026, 11, 26, 20, 0, 0, 0, time.UTC)
@@ -170,7 +170,7 @@ func TestObservabilitySpansOfALongAttemptAreReadByTheHour(t *testing.T) {
 	}
 	read()
 	// Three hours and the margin at both ends are four windows of at most an hour, in order.
-	if len(windows) != 4 || windows[0][0] != started.Add(-traceSearchMargin).UnixMicro() || windows[3][1] != finished.Add(traceSearchMargin).UnixMicro() {
+	if len(windows) != 4 || windows[0][0] != started.Add(-client.traceSearchMargin).UnixMicro() || windows[3][1] != finished.Add(client.traceSearchMargin).UnixMicro() {
 		t.Fatalf("windows = %v", windows)
 	}
 	for i, window := range windows {
@@ -206,7 +206,7 @@ func TestObservabilitySpansWithoutATimeSearchBackwards(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	client := &observabilityClient{base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionKnown: true}
+	client := &observabilityClient{searchLimits: testSearchLimits(), base: upstream.URL, user: "a", password: "b", http: upstream.Client(), retentionKnown: true}
 	ui := httptest.NewServer(observabilityHandler(client))
 	defer ui.Close()
 	var answer struct {
@@ -237,7 +237,7 @@ func TestObservabilitySpansWithoutATimeSearchBackwards(t *testing.T) {
 	giveUpAt, hitSlice = 0, -1
 	ask()
 	// Every hour back to the bound is searched once.
-	if hours := unlimitedSearchDays * 24; len(answer.Spans) != 0 || answer.Partial || searches != hours {
+	if hours := client.unlimitedSearchDays * 24; len(answer.Spans) != 0 || answer.Partial || searches != hours {
 		t.Fatalf("no such trace: %d spans, partial %v, %d searches for %d hours", len(answer.Spans), answer.Partial, searches, hours)
 	}
 }
@@ -261,7 +261,8 @@ func TestObservabilityHealthReportsDeliveryLoss(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &observabilityClient{
-		base: server.URL, user: "a", password: "b", collectorBase: server.URL,
+		searchLimits: testSearchLimits(),
+		base:         server.URL, user: "a", password: "b", collectorBase: server.URL,
 		tracingHealth: server.URL + "/trace-health", tracingMetrics: server.URL + "/trace-metrics", http: server.Client(), retentionDays: 7,
 	}
 	ui := httptest.NewServer(observabilityHandler(client))
@@ -299,7 +300,7 @@ func TestLoadObservabilityReadsLocalCredentials(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ZO_ROOT_USER_EMAIL=ada@example.test\nZO_ROOT_USER_PASSWORD=safe\nZO_COMPACT_DATA_RETENTION_DAYS=7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client := loadObservability("http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
+	client := loadObservability(testSearchLimits(), "http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
 	if client.user != "ada@example.test" || client.password != "safe" || client.retentionDays != 7 {
 		t.Fatalf("client = %+v", client)
 	}
@@ -316,18 +317,18 @@ func TestLoadObservabilityRefusesLinkOutOfConfigDirectory(t *testing.T) {
 	if err := os.Symlink(outside, path); err != nil {
 		t.Fatal(err)
 	}
-	client := loadObservability("http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
+	client := loadObservability(testSearchLimits(), "http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
 	if client.configured() {
 		t.Fatalf("credentials read through a link out of the configuration directory: %+v", client)
 	}
 }
 
 func TestUnlimitedRetentionDoesNotUseSevenDayWindow(t *testing.T) {
-	client := &observabilityClient{retentionKnown: true}
+	client := &observabilityClient{searchLimits: testSearchLimits(), retentionKnown: true}
 	now := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	// Wider than seven days, and never Unix time 0 or decades back: OpenObserve answers those
 	// with 400 "invalid time range" and 408 Request Timeout.
-	if got := client.searchStart(now); !got.Equal(now.AddDate(0, 0, -unlimitedSearchDays)) || unlimitedSearchDays <= 7 {
+	if got := client.searchStart(now); !got.Equal(now.AddDate(0, 0, -client.unlimitedSearchDays)) || client.unlimitedSearchDays <= 7 {
 		t.Fatalf("unlimited search starts at %v", got)
 	}
 	client.retentionDays = 7
@@ -377,7 +378,7 @@ func TestObservabilityHelpersAndClientErrors(t *testing.T) {
 		t.Fatalf("storagePressure array = %d/%v", pending, over)
 	}
 
-	client := &observabilityClient{http: http.DefaultClient}
+	client := &observabilityClient{searchLimits: testSearchLimits(), http: http.DefaultClient}
 	if _, err := client.getText(t.Context(), ""); err == nil {
 		t.Fatal("getText accepted empty endpoint")
 	}
@@ -402,7 +403,7 @@ func TestObservabilityHelpersAndClientErrors(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client = &observabilityClient{base: srv.URL, user: "a", password: "b", http: srv.Client()}
+	client = &observabilityClient{searchLimits: testSearchLimits(), base: srv.URL, user: "a", password: "b", http: srv.Client()}
 	for _, m := range []string{"500", "bad-json", "func-error"} {
 		mode = m
 		if _, err := client.search(t.Context(), "SELECT 1", time.Now(), time.Now(), 1); err == nil {
@@ -427,20 +428,19 @@ func TestObservabilityHelpersAndClientErrors(t *testing.T) {
 }
 
 func TestObservabilityHandlerValidationAndHealthStates(t *testing.T) {
-	const validRun = "11111111-1111-1111-1111-111111111111"
 	const validTrace = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 	// Validation errors on /logs and /spans, plus 502 when unconfigured.
-	ui := httptest.NewServer(observabilityHandler(&observabilityClient{http: http.DefaultClient}))
+	ui := httptest.NewServer(observabilityHandler(&observabilityClient{searchLimits: testSearchLimits(), http: http.DefaultClient}))
 	defer ui.Close()
 	for _, path := range []string{
-		"/api/observability/logs?run_id=" + validRun + "&trace_id=bad",
-		"/api/observability/logs?run_id=" + validRun + "&span_id=bad",
-		"/api/observability/logs?run_id=" + validRun + "&step=bad%20step",
-		"/api/observability/logs?run_id=" + validRun + "&attempt=0",
-		"/api/observability/logs?run_id=" + validRun + "&attempt=abc",
-		"/api/observability/logs?run_id=" + validRun + "&start=bad&end=2026-01-01T00:00:00Z",
-		"/api/observability/logs?run_id=" + validRun + "&start=2026-01-02T00:00:00Z&end=2026-01-01T00:00:00Z",
+		"/api/observability/logs?trace_id=bad",
+		"/api/observability/logs?trace_id=" + validTrace + "&span_id=bad",
+		"/api/observability/logs?trace_id=" + validTrace + "&step=bad%20step",
+		"/api/observability/logs?trace_id=" + validTrace + "&attempt=0",
+		"/api/observability/logs?trace_id=" + validTrace + "&attempt=abc",
+		"/api/observability/logs?trace_id=" + validTrace + "&start=bad&end=2026-01-01T00:00:00Z",
+		"/api/observability/logs?trace_id=" + validTrace + "&start=2026-01-02T00:00:00Z&end=2026-01-01T00:00:00Z",
 		"/api/observability/spans?trace_id=short",
 	} {
 		if resp := get(t, ui.URL+path); resp.status != http.StatusBadRequest {
@@ -448,7 +448,7 @@ func TestObservabilityHandlerValidationAndHealthStates(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		"/api/observability/logs?run_id=" + validRun,
+		"/api/observability/logs?trace_id=" + validTrace,
 		"/api/observability/spans?trace_id=" + validTrace,
 	} {
 		if resp := get(t, ui.URL+path); resp.status != http.StatusBadGateway {
@@ -499,7 +499,8 @@ func TestObservabilityHandlerValidationAndHealthStates(t *testing.T) {
 	defer srv.Close()
 
 	client := &observabilityClient{
-		base: srv.URL, user: "a", password: "b", collectorBase: srv.URL,
+		searchLimits: testSearchLimits(),
+		base:         srv.URL, user: "a", password: "b", collectorBase: srv.URL,
 		tracingHealth: srv.URL + "/trace-health", tracingMetrics: srv.URL + "/trace-metrics", http: srv.Client(),
 	}
 	ui2 := httptest.NewServer(observabilityHandler(client))
@@ -522,4 +523,8 @@ func TestObservabilityHandlerValidationAndHealthStates(t *testing.T) {
 			t.Errorf("scenario %s: status = %v, want %s", tc.name, result["status"], tc.want)
 		}
 	}
+}
+
+func testSearchLimits() searchLimits {
+	return searchLimits{traceSearchMargin: 10 * time.Minute, searchSeconds: 12, unlimitedSearchDays: 90, hourSearchSeconds: 6, hourSearchBudget: 10 * time.Second}
 }

@@ -9,6 +9,14 @@ import vm from "node:vm";
 // them, and asks before unsaved edits are lost.
 
 const read = (name) => fs.readFileSync(new URL(`web/${name}`, import.meta.url), "utf8");
+const testAgent = (name) => ({
+  files: {
+    "systemprompt.md": fs.readFileSync(new URL(`../../fixtures/factory/registry/agents/test/${name}/v1/systemprompt.md`, import.meta.url), "utf8"),
+    "agent.json": JSON.parse(fs.readFileSync(new URL(`../../fixtures/factory/registry/agents/test/${name}/v1/agent.json`, import.meta.url), "utf8")),
+  },
+});
+const testWorkflows = JSON.parse(fs.readFileSync(new URL("../../fixtures/factory/orchestrator/test.json", import.meta.url), "utf8")).workflows;
+const testWorkflow = (name) => structuredClone(testWorkflows.find((workflow) => workflow.name === name));
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((done) => setTimeout(done, 0)); };
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
@@ -66,14 +74,23 @@ function orchestrator() {
     inner: [1, 2].map((version) => ({ name: "inner", version, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [step(version === 1 ? "old-write" : "write")] })),
   };
   const calls = [];
+  const agentEntries = [{ name: "demo/coder", versions: ["v1"] }];
+  const agentDefinitions = new Map([
+    ["demo/coder/v1", { files: { "systemprompt.md": "Write code.", "agent.json": { models: ["local"], role: "coder" } } }],
+  ]);
   // crew is added by the team test, so the other tests keep their two workflows.
   const crew = { name: "crew", version: 1, steps: [{ id: "team", service: "team", agent: "demo/coder@v1", workflows: ["inner@v1"], channels: [["coder", "inner"]], position: { x: 0, y: 40 } }] };
   const withList = (name, def) => ({ ...structuredClone(def), versions: store[name].map((d) => d.version) });
   const fail = (status, message) => { const e = new Error(message); e.status = status; return e; };
   async function api(method, path, body, headers = {}) {
     calls.push({ method, path, body: body === undefined ? undefined : plain(body), headers });
-    if (path === "/api/agents/agents") return { entries: [{ name: "demo/coder", versions: ["v1"] }] };
-    if (path.startsWith("/api/agents/agents/")) return { files: { "systemprompt.md": "Write code.", "agent.json": { models: ["local"] } } };
+    if (path === "/api/agents/agents") return { entries: structuredClone(agentEntries) };
+    if (path.startsWith("/api/agents/agents/")) {
+      const key = path.slice("/api/agents/agents/".length).split("/").map(decodeURIComponent).join("/");
+      const definition = agentDefinitions.get(key);
+      if (!definition) throw fail(404, "not found");
+      return structuredClone(definition);
+    }
     // The connector service lists the Git repositories as a bare array.
     if (path === "/api/connectors/git/repositories") return [
       { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", default_branch: "main", setup_command: "", idle_minutes: 30, approve_publish: false, credential: "none" },
@@ -81,7 +98,7 @@ function orchestrator() {
     ];
     const rest = path.replace("/api/orchestrator/workflows", "");
     const [, name, kind, n] = rest.split("/").map(decodeURIComponent);
-    if (method === "GET" && !rest) return { workflows: Object.keys(store).map((key) => withList(key, store[key].at(-1))) };
+    if (method === "GET" && !rest) return { editor_defaults: { max_group_label: 80, max_turns: 40, max_rejections: 5, turn_timeout: "15m", capacity: 16, input_timeout: 300, command_timeout: "2m", max_command_timeout: "10m" }, workflows: Object.keys(store).map((key) => withList(key, store[key].at(-1))) };
     if (method === "GET" && kind === "versions") {
       const def = store[name]?.find((d) => d.version === Number(n));
       if (!def) throw fail(404, "not found");
@@ -110,7 +127,7 @@ function orchestrator() {
     throw fail(404, `${method} ${path}`);
   }
   let serverDescriptionFailure = false;
-  return { api, calls, store, crew, failDescriptions(value) { serverDescriptionFailure = value; } };
+  return { api, calls, store, crew, agentEntries, agentDefinitions, failDescriptions(value) { serverDescriptionFailure = value; } };
 }
 
 function page() {
@@ -154,7 +171,7 @@ function page() {
     iconButton: (name, label, onclick) => h("button", { title: label, onclick }),
     emptyPanel: (title, action) => h("div", { className: "empty", title, action }),
     errorPanel: (message) => h("div", { className: "error-panel", title: message }),
-    textView: () => ({ toggle: h("button"), body: h("div") }),
+    textView: (value) => ({ toggle: h("button"), body: h("div", {}, value) }),
     api: server.api,
     creatorHeaders: () => ({ "X-Creator": "ada" }),
     setStatus: (text, kind = "", action) => { notices.push({ text, kind }); if (action) context.undo = action.run; },
@@ -761,7 +778,15 @@ test("clicking or dragging between team workflows is refused without dirtying th
   ui.server.crew.steps[0].channels = [["coder", "inner"], ["coder", "demo"]];
   ui.server.store.crew = [ui.server.crew];
   await ui.open("/crew/team");
-  const member = (name) => find(ui.byId("inspector"), (n) => n.dataset.member === name);
+  const teamTile = find(ui.byId("canvas"), (n) => n.attrs["data-step"] === "team");
+  teamTile.closest = (selector) => selector === ".tile" ? teamTile : null;
+  await fire(ui.byId("canvas"), "dblclick", { target: teamTile });
+  const teamCanvas = find(ui.byId("canvas-scroll"), (n) => n.id === "team-canvas");
+  const member = (name) => {
+    const node = find(teamCanvas, (n) => n.dataset.member === name);
+    node.closest = (selector) => selector === "#team-canvas" ? teamCanvas : null;
+    return node;
+  };
   await fire(member("inner"), "click");
   assert.match(member("demo").title, /Two workflows cannot/);
   await fire(member("demo"), "click");
@@ -783,6 +808,70 @@ test("clicking or dragging between team workflows is refused without dirtying th
   await ui.save().onclick();
   await settle();
   assert.deepEqual(ui.posts()[0].body.steps[0].channels, [["coder", "inner"]]);
+});
+
+test("dragging a member port in the inspector still edits a team's channels", async () => {
+  const ui = page();
+  ui.server.agentEntries.push({ name: "test/echo", versions: ["v1"] }, { name: "test/chat", versions: ["v1"] });
+  ui.server.agentDefinitions.set("test/echo/v1", testAgent("echo"));
+  ui.server.agentDefinitions.set("test/chat/v1", testAgent("chat"));
+  const team = testWorkflow("test/team-inspector");
+  ui.server.store[team.name] = [team];
+  await ui.open("/test%2Fteam-inspector/team");
+  const inspector = ui.byId("inspector");
+  const member = (name) => find(inspector, (n) => n.dataset.member === name);
+  const target = member("chat");
+  target.closest = (selector) => selector === ".team-member" ? target : null;
+  ui.context.document.elementFromPoint = () => target;
+  const port = find(member("one-step"), (n) => n.className === "team-port");
+
+  await fire(port, "pointerdown", { clientX: 10, clientY: 10, pointerId: 1 });
+  await fire(port, "pointerup", { clientX: 20, clientY: 20, pointerId: 1 });
+  assert.equal(ui.save().disabled, false);
+  await ui.save().onclick();
+  await settle();
+  assert.deepEqual(ui.posts()[0].body.steps[0].channels, [["echo", "chat"], ["one-step", "chat"]]);
+});
+
+test("clicking an agent in a team shows and switches its definition below the team structure", async () => {
+  const ui = page();
+  ui.server.agentEntries.push({ name: "test/echo", versions: ["v1"] }, { name: "test/chat", versions: ["v1"] });
+  ui.server.agentDefinitions.set("test/echo/v1", testAgent("echo"));
+  ui.server.agentDefinitions.set("test/chat/v1", testAgent("chat"));
+  const team = testWorkflow("test/team-inspector");
+  ui.server.store[team.name] = [team];
+  const originalChannels = plain(team.steps[0].channels);
+
+  await ui.open("/test%2Fteam-inspector/team");
+  const inspector = ui.byId("inspector");
+  const member = (name) => find(inspector, (n) => n.className?.includes("team-member") && n.dataset.member === name);
+  const shownDefinition = () => find(inspector, (n) => n.className === "agent-card");
+
+  await fire(member("echo"), "click");
+  let panel = find(inspector, (n) => n.className === "team-panel");
+  let ring = find(panel, (n) => n.className === "team-ring");
+  let card = shownDefinition();
+  assert.ok(card, "the clicked agent definition is shown");
+  assert.ok(all(panel).indexOf(card) > all(panel).indexOf(ring), "the definition follows the team structure");
+  assert.match(card.textContent, /Test echo agent/);
+  assert.match(card.textContent, /"name": "test\/echo"/);
+  assert.equal(find(card, (n) => n.tag === "a" && n.textContent === "View agent").href, "#agents/test/echo/v1");
+  assert.ok(ui.server.calls.some((call) => call.path === "/api/agents/agents/test/echo/v1"));
+  assert.equal(ui.save().disabled, true, "inspection does not dirty the workflow");
+
+  await fire(member("chat"), "click");
+  panel = find(inspector, (n) => n.className === "team-panel");
+  ring = find(panel, (n) => n.className === "team-ring");
+  card = shownDefinition();
+  assert.ok(all(panel).indexOf(card) > all(panel).indexOf(ring));
+  assert.match(card.textContent, /Test chat agent/);
+  assert.match(card.textContent, /"name": "test\/chat"/);
+  assert.doesNotMatch(card.textContent, /Test echo agent|"name": "test\/echo"/, "the earlier definition is replaced");
+  assert.equal(find(card, (n) => n.tag === "a" && n.textContent === "View agent").href, "#agents/test/chat/v1");
+  assert.ok(ui.server.calls.some((call) => call.path === "/api/agents/agents/test/chat/v1"));
+  assert.deepEqual(team.steps[0].channels, originalChannels, "inspection does not edit channels");
+  assert.equal(ui.save().disabled, true);
+  assert.deepEqual(ui.posts(), []);
 });
 
 test("a team's workflow member is pinned, named by its workflow, and can move to the newest version", async () => {
@@ -953,7 +1042,7 @@ test("a step that changes its kind to or from merge and batch drops the fields o
 // ship adds a workflow that works in a dev pod: pod, build, verify, review, stop, top to bottom.
 function ship(ui) {
   ui.server.store.ship = [{ name: "ship", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [
-    { id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-{run}", protected: ["tests/**"],
+    { id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-{trace_id}", protected: ["tests/**"],
       rules: [{ tool: "write_file", path: "src/**", matches: "secret", message: "Blocked by R1" }], position: { x: 0, y: 40 } },
     { id: "build", service: "agent", agent: "demo/coder@v1", depends_on: ["pod"], position: { x: 0, y: 176 } },
     { id: "verify", service: "command", depends_on: ["build"], command: "./verify.sh", timeout: "5m", position: { x: 0, y: 312 } },
@@ -976,7 +1065,7 @@ test("a dev pod, a command and a stop step have their own tiles, named by what t
   assert.equal(body("stop"), "M0,0 H220 L206,32 L220,64 H0 L14,32 z", "a box notched on each side");
   assert.equal(new Set(["pod", "build", "verify", "review", "stop"].map(body)).size, 5, "every kind has its own outline");
   assert.deepEqual(lines("pod"), ["Pod", "claims-build · agent/pay-…"], "the repository and the work branch, cut where the tile ends");
-  assert.equal(find(tile("pod"), (n) => n.tag === "title").textContent, "Pod: claims-build · agent/pay-{run}", "in full on hover");
+  assert.equal(find(tile("pod"), (n) => n.tag === "title").textContent, "Pod: claims-build · agent/pay-{trace_id}", "in full on hover");
   assert.deepEqual(lines("verify"), ["Verify", "./verify.sh"]);
   assert.deepEqual(lines("stop"), ["Stop", "Deletes the dev pod"]);
   for (const [id, kind] of [["pod", "kind-devpod"], ["verify", "kind-command"], ["stop", "kind-devpod-stop"]]) assert.ok(tile(id).attrs.class.includes(kind), kind);
@@ -995,8 +1084,8 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   await ui.open("/ship/pod");
   assert.deepEqual(panelLabels(ui), ["Node ID", "Repository", "Source branch", "Work branch", "Name", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
   assert.deepEqual(panelField(ui, "repository").children.map((o) => o.textContent), ["claims-build", "site"], "filled from the connectors API");
-  assert.equal(panelField(ui, "work_branch").value, "agent/pay-{run}");
-  assert.equal(panelField(ui, "work_branch").placeholder, "agent/{run}", "the default");
+  assert.equal(panelField(ui, "work_branch").value, "agent/pay-{trace_id}");
+  assert.equal(panelField(ui, "work_branch").placeholder, "agent/{trace_id}", "the default");
   assert.equal(panelField(ui, "name").placeholder, "No name");
   assert.match(find(ui.byId("inspector"), (n) => n.tag === "label" && n.textContent === "Name").title, /continues in the live dev pod/);
   assert.equal(panelField(ui, "protected").value, "tests/**");
@@ -1020,7 +1109,7 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   await rule("rule-1-matches", "rm -rf");
   await saveNow(ui);
   assert.deepEqual(storedStep(ui, "pod"), {
-    id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-{run}", protected: ["tests/**", "verify.sh"],
+    id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-{trace_id}", protected: ["tests/**", "verify.sh"],
     rules: [{ tool: "run_command", matches: "secret", message: "Blocked by R1" }, { tool: "write_file", matches: "rm -rf", message: "Blocked by R2" }],
     position: { x: 0, y: 40 }, name: "claims",
   });
@@ -1038,7 +1127,7 @@ test("a chosen repository brings its default branch, and a new dev pod starts wi
   assert.ok(ui.tiles().includes("dev-pod-1"), "named Dev Pod 1");
   assert.equal(panelField(ui, "repository").children.find((o) => o.selected).textContent, "claims-build", "the first repository, as a new agent step gets the first agent");
   assert.equal(panelField(ui, "source_branch").value, "main");
-  assert.equal(panelField(ui, "work_branch").value, "agent/{run}");
+  assert.equal(panelField(ui, "work_branch").value, "agent/{trace_id}");
   await change(ui, "source_branch", "");
   await change(ui, "repository", "site");
   assert.equal(panelField(ui, "source_branch").value, "trunk", "the repository's default branch");

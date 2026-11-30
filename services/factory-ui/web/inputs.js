@@ -68,13 +68,38 @@ const Inputs = (() => {
     try { return (await loadBlob(templateId(name))).text; } catch { return name === DEFAULT_TEMPLATE ? "{{task}}" : ""; }
   }
 
+  // A factory lifecycle event points to the run whose input the operator supplied.
+  // Match the event schema so a task that happens to be JSON keeps its original text.
+  const isUUID = (value) => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+  const isTraceID = (value) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+  function eventInputRun(text) {
+    if (!text.trimStart().startsWith("{")) return "";
+    let event;
+    try { event = JSON.parse(text); } catch { return ""; }
+    if (event.schema_version !== 1 || !["workflow.started", "workflow.finished"].includes(event.type)
+      || !isUUID(event.id) || !isUUID(event.execution_id) || !isTraceID(event.trace_id)
+      || typeof event.workflow !== "string" || !Number.isInteger(event.workflow_version) || event.workflow_version < 1
+      || typeof event.status !== "string" || typeof event.occurred_at !== "string") return "";
+    return event.trace_id;
+  }
+
+  async function previousInput(trace, reads = new Map()) {
+    const seen = new Set();
+    while (!seen.has(trace)) {
+      seen.add(trace);
+      if (!reads.has(trace)) reads.set(trace, loadBlob(`runs/${trace}/input`));
+      const { text } = await reads.get(trace);
+      const origin = eventInputRun(text);
+      if (!origin) return text;
+      trace = origin;
+    }
+    throw new Error("The previous input contains a cycle of workflow events");
+  }
+
   // resolve turns a choice into the list of inputs to run: [{ text }].
   async function resolve(choice) {
     if (choice.mode === "text") return [{ text: choice.text || "" }];
-    if (choice.mode === "previous") {
-      const b = await loadBlob(`runs/${choice.previous}/input`);
-      return [{ text: b.text }];
-    }
+    if (choice.mode === "previous") return [{ text: await previousInput(choice.previous) }];
     const all = await collections();
     const c = all.find((x) => x.name === choice.collection);
     if (!c) throw new Error(`There is no task collection named ${choice.collection}`);
@@ -284,6 +309,7 @@ const Inputs = (() => {
     // Previous input.
     const previousList = h("ul", { className: "pick-list", role: "radiogroup", "aria-label": "Previous inputs" });
     panes.previous.append(previousList);
+    const inputReads = new Map(); // several events can refer to the same original input
     const previews = new Map(); // trace -> preview text; null when the run has no input to repeat
     const inputs = new Map(); // trace -> its input once loaded: an input run again is listed once, at its newest run
     const renderPrevious = () => {
@@ -307,6 +333,10 @@ const Inputs = (() => {
         const pick = () => { st.previous = r.trace_id; renderPrevious(); update(); };
         li.addEventListener("click", pick);
         li.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); } });
+        li.addEventListener("contextmenu", (ev) => {
+          const input = inputs.get(r.trace_id);
+          openMenu(ev, [["Copy", () => copyText(input), "", input === undefined ? "Input is loading" : "Copies the full input text", input === undefined]]);
+        });
         if (!previews.has(r.trace_id)) {
           previews.set(r.trace_id, "");
           const drop = () => {
@@ -315,12 +345,13 @@ const Inputs = (() => {
             renderPrevious();
             update();
           };
-          loadBlob(`runs/${r.trace_id}/input`).then((b) => {
-            const t = b.text.replace(/\s+/g, " ").trim();
+          previousInput(r.trace_id, inputReads).then((text) => {
+            const t = text.replace(/\s+/g, " ").trim();
             if (!t) { drop(); return; } // an empty input cannot start a run
             previews.set(r.trace_id, t.length > 600 ? `${t.slice(0, 600)}…` : t); // a task file can be long
-            const repeated = [...inputs.values()].includes(b.text);
-            inputs.set(r.trace_id, b.text);
+            const repeated = [...inputs.values()].includes(text);
+            inputs.set(r.trace_id, text);
+            if (st.previous === r.trace_id) update();
             if (repeated) { renderPrevious(); return; }
             // The list may have been redrawn while this loaded: fill the row that shows it now.
             const shown = [...previousList.querySelectorAll(".meta[data-trace]")].find((e) => e.dataset.trace === r.trace_id);
@@ -387,7 +418,7 @@ const Inputs = (() => {
 
     function count() {
       if (st.mode === "text") return st.text.trim() ? 1 : 0;
-      if (st.mode === "previous") return st.previous ? 1 : 0;
+      if (st.mode === "previous") return inputs.has(st.previous) ? 1 : 0;
       return st.collections?.find((c) => c.name === st.collection)?.files.length || 0;
     }
     function update() {

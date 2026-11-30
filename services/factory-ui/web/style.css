@@ -270,7 +270,12 @@ label { display: block; margin: 12px 0 4px; font-size: .75rem; font-weight: 500;
 .data-table tbody tr.run-failed:hover { background: color-mix(in srgb, var(--failed) 13%, var(--panel)); }
 /* A selected failed row keeps its red tint and takes the accent outline, so the one selected stands out among failed rows. */
 .data-table tbody tr.run-failed[aria-selected="true"] { background: color-mix(in srgb, var(--failed) 8%, var(--panel)); box-shadow: inset 0 0 0 2px var(--accent); }
-.run-failure { max-width: 280px; overflow: hidden; color: var(--danger-text); text-overflow: ellipsis; }
+.run-failure { overflow: hidden; color: var(--danger-text); text-overflow: ellipsis; }
+/* When failures are visible, workflow names take their content width and the failure takes the remaining space. */
+@container (width > 640px) {
+  #runs-table table:has(.run-failed) .name-cell { width: auto; max-width: 30cqw; }
+  #runs-table table:has(.run-failed) .run-failure { width: 100%; max-width: 0; }
+}
 /* A run is named by its workflow: in a middle column under 640 px Failure gives way first (the
    row keeps its tint, state, and tooltip), so the Workflow column stays readable. */
 @container (max-width: 640px) { #runs-table .data-table .opt { display: none; } }
@@ -656,6 +661,8 @@ pre.logs.wrap { white-space: pre-wrap; }
 }
 .mcp-config .panel-body, .mcp-test .panel-body { padding: 0; }
 .mcp-editor { display: block; width: 100%; min-height: 104px; resize: vertical; background: var(--canvas); }
+.mcp-upstream-tools td { vertical-align: top; padding-top: 10px; padding-bottom: 10px; }
+.mcp-upstream-tools select { width: auto; min-width: 104px; }
 .mcp-config .section, .mcp-test .section { border-bottom: 0; padding-bottom: 0; }
 .mcp-config .section.actions, .mcp-test .section.actions { display: flex; justify-content: flex-end; gap: 8px; padding-bottom: 24px; }
 .mcp-config .section.actions .error-text { margin-right: auto; align-self: center; }
@@ -881,7 +888,8 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .canvas-head .wf-save, .canvas-head .wf-run { flex: none; margin-left: auto; }
 .step-form .field-row .field [data-field="max_turns"] { width: 56px; }
 /* Team panel: the members on a ring, the lead at the top, the channels as lines between them. */
-.team-panel .file-head { margin-bottom: 16px; }
+.team-panel > .file-head { margin-bottom: 16px; }
+.team-member-definition:not(:empty) { margin-top: 24px; overflow-wrap: anywhere; }
 .team-channel-state { margin-left: auto; font-size: .8125rem; color: var(--muted); white-space: nowrap; }
 .team-ring { position: relative; }
 .team-lines { position: absolute; inset: 0; display: block; overflow: visible; }
@@ -907,17 +915,35 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .nested-step-kind { flex: none; font-size: .8125rem; color: var(--muted); }
 /* team view and review documents */
 /* Team view (teams.js): channels and members, the chat log and file tabs, the workspace files; the columns of Sessions. */
-.page-teams { grid-template-columns: var(--list-fit) minmax(0, 1fr) var(--detail-fit); }
-.page-teams.no-list { grid-template-columns: minmax(0, 1fr) var(--detail-fit); }
+.page-teams { grid-template-columns: var(--list-fit) minmax(0, 1fr) auto; }
+.page-teams.no-list { grid-template-columns: minmax(0, 1fr) auto; }
 .page-teams.no-detail { grid-template-columns: var(--list-fit) minmax(0, 1fr); }
 .page-teams.no-list.no-detail { grid-template-columns: minmax(0, 1fr); }
 .page.no-detail > .teamview-files { display: none; }
+/* Let the Files header and filenames size this column until the divider is dragged. */
+.teamview-files {
+  container-type: normal;
+  width: var(--col-detail, max-content);
+  --available: calc(100vw - var(--list-fit));
+  max-width: min(720px, max(var(--available) / 2, var(--available) - 420px));
+  overflow: hidden;
+}
 /* A channel row: the two members, then the number of messages, muted; the lead is marked the same way. */
 #team-channels .row-title, .teamview-members .row-title { flex: 1; }
 .teamview-count { flex: none; margin-left: 8px; font-size: .75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .teamview-members-title { margin: 24px 8px 8px; }
-.teamview-members li { cursor: default; } /* members are shown, not chosen */
-.teamview-members li:hover { background: none; }
+.team-agent-definition { contain: inline-size; flex: 0 1 50%; min-height: 0; overflow: hidden; border-top: 1px solid var(--line); }
+.team-agent-definition-head { display: flex; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.team-agent-definition-head h2 { font-size: 1rem; font-weight: 600; }
+.team-agent-definition-body { height: calc(100% - 48px); overflow: auto; padding: 24px; }
+.team-agent-definition-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 24px; overflow-wrap: anywhere; }
+.team-agent-definition-body .file-head { margin-top: 24px; }
+.team-agent-definition-body .file-head:first-of-type { margin-top: 0; }
+.team-response { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; max-width: 75ch; }
+.team-turn-failed { margin: -8px; padding: 8px; border-left: 3px solid var(--failed); border-radius: 4px; background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }
+.teamview-member-failed { background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }
+.teamview-member-failed .row-title { color: var(--danger-text); font-weight: 600; }
+.team-failure { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--failed); border-radius: 6px; background: color-mix(in srgb, var(--failed) 8%, var(--panel)); color: var(--danger-text); }
 /* A message names its sender, marks the lead, and says when it was sent. */
 .teamview-main .chat-author { gap: 8px; }
 .teamview-main .chat-author .copy-button { margin-left: 0; }

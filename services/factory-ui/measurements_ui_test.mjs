@@ -61,7 +61,7 @@ test("event viewer bounds retained rows and closes only its viewer session", asy
 });
 
 test("text judge findings retain target, producer and artifact links", async () => {
-  const f = setup("metrics", (_, route) => route.includes("/measurements?") ? { items: [{ metric_name: "explanation", text_value: "The output preserves evidence.", target_run_id: "target", producer_run_id: "producer", artifact_id: "runs/producer/output.json", status: "derived" }] } : { series: [], coverage: { known: 0, missing: 0 } });
+  const f = setup("metrics", (_, route) => route.includes("/measurements?") ? { items: [{ metric_name: "explanation", text_value: "The output preserves evidence.", target_trace_id: "target", producer_trace_id: "producer", artifact_id: "runs/producer/output.json", status: "derived" }] } : { series: [], coverage: { known: 0, missing: 0 } });
   f.context.tabs.metrics.show(); f.elements.get("metric-name").value = "input_tokens"; f.elements.get("metric-name").onchange(); f.elements.get("metric-group").value = "model";
   f.elements.get("metric-from").value = "2026-11-21T09:00"; f.elements.get("metric-to").value = "2026-11-21T11:00";
   f.nodes.find(n => n.tag === "form").onsubmit({ preventDefault() {} }); await settle();
