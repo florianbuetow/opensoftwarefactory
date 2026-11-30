@@ -36,13 +36,21 @@ type Provider struct {
 	Streaming      bool              `yaml:"streaming"`
 }
 
+type transportConfig struct {
+	MaxIdleConns        *int  `yaml:"max_idle_conns"`
+	MaxIdleConnsPerHost *int  `yaml:"max_idle_conns_per_host"`
+	DisableCompression  *bool `yaml:"disable_compression"`
+}
+
 // Config is the gateway configuration file.
 type Config struct {
-	Providers     []Provider      `yaml:"providers"`
-	LogLevel      string          `yaml:"log_level"`
-	BlobstoreURL  string          `yaml:"blobstore_url"`
-	EvaluationURL string          `yaml:"evaluation_url"`
-	Telemetry     TelemetryConfig `yaml:"telemetry"`
+	Transport        transportConfig `yaml:"transport"`
+	UsageReplayLimit *int            `yaml:"usage_replay_limit"`
+	Providers        []Provider      `yaml:"providers"`
+	LogLevel         string          `yaml:"log_level"`
+	BlobstoreURL     string          `yaml:"blobstore_url"`
+	EvaluationURL    string          `yaml:"evaluation_url"`
+	Telemetry        TelemetryConfig `yaml:"telemetry"`
 }
 type route struct {
 	provider *Provider
@@ -64,6 +72,24 @@ func loadConfig(path string) (_ Config, err error) {
 	var extra any
 	if err = d.Decode(&extra); err != io.EOF {
 		return c, fmt.Errorf("configuration must contain one YAML document")
+	}
+	if _, err = c.GetUsageReplayLimit(); err != nil {
+		return c, err
+	}
+	if _, err = c.GetMaxIdleConns(); err != nil {
+		return c, err
+	}
+	if _, err = c.GetMaxIdleConnsPerHost(); err != nil {
+		return c, err
+	}
+	if _, err = c.GetDisableCompression(); err != nil {
+		return c, err
+	}
+	if _, err = c.Telemetry.GetQueueSize(); err != nil {
+		return c, err
+	}
+	if _, err = c.Telemetry.GetBatchSize(); err != nil {
+		return c, err
 	}
 	_, err = routes(&c)
 	return c, err
@@ -125,4 +151,40 @@ func routes(c *Config) (map[string]route, error) {
 		}
 	}
 	return out, nil
+}
+
+func requiredValue[T any](key string, value *T) (T, error) {
+	if value == nil {
+		var zero T
+		return zero, fmt.Errorf("required configuration key %s is missing", key)
+	}
+	return *value, nil
+}
+
+func positiveInt(key string, value *int) (int, error) {
+	n, err := requiredValue(key, value)
+	if err == nil && n <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return n, err
+}
+
+// GetUsageReplayLimit returns the configured usage replay batch limit.
+func (c *Config) GetUsageReplayLimit() (int, error) {
+	return positiveInt("usage_replay_limit", c.UsageReplayLimit)
+}
+
+// GetMaxIdleConns returns the configured maximum idle HTTP connections.
+func (c *Config) GetMaxIdleConns() (int, error) {
+	return positiveInt("transport.max_idle_conns", c.Transport.MaxIdleConns)
+}
+
+// GetMaxIdleConnsPerHost returns the configured maximum idle HTTP connections per host.
+func (c *Config) GetMaxIdleConnsPerHost() (int, error) {
+	return positiveInt("transport.max_idle_conns_per_host", c.Transport.MaxIdleConnsPerHost)
+}
+
+// GetDisableCompression returns whether HTTP transport compression is disabled.
+func (c *Config) GetDisableCompression() (bool, error) {
+	return requiredValue("transport.disable_compression", c.Transport.DisableCompression)
 }

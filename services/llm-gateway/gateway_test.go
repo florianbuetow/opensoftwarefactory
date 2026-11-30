@@ -41,7 +41,7 @@ func TestAQueryStringIsRefusedAndNeverReachesTheProvider(t *testing.T) {
 
 func testGateway(t *testing.T, upstream *httptest.Server, streaming bool, auth Auth) *Gateway {
 	t.Helper()
-	c := Config{Providers: []Provider{{
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{{
 		Name: "test", BaseURL: upstream.URL, Auth: auth, Streaming: streaming,
 		Models: map[string]string{"public-model": "upstream/model"},
 	}}}
@@ -353,7 +353,7 @@ func TestModelListReportsConfiguredModelsWithAvailability(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	down.Close() // a provider that cannot be reached
-	c := Config{Providers: []Provider{
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{
 		{Name: "local", BaseURL: served.URL, Auth: Auth{Type: "bearer", Token: "secret"}, Models: map[string]string{"public-model": "upstream/model", "missing-model": "upstream/missing"}},
 		{Name: "offline", BaseURL: down.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"far-model": "upstream/far"}},
 	}}
@@ -422,7 +422,7 @@ func TestLMStudioModelListUsesLoadedInstancesAndRoutesDiscoveredModels(t *testin
 		}
 	}))
 	defer upstream.Close()
-	c := Config{Providers: []Provider{{
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{{
 		Name: "lm-studio", BaseURL: upstream.URL + "/v1", Auth: Auth{Type: "none"}, Streaming: true,
 		ModelDiscovery: "lm-studio", Models: map[string]string{"small": "qwen3-0.6b-mlx"},
 	}}}
@@ -478,7 +478,7 @@ func TestModelListAcceptsOnlyGet(t *testing.T) {
 
 func TestFailureLogIncludesRunCorrelation(t *testing.T) {
 	var logs bytes.Buffer
-	g, err := newGateway(&Config{Providers: []Provider{{Name: "test", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"public": "upstream"}}}}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	g, err := newGateway(&Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{{Name: "test", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"public": "upstream"}}}}, slog.New(slog.NewJSONHandler(&logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestFailureLogIncludesRunCorrelation(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &entry); err != nil {
 		t.Fatal(err)
 	}
-	if entry["run_id"] != "run-123" || entry["step"] != "review" || entry["agent"] != "review/code@v1" || entry["level"] != "WARN" {
+	if entry["trace_id"] != "run-123" || entry["step"] != "review" || entry["agent"] != "review/code@v1" || entry["level"] != "WARN" {
 		t.Fatalf("missing correlation: %v", entry)
 	}
 }
@@ -510,7 +510,7 @@ func TestInterruptedUpstreamResponseLogsFailedCompletion(t *testing.T) {
 	}))
 	defer upstream.Close()
 	var logs bytes.Buffer
-	g, err := newGateway(&Config{Providers: []Provider{{
+	g, err := newGateway(&Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{{
 		Name: "test", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Streaming: true,
 		Models: map[string]string{"public": "upstream"},
 	}}}, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -552,7 +552,7 @@ func TestChatLogsTheSamplingSettingsItPassesOn(t *testing.T) {
 	}))
 	defer upstream.Close()
 	var logged bytes.Buffer
-	c := Config{Providers: []Provider{{Name: "test", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"public-model": "upstream/model"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{{Name: "test", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"public-model": "upstream/model"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		t.Fatal(err)

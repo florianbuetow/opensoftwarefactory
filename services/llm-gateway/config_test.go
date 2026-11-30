@@ -8,7 +8,15 @@ import (
 )
 
 func TestLoadConfigDefaultsLogLevelAndRejectsUnknownFields(t *testing.T) {
-	valid := `providers:
+	valid := `telemetry:
+  queue_size: 512
+  batch_size: 128
+usage_replay_limit: 100
+transport:
+  max_idle_conns: 100
+  max_idle_conns_per_host: 16
+  disable_compression: true
+providers:
   - name: p
     base_url: https://example.com/v1
     auth:
@@ -91,5 +99,46 @@ func TestInvalidProviderConfigurations(t *testing.T) {
 				t.Fatalf("invalid configuration accepted: %+v", config)
 			}
 		})
+	}
+}
+
+func testTransportConfig() transportConfig {
+	disable := true
+	return transportConfig{MaxIdleConns: new(100), MaxIdleConnsPerHost: new(16), DisableCompression: &disable}
+}
+
+func TestRequiredRuntimeKeys(t *testing.T) {
+	config, err := os.ReadFile("config.template")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ key, line string }{
+		{"telemetry.queue_size", "  queue_size: 512"},
+		{"telemetry.batch_size", "  batch_size: 128"},
+		{"usage_replay_limit", "usage_replay_limit: 100"},
+		{"transport.max_idle_conns", "  max_idle_conns: 100"},
+		{"transport.max_idle_conns_per_host", "  max_idle_conns_per_host: 16"},
+		{"transport.disable_compression", "  disable_compression: true"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if writeErr := os.WriteFile(path, []byte(strings.Replace(string(config), tc.line+"\n", "", 1)), 0o600); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if _, loadErr := loadConfig(path); loadErr == nil || !strings.Contains(loadErr.Error(), tc.key+" is missing") {
+				t.Fatalf("got %v, want missing %s", loadErr, tc.key)
+			}
+		})
+	}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(2), Providers: []Provider{{Name: "p", BaseURL: "http://example.test", Models: map[string]string{"a": "b"}, Auth: Auth{Type: authNone}}}}
+	c.Transport.DisableCompression = new(false)
+	c.Transport.MaxIdleConns = new(7)
+	c.Transport.MaxIdleConnsPerHost = new(3)
+	g, err := newGateway(&c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.usageReplayLimit != 2 || g.transport.DisableCompression || g.transport.MaxIdleConns != 7 || g.transport.MaxIdleConnsPerHost != 3 {
+		t.Fatal("configured values did not reach gateway")
 	}
 }

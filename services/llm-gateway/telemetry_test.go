@@ -14,7 +14,7 @@ import (
 )
 
 func TestInitTelemetryDisabled(t *testing.T) {
-	shutdown, err := initTelemetry(context.Background(), TelemetryConfig{})
+	shutdown, err := initTelemetry(context.Background(), TelemetryConfig{QueueSize: new(16), BatchSize: new(2)})
 	if err != nil {
 		t.Fatalf("initTelemetry() error = %v", err)
 	}
@@ -48,6 +48,7 @@ func TestInitTelemetryFlushesSpanOnShutdown(t *testing.T) {
 	defer collector.Close()
 
 	shutdown, err := initTelemetry(context.Background(), TelemetryConfig{
+		QueueSize: new(16), BatchSize: new(2),
 		Endpoint: collector.URL + "/" + sensitiveValue,
 		Insecure: true,
 	})
@@ -87,6 +88,7 @@ func TestInitTelemetryRejectsEndpointCredentialsWithoutEchoingThem(t *testing.T)
 	)
 
 	shutdown, err := initTelemetry(context.Background(), TelemetryConfig{
+		QueueSize: new(16), BatchSize: new(2),
 		Endpoint: "https://" + username + ":" + password + "@collector.example/v1/traces",
 	})
 	if err == nil {
@@ -99,5 +101,12 @@ func TestInitTelemetryRejectsEndpointCredentialsWithoutEchoingThem(t *testing.T)
 	}
 	if strings.Contains(err.Error(), username) || strings.Contains(err.Error(), password) {
 		t.Fatalf("initTelemetry() error exposed endpoint credentials: %v", err)
+	}
+}
+
+func TestInvalidTelemetryBatch(t *testing.T) {
+	c := TelemetryConfig{QueueSize: new(1), BatchSize: new(2)}
+	if _, err := c.GetBatchSize(); err == nil {
+		t.Fatal("oversized batch accepted")
 	}
 }

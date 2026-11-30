@@ -74,17 +74,21 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) allowed(name string) bool {
+	return c.status(name) == "allowed"
+}
+
+func (c *Config) status(name string) string {
 	for _, n := range c.Denylist {
 		if n == name {
-			return false
+			return "denied"
 		}
 	}
 	for _, n := range c.Allowlist {
 		if n == name {
-			return true
+			return "allowed"
 		}
 	}
-	return false
+	return "unlisted"
 }
 
 func (c *Config) normalize() {

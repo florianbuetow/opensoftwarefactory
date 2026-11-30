@@ -24,7 +24,16 @@ func main() {
 
 func run() error {
 	addr := flag.String("addr", ":8080", "listen address")
+	configPath := flag.String("config", "/config/config.yaml", "configuration file")
 	flag.Parse()
+	rawConfig, err := loadRuntimeConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	runtime, err := rawConfig.resolve()
+	if err != nil {
+		return err
+	}
 	base := os.Getenv("BLOBSTORE_URL")
 	if base == "" {
 		base = "http://blobstore:8080"
@@ -42,7 +51,7 @@ func run() error {
 		}
 	}()
 	tracedHTTP := &http.Client{Timeout: 10 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	g := newGateway(blobStore{base: base, client: tracedHTTP}, log)
+	g := newGateway(blobStore{base: base, client: tracedHTTP}, log, runtime)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Blobstore may start after this deployment. Failed startup never creates an

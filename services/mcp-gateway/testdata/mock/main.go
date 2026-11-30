@@ -158,7 +158,6 @@ func main() {
 	}
 	initialized := false
 	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 4096), 16<<20)
 	for scanner.Scan() {
 		res := response(scanner.Bytes(), &initialized)
 		if res != nil {

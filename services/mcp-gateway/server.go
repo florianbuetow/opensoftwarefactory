@@ -22,8 +22,9 @@ type gateway struct {
 	entries map[string]*entry
 	invalid map[string]string
 	store   blobStore
-	changes sync.Mutex
+	runtime resolvedRuntimeConfig
 	mu      sync.RWMutex
+	changes sync.Mutex
 }
 
 // closeResponse closes an upstream response body. A handler cannot return the
@@ -34,8 +35,8 @@ func (g *gateway) closeResponse(resp *http.Response, service string) {
 	}
 }
 
-func newGateway(store blobStore, log *slog.Logger) *gateway {
-	return &gateway{store: store, log: log, entries: map[string]*entry{}, invalid: map[string]string{}}
+func newGateway(store blobStore, log *slog.Logger, runtime resolvedRuntimeConfig) *gateway {
+	return &gateway{store: store, log: log, runtime: runtime, entries: map[string]*entry{}, invalid: map[string]string{}}
 }
 
 func (g *gateway) load(ctx context.Context) error {
@@ -55,7 +56,7 @@ func (g *gateway) load(ctx context.Context) error {
 			g.log.Warn("configuration unavailable", "service", name, "error", err)
 			continue
 		}
-		u, err := newUpstream(&c.MCPConfig)
+		u, err := newUpstream(&c.MCPConfig, g.runtime)
 		if err != nil {
 			return err
 		}
@@ -81,6 +82,7 @@ func (g *gateway) routes() http.Handler {
 	mux.HandleFunc("GET /api/services/{name}", g.read)
 	mux.HandleFunc("PUT /api/services/{name}", g.save)
 	mux.HandleFunc("DELETE /api/services/{name}", g.remove)
+	mux.HandleFunc("GET /api/services/{name}/tools", g.listUpstreamTools)
 	mux.HandleFunc("POST /api/services/{name}/test-connection", g.testConnection)
 	mux.HandleFunc("POST /mcp/{name}", g.proxy)
 	mux.HandleFunc("DELETE /mcp/{name}", g.closeSession)
@@ -159,7 +161,7 @@ func (g *gateway) save(w http.ResponseWriter, r *http.Request) {
 	if old != nil && reflect.DeepEqual(old.config.MCPConfig, c.MCPConfig) {
 		u = old.upstream
 	} else {
-		u, err = newUpstream(&c.MCPConfig)
+		u, err = newUpstream(&c.MCPConfig, g.runtime)
 		if err != nil {
 			apiError(w, 400, err)
 			return
@@ -198,15 +200,14 @@ func (g *gateway) remove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (g *gateway) testConnection(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	e := g.get(name)
-	if e == nil {
-		apiError(w, 404, errMissing)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
+type upstreamTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Status      string          `json:"status"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+}
+
+func (g *gateway) fetchUpstreamTools(ctx context.Context, name string, e *entry, allPages bool) ([]upstreamTool, error) {
 	session := ""
 	defer func() {
 		if session == "" {
@@ -219,51 +220,115 @@ func (g *gateway) testConnection(w http.ResponseWriter, r *http.Request) {
 			g.closeResponse(resp, name)
 		}
 	}()
-	for _, method := range []string{methodInitialize, methodToolsList} {
-		payload := initializeRequest("connection-test")
-		if method == methodToolsList {
-			payload, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "connection-test", "method": methodToolsList, "params": map[string]any{}})
+	initResp, err := e.upstream.RoundTrip(ctx, initializeRequest("connection-test"), protocolHeaders(true))
+	if err != nil {
+		return nil, err
+	}
+	session = initResp.Header.Get("Mcp-Session-Id")
+	initResult, err := readRPCResponse(initResp, json.RawMessage(`"connection-test"`), g.runtime.MaxResponseBytes)
+	g.closeResponse(initResp, name)
+	if err != nil {
+		return nil, err
+	}
+	if initErr := validateInitialize(initResult); initErr != nil {
+		return nil, initErr
+	}
+	notifHeaders := protocolHeaders(false)
+	if session != "" {
+		notifHeaders.Set("Mcp-Session-Id", session)
+	}
+	initialized, err := e.upstream.RoundTrip(ctx, initializedNotification(), notifHeaders)
+	if err != nil {
+		return nil, err
+	}
+	g.closeResponse(initialized, name)
+	if initialized.StatusCode != http.StatusAccepted {
+		return nil, fmt.Errorf("upstream did not accept initialized notification")
+	}
+
+	var tools []upstreamTool
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 100; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
 		}
-		headers := protocolHeaders(method == methodInitialize)
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "connection-test", "method": methodToolsList, "params": params})
+		headers := protocolHeaders(false)
 		if session != "" {
 			headers.Set("Mcp-Session-Id", session)
 		}
 		resp, err := e.upstream.RoundTrip(ctx, payload, headers)
 		if err != nil {
-			apiError(w, 502, err)
-			return
+			return nil, err
 		}
-		if method == methodInitialize {
-			session = resp.Header.Get("Mcp-Session-Id")
-		}
-		result, err := readRPCResponse(resp, json.RawMessage(`"connection-test"`))
+		result, err := readRPCResponse(resp, json.RawMessage(`"connection-test"`), g.runtime.MaxResponseBytes)
 		g.closeResponse(resp, name)
-		if err == nil && method == methodInitialize {
-			err = validateInitialize(result)
-		} else if err == nil {
-			_, err = toolList(result)
-		}
 		if err != nil {
-			apiError(w, 502, err)
-			return
+			return nil, err
 		}
-		if method == methodInitialize {
-			notification := initializedNotification()
-			headers := protocolHeaders(false)
-			if session != "" {
-				headers.Set("Mcp-Session-Id", session)
-			}
-			initialized, err := e.upstream.RoundTrip(ctx, notification, headers)
-			if err != nil {
-				apiError(w, 502, err)
-				return
-			}
-			g.closeResponse(initialized, name)
-			if initialized.StatusCode != http.StatusAccepted {
-				apiError(w, 502, fmt.Errorf("upstream did not accept initialized notification"))
-				return
-			}
+		rawTools, err := toolList(result)
+		if err != nil {
+			return nil, err
 		}
+		for _, raw := range rawTools {
+			var t upstreamTool
+			if err := json.Unmarshal(raw, &t); err != nil || t.Name == "" || seen[t.Name] {
+				continue
+			}
+			seen[t.Name] = true
+			t.Status = e.config.status(t.Name)
+			tools = append(tools, t)
+		}
+		if !allPages {
+			break
+		}
+		var nextCursor string
+		if rawCursor, ok := result["nextCursor"]; ok {
+			_ = json.Unmarshal(rawCursor, &nextCursor)
+		}
+		if nextCursor == "" {
+			break
+		}
+		cursor = nextCursor
+	}
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	return tools, nil
+}
+
+func (g *gateway) listUpstreamTools(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	e := g.get(name)
+	if e == nil {
+		apiError(w, 404, errMissing)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	tools, err := g.fetchUpstreamTools(ctx, name, e, true)
+	if err != nil {
+		apiError(w, 502, err)
+		return
+	}
+	if tools == nil {
+		tools = []upstreamTool{}
+	}
+	writeJSON(w, 200, map[string]any{"tools": tools})
+}
+
+func (g *gateway) testConnection(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	e := g.get(name)
+	if e == nil {
+		apiError(w, 404, errMissing)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := g.fetchUpstreamTools(ctx, name, e, false); err != nil {
+		apiError(w, 502, err)
+		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

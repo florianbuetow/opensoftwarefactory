@@ -15,18 +15,44 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-const (
-	telemetryQueueSize = 512
-	telemetryBatchSize = 128
-)
-
 // TelemetryConfig is where the gateway sends its traces.
 type TelemetryConfig struct {
-	Endpoint string `yaml:"endpoint"`
-	Insecure bool   `yaml:"insecure"`
+	QueueSize *int   `yaml:"queue_size"`
+	BatchSize *int   `yaml:"batch_size"`
+	Endpoint  string `yaml:"endpoint"`
+	Insecure  bool   `yaml:"insecure"`
+}
+
+// GetQueueSize returns the configured telemetry span queue size.
+func (c TelemetryConfig) GetQueueSize() (int, error) {
+	return positiveInt("telemetry.queue_size", c.QueueSize)
+}
+
+// GetBatchSize returns the configured telemetry span batch size.
+func (c TelemetryConfig) GetBatchSize() (int, error) {
+	n, err := positiveInt("telemetry.batch_size", c.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	queue, err := c.GetQueueSize()
+	if err != nil {
+		return 0, err
+	}
+	if n > queue {
+		return 0, errors.New("telemetry.batch_size must not exceed telemetry.queue_size")
+	}
+	return n, nil
 }
 
 func initTelemetry(ctx context.Context, config TelemetryConfig) (func(context.Context) error, error) {
+	queueSize, err := config.GetQueueSize()
+	if err != nil {
+		return nil, err
+	}
+	batchSize, err := config.GetBatchSize()
+	if err != nil {
+		return nil, err
+	}
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
 	endpoint := strings.TrimSpace(config.Endpoint)
@@ -34,7 +60,8 @@ func initTelemetry(ctx context.Context, config TelemetryConfig) (func(context.Co
 		otel.SetTracerProvider(noop.NewTracerProvider())
 		return func(context.Context) error { return nil }, nil
 	}
-	if err := validateTelemetryEndpoint(endpoint); err != nil {
+	err = validateTelemetryEndpoint(endpoint)
+	if err != nil {
 		return nil, err
 	}
 
@@ -62,8 +89,8 @@ func initTelemetry(ctx context.Context, config TelemetryConfig) (func(context.Co
 		sdktrace.WithResource(serviceResource),
 		sdktrace.WithBatcher(
 			exporter,
-			sdktrace.WithMaxQueueSize(telemetryQueueSize),
-			sdktrace.WithMaxExportBatchSize(telemetryBatchSize),
+			sdktrace.WithMaxQueueSize(queueSize),
+			sdktrace.WithMaxExportBatchSize(batchSize),
 		),
 	)
 	otel.SetTracerProvider(provider)

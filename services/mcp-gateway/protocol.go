@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"mime"
 	"net/http"
 	"strings"
@@ -16,7 +15,6 @@ import (
 
 const (
 	protocolVersion = "2025-11-25"
-	maxResponse     = 16 << 20
 
 	methodInitialize  = "initialize"
 	methodInitialized = "notifications/initialized"
@@ -130,29 +128,29 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		fail(400, -32600, nil, err)
+		fail(http.StatusBadRequest, -32600, nil, err)
 		return
 	}
 	req, name, err := parseRequest(data, r.Header)
 	method, tool = req.Method, name
 	if err != nil {
-		fail(400, -32600, req.ID, err)
+		fail(http.StatusBadRequest, -32600, req.ID, err)
 		return
 	}
 	e := g.get(service)
 	if e == nil {
-		fail(404, -32602, req.ID, errMissing)
+		fail(http.StatusNotFound, -32602, req.ID, errMissing)
 		return
 	}
 	switch req.Method {
 	case methodInitialize, methodInitialized, methodCancelled, methodToolsList:
 	case methodToolsCall:
 		if !e.config.allowed(name) {
-			fail(403, -32602, req.ID, fmt.Errorf("tool %q is denied", name))
+			fail(http.StatusForbidden, -32602, req.ID, fmt.Errorf("tool %q is denied", name))
 			return
 		}
 	default:
-		fail(400, -32601, req.ID, fmt.Errorf("unsupported method %q", req.Method))
+		fail(http.StatusBadRequest, -32601, req.ID, fmt.Errorf("unsupported method %q", req.Method))
 		return
 	}
 	ctx := r.Context()
@@ -170,7 +168,7 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := e.upstream.RoundTrip(ctx, data, headers)
 	if err != nil {
-		fail(502, -32603, req.ID, err)
+		fail(http.StatusBadGateway, -32603, req.ID, err)
 		return
 	}
 	defer g.closeResponse(resp, service)
@@ -184,14 +182,11 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if resp.StatusCode/100 != 2 {
 		status, detail = resp.StatusCode, fmt.Sprintf("upstream HTTP %d", resp.StatusCode)
-		copyErrorResponse(w, resp)
+		copyErrorResponse(w, resp, g.runtime.MaxResponseBytes)
 		return
 	}
 	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	responseLimit := maxResponse
-	if skillCall {
-		responseLimit = math.MaxInt
-	}
+	responseLimit := g.runtime.MaxResponseBytes
 	if typ == eventStream {
 		streamOutcome, streamDetail := outcomeSuccess, ""
 		w.Header().Set("Content-Type", eventStream)
@@ -221,7 +216,7 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 			return http.NewResponseController(w).Flush()
 		})
 		if err != nil {
-			status, detail = 502, err.Error()
+			status, detail = http.StatusBadGateway, err.Error()
 			g.log.Warn("upstream stream interrupted", "service", r.PathValue("name"), "error", err)
 			panic(http.ErrAbortHandler)
 		}
@@ -229,15 +224,11 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if typ != "application/json" {
-		fail(502, -32603, req.ID, fmt.Errorf("unsupported upstream content type"))
+		fail(http.StatusBadGateway, -32603, req.ID, fmt.Errorf("unsupported upstream content type"))
 		return
 	}
 	var body []byte
-	if skillCall {
-		body, err = io.ReadAll(resp.Body)
-	} else {
-		body, err = readBounded(resp.Body)
-	}
+	body, err = readBounded(resp.Body, responseLimit)
 	if err == nil {
 		body, err = filterResponse(body, req, &e.config)
 	}
@@ -245,7 +236,7 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = fmt.Errorf("upstream returned no response")
 		}
-		fail(502, -32603, req.ID, err)
+		fail(http.StatusBadGateway, -32603, req.ID, err)
 		return
 	}
 	outcome, detail = responseOutcome(body, req.Method)
@@ -263,14 +254,18 @@ func copyCorrelationHeaders(dst, src http.Header) {
 
 func correlationLogAttrs(headers http.Header) []any {
 	attrs := []any{}
-	for _, item := range []struct{ header, key string }{{"X-Trace-Id", "run_id"}, {"X-Step-Id", "step"}, {"X-Agent-Ref", "agent"}} {
+	traceID := headers.Get("X-Trace-Id")
+	for _, item := range []struct{ header, key string }{{"X-Trace-Id", "trace_id"}, {"X-Step-Id", "step"}, {"X-Agent-Ref", "agent"}} {
 		if value := headers.Get(item.header); value != "" {
 			attrs = append(attrs, item.key, value)
 		}
 	}
 	parts := strings.Split(headers.Get("Traceparent"), "-")
 	if len(parts) == 4 && len(parts[1]) == 32 && len(parts[2]) == 16 {
-		attrs = append(attrs, "trace_id", parts[1], "span_id", parts[2])
+		if traceID == "" {
+			attrs = append(attrs, "trace_id", parts[1])
+		}
+		attrs = append(attrs, "span_id", parts[2])
 	}
 	return attrs
 }
@@ -317,8 +312,8 @@ func (g *gateway) closeSession(w http.ResponseWriter, r *http.Request) {
 	}()
 	e := g.get(service)
 	if e == nil {
-		status, detail = 404, errMissing.Error()
-		apiError(w, 404, errMissing)
+		status, detail = http.StatusNotFound, errMissing.Error()
+		apiError(w, http.StatusNotFound, errMissing)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -327,21 +322,21 @@ func (g *gateway) closeSession(w http.ResponseWriter, r *http.Request) {
 	headers.Set("MCP-Protocol-Version", protocolVersion)
 	resp, err := e.upstream.Delete(ctx, headers)
 	if err != nil {
-		status, detail = 502, err.Error()
-		apiError(w, 502, err)
+		status, detail = http.StatusBadGateway, err.Error()
+		apiError(w, http.StatusBadGateway, err)
 		return
 	}
 	defer g.closeResponse(resp, service)
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusMethodNotAllowed {
 		status, detail = resp.StatusCode, fmt.Sprintf("upstream HTTP %d", resp.StatusCode)
-		copyErrorResponse(w, resp)
+		copyErrorResponse(w, resp, g.runtime.MaxResponseBytes)
 		return
 	}
 	status, outcome = resp.StatusCode, outcomeSuccess
 	w.WriteHeader(resp.StatusCode)
 }
 
-func copyErrorResponse(w http.ResponseWriter, resp *http.Response) {
+func copyErrorResponse(w http.ResponseWriter, resp *http.Response, maxResponseBytes int) {
 	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
@@ -349,7 +344,7 @@ func copyErrorResponse(w http.ResponseWriter, resp *http.Response) {
 		w.Header().Set("Retry-After", retry)
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxResponse))
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, int64(maxResponseBytes)))
 }
 
 func filterSSE(lines []string, req rpcRequest, c *Config) ([]string, error) {
@@ -467,9 +462,9 @@ func validateInitialize(result map[string]json.RawMessage) error {
 
 func sameID(a, b json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b)) }
 
-func readBounded(r io.Reader) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, maxResponse+1))
-	if len(b) > maxResponse {
+func readBounded(r io.Reader, maxResponseBytes int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(maxResponseBytes+1)))
+	if len(b) > maxResponseBytes {
 		return nil, fmt.Errorf("upstream response exceeds limit")
 	}
 	return b, err
@@ -504,7 +499,7 @@ func streamEvents(r io.Reader, limit int, handle func([]string) error) error {
 	return nil
 }
 
-func readRPCResponse(resp *http.Response, id json.RawMessage) (map[string]json.RawMessage, error) {
+func readRPCResponse(resp *http.Response, id json.RawMessage, maxResponseBytes int) (map[string]json.RawMessage, error) {
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("upstream HTTP %d", resp.StatusCode)
 	}
@@ -531,7 +526,7 @@ func readRPCResponse(resp *http.Response, id json.RawMessage) (map[string]json.R
 	var err error
 	if typ == eventStream {
 		done := fmt.Errorf("response complete")
-		err = streamEvents(resp.Body, maxResponse, func(lines []string) error {
+		err = streamEvents(resp.Body, maxResponseBytes, func(lines []string) error {
 			var parts []string
 			for _, line := range lines {
 				if strings.HasPrefix(line, "data:") {
@@ -554,7 +549,7 @@ func readRPCResponse(resp *http.Response, id json.RawMessage) (map[string]json.R
 		}
 	} else {
 		var body []byte
-		body, err = readBounded(resp.Body)
+		body, err = readBounded(resp.Body, maxResponseBytes)
 		if err == nil {
 			err = consume(body)
 		}

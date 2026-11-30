@@ -19,6 +19,8 @@ import (
 	"time"
 )
 
+var testRuntimeConfig = resolvedRuntimeConfig{MaxStdioMessageBytes: 16 << 20, MaxResponseBytes: 16 << 20}
+
 func TestPolicyAndConfig(t *testing.T) {
 	c := Config{MCPConfig: Connection{Transport: "streamable-http", URL: "http://localhost/mcp"}, Allowlist: []string{"yes", "both"}, Denylist: []string{"no", "both"}}
 	for name, want := range map[string]bool{"yes": true, "no": false, "both": false, "unspecified": false, "": false} {
@@ -73,7 +75,7 @@ func TestConfigurationFailures(t *testing.T) {
 		}
 	}))
 	defer blob.Close()
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client()}, slog.Default())
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client()}, slog.Default(), testRuntimeConfig)
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
 	defer srv.Close()
@@ -90,7 +92,7 @@ func TestConfigurationFailures(t *testing.T) {
 	mu.Lock()
 	delete(objects, "/blobs/mcp-gateway/sample/allowlist.json")
 	mu.Unlock()
-	g2 := newGateway(g.store, slog.Default())
+	g2 := newGateway(g.store, slog.Default(), testRuntimeConfig)
 	defer g2.close()
 	if err := g2.load(context.Background()); err != nil {
 		t.Fatal(err)
@@ -256,7 +258,7 @@ func waitHTTP(t *testing.T, url string) {
 func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 	blobBin := buildFixture(t, "../blobstore", ".")
 	blobAddr := freeAddr(t)
-	launch(t, blobBin, "-addr", blobAddr, "-data", t.TempDir())
+	launch(t, blobBin, "-config", "../../infra/kubernetes/base/blobstore/config.yaml", "-addr", blobAddr, "-data", t.TempDir())
 	blobURL := "http://" + blobAddr
 	waitHTTP(t, blobURL+"/healthz")
 	mockBin := buildFixture(t, ".", "./testdata/mock")
@@ -265,7 +267,7 @@ func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 	mockURL := "http://" + mockAddr
 	waitHTTP(t, mockURL+"/calls")
 	store := blobStore{base: blobURL, client: &http.Client{Timeout: 5 * time.Second}}
-	g := newGateway(store, slog.Default())
+	g := newGateway(store, slog.Default(), testRuntimeConfig)
 	if err := g.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +320,7 @@ func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 		t.Fatalf("stdio calls %q: %v", data, err)
 	}
 	// Persisted deny policies are in force after recreating the gateway runtime.
-	g2 := newGateway(store, slog.Default())
+	g2 := newGateway(store, slog.Default(), testRuntimeConfig)
 	if err := g2.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -352,11 +354,11 @@ func TestSSEFilteringAndIncrementalDelivery(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL})
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGateway(blobStore{}, slog.Default())
+	g := newGateway(blobStore{}, slog.Default(), testRuntimeConfig)
 	g.entries["test"] = &entry{config: Config{Allowlist: []string{"echo"}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -374,7 +376,7 @@ func TestSSEFilteringAndIncrementalDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeResponse(t, res)
-	result, err := readRPCResponse(res, json.RawMessage(`"connection-test"`))
+	result, err := readRPCResponse(res, json.RawMessage(`"connection-test"`), testRuntimeConfig.MaxResponseBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,12 +411,12 @@ func TestProxyLogsCorrelatedToolOutcomeWithoutArguments(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL})
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	g := newGateway(blobStore{}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	g := newGateway(blobStore{}, slog.New(slog.NewJSONHandler(&logs, nil)), testRuntimeConfig)
 	g.entries["docs"] = &entry{config: Config{Allowlist: []string{"lookup"}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -423,7 +425,7 @@ func TestProxyLogsCorrelatedToolOutcomeWithoutArguments(t *testing.T) {
 	req := newRequest(t, http.MethodPost, srv.URL+"/mcp/docs", strings.NewReader(body))
 	req.Header = protocolHeaders(false)
 	req.Header.Set("Traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")
-	req.Header.Set("X-Trace-Id", "run-123")
+	req.Header.Set("X-Trace-Id", "0123456789abcdef0123456789abcdef")
 	req.Header.Set("X-Step-Id", "research")
 	req.Header.Set("X-Agent-Ref", "test/mcp@v1")
 	res, err := http.DefaultClient.Do(req)
@@ -434,11 +436,11 @@ func TestProxyLogsCorrelatedToolOutcomeWithoutArguments(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	if upstreamHeaders.Get("Traceparent") != req.Header.Get("Traceparent") || upstreamHeaders.Get("X-Trace-Id") != "run-123" {
+	if upstreamHeaders.Get("Traceparent") != req.Header.Get("Traceparent") || upstreamHeaders.Get("X-Trace-Id") != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("correlation not forwarded: %v", upstreamHeaders)
 	}
 	line := logs.String()
-	for _, want := range []string{`"service":"docs"`, `"method":"tools/call"`, `"tool":"lookup"`, `"outcome":"error"`, `"run_id":"run-123"`, `"step":"research"`, `"agent":"test/mcp@v1"`, `"trace_id":"0123456789abcdef0123456789abcdef"`, `"span_id":"0123456789abcdef"`} {
+	for _, want := range []string{`"service":"docs"`, `"method":"tools/call"`, `"tool":"lookup"`, `"outcome":"error"`, `"step":"research"`, `"agent":"test/mcp@v1"`, `"trace_id":"0123456789abcdef0123456789abcdef"`, `"span_id":"0123456789abcdef"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log missing %s: %s", want, line)
 		}
@@ -502,11 +504,11 @@ func TestHTTPGatewayForwardsAndClosesSession(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer upstream.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: upstream.URL})
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: upstream.URL}, testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler))
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
 	g.entries["remote"] = &entry{config: Config{MCPConfig: Connection{Transport: "streamable-http", URL: upstream.URL}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -583,7 +585,7 @@ func TestConfigValidationAndNewUpstreamEdgeCases(t *testing.T) {
 			t.Errorf("accepted invalid config: %s", raw)
 		}
 	}
-	if _, err := newUpstream(&Connection{Transport: "unknown"}); err == nil {
+	if _, err := newUpstream(&Connection{Transport: "unknown"}, testRuntimeConfig); err == nil {
 		t.Fatal("expected error for unknown transport")
 	}
 }
@@ -606,7 +608,7 @@ func TestGatewayReadHealthSaveAndRemoveErrors(t *testing.T) {
 	}))
 	defer blob.Close()
 
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client()}, slog.New(slog.DiscardHandler))
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client()}, slog.New(slog.DiscardHandler), testRuntimeConfig)
 	oldUp := &stubUpstream{}
 	g.entries["svc"] = &entry{
 		config:   Config{MCPConfig: Connection{Transport: "streamable-http", URL: "http://old.invalid/mcp"}, Allowlist: []string{"echo"}, Denylist: []string{}},
@@ -691,7 +693,7 @@ func TestProxyErrorResponsesAndCloseSession(t *testing.T) {
 	var deleteResp *http.Response
 	var deleteErr error
 
-	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler))
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
 	g.entries["svc"] = &entry{
 		config: Config{Allowlist: []string{"echo"}},
 		upstream: &stubUpstream{
@@ -838,13 +840,13 @@ func TestParseRequestFilterAndRPCEdgeCases(t *testing.T) {
 	}
 
 	// readRPCResponse error cases.
-	if _, err := readRPCResponse(&http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, json.RawMessage(`1`)); err == nil {
+	if _, err := readRPCResponse(&http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, json.RawMessage(`1`), testRuntimeConfig.MaxResponseBytes); err == nil {
 		t.Fatal("accepted HTTP 500")
 	}
-	if _, err := readRPCResponse(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"error":{"code":-1}}`))}, json.RawMessage(`1`)); err == nil {
+	if _, err := readRPCResponse(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"error":{"code":-1}}`))}, json.RawMessage(`1`), testRuntimeConfig.MaxResponseBytes); err == nil {
 		t.Fatal("accepted JSON-RPC error")
 	}
-	if _, err := readRPCResponse(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":2,"result":{}}`))}, json.RawMessage(`1`)); err == nil {
+	if _, err := readRPCResponse(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":2,"result":{}}`))}, json.RawMessage(`1`), testRuntimeConfig.MaxResponseBytes); err == nil {
 		t.Fatal("accepted missing matching id")
 	}
 	if got, _ := responseOutcome([]byte(`not-json`), methodToolsCall); got != outcomeError {
@@ -870,4 +872,83 @@ func TestInitTelemetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = shutdown(ctx)
+}
+
+func TestListUpstreamToolsReturnsUnfilteredWithStatus(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+			ID     json.RawMessage `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case methodInitialize:
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case methodInitialized:
+			w.WriteHeader(http.StatusAccepted)
+		case methodToolsList:
+			if req.Params["cursor"] == "p2" {
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"zeta","description":"Unlisted tool"}]}}`, req.ID)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Allowed"},{"name":"drop","description":"Denied"}],"nextCursor":"p2"}}`, req.ID)
+		}
+	}))
+	defer up.Close()
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g.entries["ext"] = &entry{config: Config{Allowlist: []string{"echo", "drop"}, Denylist: []string{"drop"}}, upstream: u}
+	defer g.close()
+	srv := httptest.NewServer(g.routes())
+	defer srv.Close()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/api/services/ext/tools", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeResponse(t, res)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	var payload struct {
+		Tools []upstreamTool `json:"tools"`
+	}
+	if decodeErr := json.NewDecoder(res.Body).Decode(&payload); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	want := map[string]string{"drop": "denied", "echo": "allowed", "zeta": "unlisted"}
+	if len(payload.Tools) != len(want) {
+		t.Fatalf("tools = %+v", payload.Tools)
+	}
+	for _, tool := range payload.Tools {
+		if want[tool.Name] != tool.Status {
+			t.Fatalf("tool %q status = %q, want %q", tool.Name, tool.Status, want[tool.Name])
+		}
+	}
+	missingReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/api/services/nope/tools", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := http.DefaultClient.Do(missingReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeResponse(t, missing)
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing status = %d, want 404", missing.StatusCode)
+	}
 }

@@ -22,7 +22,6 @@ import (
 const (
 	usageOutboxPrefix  = "gateway-measurements"
 	usagePendingPrefix = "gateway-measurements-pending"
-	usageReplayLimit   = 100
 
 	statusReported = "reported"
 	statusMissing  = "missing"
@@ -31,25 +30,24 @@ const (
 )
 
 type usageContext struct {
-	ID, RunID, ExecutionID, ParentExecutionID, Agent, AgentRef string
-	AgentVersion                                               *int
-	TraceID, SpanID, Vendor, Model, RequestedModel, Effort     string
-	DurationMS                                                 *int64
-	OccurredAt                                                 time.Time
-	Modes                                                      map[string]string
-	RequestSettings                                            map[string]string
-	ActivityID, ActivityAttempt, Turn                          string
+	ID, TraceID, ExecutionID, ParentExecutionID, Agent, AgentRef string
+	AgentVersion                                                 *int
+	SpanID, Vendor, Model, RequestedModel, Effort                string
+	DurationMS                                                   *int64
+	OccurredAt                                                   time.Time
+	Modes                                                        map[string]string
+	RequestSettings                                              map[string]string
+	ActivityID, ActivityAttempt, Turn                            string
 }
 
 type usageMeasurement struct {
 	ID                  string            `json:"id"`
 	Kind                string            `json:"kind"`
-	RunID               string            `json:"run_id"`
+	TraceID             string            `json:"trace_id"`
 	ExecutionID         string            `json:"execution_id"`
 	ParentExecutionID   string            `json:"parent_execution_id,omitempty"`
 	Agent               string            `json:"agent,omitempty"`
 	AgentVersion        *int              `json:"agent_version,omitempty"`
-	TraceID             string            `json:"trace_id,omitempty"`
 	SpanID              string            `json:"span_id,omitempty"`
 	OccurredAt          time.Time         `json:"occurred_at"`
 	Vendor              string            `json:"vendor"`
@@ -117,13 +115,15 @@ func usageContextFromRequest(r *http.Request, span trace.Span, id string, at tim
 	}
 	sc := span.SpanContext()
 	c := usageContext{
-		ID: id, RunID: r.Header.Get("X-Trace-Id"), ExecutionID: r.Header.Get("X-Execution-Id"), ParentExecutionID: r.Header.Get("X-Parent-Execution-Id"), Agent: agent, AgentRef: agentRef, AgentVersion: version,
+		ID: id, TraceID: r.Header.Get("X-Trace-Id"), ExecutionID: r.Header.Get("X-Execution-Id"), ParentExecutionID: r.Header.Get("X-Parent-Execution-Id"), Agent: agent, AgentRef: agentRef, AgentVersion: version,
 		Vendor: selected.provider.Name, Model: selected.model,
 		RequestedModel: requestedModel, Effort: effort, OccurredAt: at, Modes: modes,
 		ActivityID: r.Header.Get("X-Activity-Id"), ActivityAttempt: r.Header.Get("X-Activity-Attempt"), Turn: r.Header.Get("X-Turn"), RequestSettings: requestSettings,
 	}
 	if sc.IsValid() {
-		c.TraceID = sc.TraceID().String()
+		if c.TraceID == "" {
+			c.TraceID = sc.TraceID().String()
+		}
 		c.SpanID = sc.SpanID().String()
 	}
 	return c
@@ -226,14 +226,14 @@ func (o *usageObserver) Usage() json.RawMessage {
 
 func normalizeUsage(c *usageContext, raw json.RawMessage, complete bool) usageMeasurement {
 	m := usageMeasurement{
-		SchemaVersion: 1, ID: c.ID, Kind: "usage", RunID: c.RunID, ExecutionID: c.ExecutionID, ParentExecutionID: c.ParentExecutionID,
-		Agent: c.Agent, AgentVersion: c.AgentVersion, TraceID: c.TraceID, SpanID: c.SpanID, OccurredAt: c.OccurredAt,
+		SchemaVersion: 1, ID: c.ID, Kind: "usage", TraceID: c.TraceID, ExecutionID: c.ExecutionID, ParentExecutionID: c.ParentExecutionID,
+		Agent: c.Agent, AgentVersion: c.AgentVersion, SpanID: c.SpanID, OccurredAt: c.OccurredAt,
 		Vendor: c.Vendor, Model: c.Model, RequestedModel: c.RequestedModel, Effort: c.Effort, Modes: c.Modes,
 		ArtifactID: usageOutboxPrefix + "/" + c.ID + ".json", Status: statusReported, Missing: []string{}, RawUsage: raw,
 	}
 	m.DurationMS = c.DurationMS
-	if c.RunID == "" {
-		m.Missing = append(m.Missing, "run_id/request attribution omitted")
+	if c.TraceID == "" {
+		m.Missing = append(m.Missing, "trace_id/request attribution omitted")
 	}
 	if c.ExecutionID == "" {
 		m.Missing = append(m.Missing, "execution_id/request attribution omitted")
@@ -243,9 +243,6 @@ func normalizeUsage(c *usageContext, raw json.RawMessage, complete bool) usageMe
 	}
 	if c.AgentRef != "" && c.AgentVersion == nil {
 		m.Missing = append(m.Missing, "agent_version/agent reference is not vN")
-	}
-	if c.TraceID == "" {
-		m.Missing = append(m.Missing, "trace_id/trace context unavailable")
 	}
 	if c.SpanID == "" {
 		m.Missing = append(m.Missing, "span_id/trace context unavailable")
@@ -547,7 +544,7 @@ func (g *Gateway) compareExistingMeasurement(ctx context.Context, endpoint strin
 }
 
 func sameAttemptIdentity(a, b map[string]any) bool {
-	for _, key := range []string{"schema_version", "id", "kind", "run_id", "execution_id", "parent_execution_id", "agent", "agent_version", "trace_id", "span_id", "occurred_at", "vendor", "model", "requested_model", "effort", "modes", "artifact_id"} {
+	for _, key := range []string{"schema_version", "id", "kind", "trace_id", "execution_id", "parent_execution_id", "agent", "agent_version", "span_id", "occurred_at", "vendor", "model", "requested_model", "effort", "modes", "artifact_id"} {
 		if !reflect.DeepEqual(a[key], b[key]) {
 			return false
 		}
@@ -564,7 +561,7 @@ func (g *Gateway) replayUsageOutbox(ctx context.Context) error {
 		return err
 	}
 	var failures []error
-	for range (count + usageReplayLimit - 1) / usageReplayLimit {
+	for remaining := count; remaining > 0; remaining -= g.usageReplayLimit {
 		if err := g.replayPendingUsage(ctx, true); err != nil {
 			failures = append(failures, err)
 		}
@@ -629,7 +626,7 @@ func (g *Gateway) replayPendingUsage(ctx context.Context, recoverActive bool) (e
 	}
 	g.replayMu.Lock()
 	start := g.replayOffset % len(listing.Objects)
-	count := min(usageReplayLimit, len(listing.Objects))
+	count := min(g.usageReplayLimit, len(listing.Objects))
 	g.replayOffset = (start + count) % len(listing.Objects)
 	g.replayMu.Unlock()
 	var replayErrors []error

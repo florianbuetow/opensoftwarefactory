@@ -27,18 +27,23 @@ const jsonNull = "null"
 
 // Gateway routes model requests to providers and records their usage.
 type Gateway struct {
-	routes         map[string]route
-	transport      *http.Transport
-	log            *slog.Logger
-	evidenceClient *http.Client
-	blobstoreURL   string
-	evaluationURL  string
-	providers      []*Provider
-	replayMu       sync.Mutex
-	replayOffset   int
+	routes           map[string]route
+	transport        *http.Transport
+	log              *slog.Logger
+	evidenceClient   *http.Client
+	blobstoreURL     string
+	evaluationURL    string
+	providers        []*Provider
+	replayMu         sync.Mutex
+	replayOffset     int
+	usageReplayLimit int
 }
 
 func newGateway(c *Config, l *slog.Logger) (*Gateway, error) {
+	replayLimit, err := c.GetUsageReplayLimit()
+	if err != nil {
+		return nil, err
+	}
 	routes, err := routes(c)
 	if err != nil {
 		return nil, err
@@ -48,16 +53,24 @@ func newGateway(c *Config, l *slog.Logger) (*Gateway, error) {
 		return nil, errors.New("default HTTP transport is not an *http.Transport")
 	}
 	t := base.Clone()
-	t.MaxIdleConns = 100
-	t.MaxIdleConnsPerHost = 16
-	// Compression must not obscure upstream bodies or SSE framing.
-	t.DisableCompression = true
+	t.MaxIdleConns, err = c.GetMaxIdleConns()
+	if err != nil {
+		return nil, err
+	}
+	t.MaxIdleConnsPerHost, err = c.GetMaxIdleConnsPerHost()
+	if err != nil {
+		return nil, err
+	}
+	t.DisableCompression, err = c.GetDisableCompression()
+	if err != nil {
+		return nil, err
+	}
 	providers := make([]*Provider, len(c.Providers))
 	for i := range c.Providers {
 		providers[i] = &c.Providers[i]
 	}
 	return &Gateway{
-		routes: routes, providers: providers, transport: t, log: l,
+		usageReplayLimit: replayLimit, routes: routes, providers: providers, transport: t, log: l,
 		blobstoreURL: strings.TrimRight(c.BlobstoreURL, "/"), evaluationURL: strings.TrimRight(c.EvaluationURL, "/"),
 		evidenceClient: &http.Client{Timeout: 10 * time.Second},
 	}, nil
@@ -100,9 +113,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 	ctx, span := otel.Tracer("llm-gateway").Start(ctx, "llm-gateway", trace.WithSpanKind(trace.SpanKindServer))
 	defer span.End()
-	correlation := []any{"run_id", r.Header.Get("X-Trace-Id"), "step", r.Header.Get("X-Step-Id"), "agent", r.Header.Get("X-Agent-Ref"), "trace_id", span.SpanContext().TraceID().String(), "span_id", span.SpanContext().SpanID().String()}
+	traceID := r.Header.Get("X-Trace-Id")
+	if traceID == "" && span.SpanContext().IsValid() {
+		traceID = span.SpanContext().TraceID().String()
+	}
+	correlation := []any{"trace_id", traceID, "step", r.Header.Get("X-Step-Id"), "agent", r.Header.Get("X-Agent-Ref"), "span_id", span.SpanContext().SpanID().String()}
 	requestLog := g.log.With(correlation...)
-	span.SetAttributes(attribute.String("factory.run_id", r.Header.Get("X-Trace-Id")), attribute.String("factory.execution_id", r.Header.Get("X-Execution-Id")), attribute.String("factory.parent_execution_id", r.Header.Get("X-Parent-Execution-Id")), attribute.String("factory.step", r.Header.Get("X-Step-Id")), attribute.String("factory.agent", r.Header.Get("X-Agent-Ref")))
+	span.SetAttributes(attribute.String("factory.trace_id", traceID), attribute.String("factory.execution_id", r.Header.Get("X-Execution-Id")), attribute.String("factory.parent_execution_id", r.Header.Get("X-Parent-Execution-Id")), attribute.String("factory.step", r.Header.Get("X-Step-Id")), attribute.String("factory.agent", r.Header.Get("X-Agent-Ref")))
 	defer func() {
 		span.SetAttributes(attribute.Int("http.response.status_code", status), attribute.String("provider", provider))
 		if status >= 400 {

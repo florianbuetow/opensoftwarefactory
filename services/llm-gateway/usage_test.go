@@ -18,7 +18,7 @@ import (
 const pendingListPath = "/list/gateway-measurements-pending"
 
 func TestNormalizeUsagePreservesZeroCacheAndMissing(t *testing.T) {
-	c := usageContext{ID: "id", RunID: "run", ExecutionID: "exec", Vendor: "v", Model: "resolved", RequestedModel: "asked", Effort: "low", OccurredAt: time.Now(), Modes: map[string]string{}}
+	c := usageContext{ID: "id", TraceID: "run", ExecutionID: "exec", Vendor: "v", Model: "resolved", RequestedModel: "asked", Effort: "low", OccurredAt: time.Now(), Modes: map[string]string{}}
 	m := normalizeUsage(&c, json.RawMessage(`{"prompt_tokens":0,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":0},"provider_cost":0.01}`), true)
 	if m.InputTokens == nil || *m.InputTokens != 0 || m.CachedInputTokens == nil || *m.CachedInputTokens != 0 || m.UncachedInputTokens == nil || *m.UncachedInputTokens != 0 || m.OutputTokens == nil || *m.OutputTokens != 2 {
 		t.Fatalf("measurement %+v", m)
@@ -116,7 +116,7 @@ func TestGatewayPersistsOutboxBeforeEvaluation(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "vendor", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Streaming: true, Models: map[string]string{"public": "resolved"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "vendor", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Streaming: true, Models: map[string]string{"public": "resolved"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestGatewayPersistsOutboxBeforeEvaluation(t *testing.T) {
 	if measured.ID != rec.Header().Get("X-Usage-Measurement-Id") || measured.Vendor != "vendor" || measured.Model != "resolved" || measured.RequestedModel != "public" || measured.Effort != "low" || measured.AgentVersion == nil || *measured.AgentVersion != 2 || measured.CachedInputTokens == nil || *measured.CachedInputTokens != 3 {
 		t.Fatalf("measurement %+v", measured)
 	}
-	if measured.TraceID != "" || measured.SpanID != "" || !strings.Contains(strings.Join(measured.Missing, ","), "trace_id/trace context unavailable") {
+	if measured.TraceID != "run" || measured.SpanID != "" || !strings.Contains(strings.Join(measured.Missing, ","), "span_id/trace context unavailable") {
 		t.Fatalf("invalid trace evidence %+v", measured)
 	}
 	mu.Lock()
@@ -178,7 +178,7 @@ func TestGatewayFailsBeforeProviderWhenAttemptIntentIsNotDurable(t *testing.T) {
 	defer blob.Close()
 	eval := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("evaluation called") }))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +245,7 @@ func TestPeriodicReplaySkipsActiveProviderAttempt(t *testing.T) {
 	var evalCalls atomic.Int32
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { evalCalls.Add(1); w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestPeriodicReplaySkipsActiveProviderAttempt(t *testing.T) {
 }
 
 func TestReplayOutboxTreatsMatchingConflictAsDelivered(t *testing.T) {
-	measurement := usageMeasurement{SchemaVersion: 1, ID: "attempt", Kind: "usage", RunID: "run", ExecutionID: "exec", OccurredAt: time.Now().UTC(), Vendor: "v", Model: "m", RequestedModel: "asked", Effort: "none", Modes: map[string]string{}, ArtifactID: "gateway-measurements/attempt.json", Status: "missing", Missing: []string{"input_tokens: provider usage omitted"}}
+	measurement := usageMeasurement{SchemaVersion: 1, ID: "attempt", Kind: "usage", TraceID: "run", ExecutionID: "exec", OccurredAt: time.Now().UTC(), Vendor: "v", Model: "m", RequestedModel: "asked", Effort: "none", Modes: map[string]string{}, ArtifactID: "gateway-measurements/attempt.json", Status: "missing", Missing: []string{"input_tokens: provider usage omitted"}}
 	outbox, err := json.Marshal(usageOutbox{Measurement: measurement})
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +330,7 @@ func TestReplayOutboxTreatsMatchingConflictAsDelivered(t *testing.T) {
 		}
 	}))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://provider.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://provider.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +381,7 @@ func TestReplayContinuesAfterBadPendingItem(t *testing.T) {
 	defer blob.Close()
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { delivered = true; w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ func TestReplayContinuesAfterBadPendingItem(t *testing.T) {
 }
 
 func TestConflictUpgradesSameMissingAttemptWithCAS(t *testing.T) {
-	reported := usageMeasurement{SchemaVersion: 1, ID: "attempt", Kind: "usage", RunID: "run", ExecutionID: "exec", OccurredAt: time.Now().UTC(), Vendor: "v", Model: "m", RequestedModel: "m", Modes: map[string]string{}, ArtifactID: "gateway-measurements/attempt.json", Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{"prompt_tokens":1}`)}
+	reported := usageMeasurement{SchemaVersion: 1, ID: "attempt", Kind: "usage", TraceID: "run", ExecutionID: "exec", OccurredAt: time.Now().UTC(), Vendor: "v", Model: "m", RequestedModel: "m", Modes: map[string]string{}, ArtifactID: "gateway-measurements/attempt.json", Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{"prompt_tokens":1}`)}
 	cas := false
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -425,7 +425,7 @@ func TestConflictUpgradesSameMissingAttemptWithCAS(t *testing.T) {
 		}
 	}))
 	defer eval.Close()
-	c := Config{EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -483,7 +483,7 @@ func TestStartupFinalizesAbandonedActiveAttempt(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -555,7 +555,7 @@ func TestStartupRecoversMoreThanOnePendingBatch(t *testing.T) {
 	delivered := 0
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { delivered++; w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
-	c := Config{BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

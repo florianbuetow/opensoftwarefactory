@@ -1,6 +1,13 @@
+usage_replay_limit: 100
+transport:
+  max_idle_conns: 100
+  max_idle_conns_per_host: 16
+  disable_compression: true
 log_level: DEBUG
 
 telemetry:
+  queue_size: 512
+  batch_size: 128
   endpoint: ""
   insecure: false
 

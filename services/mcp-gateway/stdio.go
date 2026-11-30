@@ -18,16 +18,16 @@ import (
 	"time"
 )
 
-const maxStdioMessage = 16 << 20
-
 // stdioUpstream starts an externally supplied MCP program only when it is
 // first used. One process owns one shared, newline-delimited JSON-RPC channel.
 type stdioUpstream struct {
-	process    *stdioProcess
-	connection Connection
-	mu         sync.Mutex
-	nextID     atomic.Uint64
-	closed     bool
+	process          *stdioProcess
+	connection       Connection
+	mu               sync.Mutex
+	nextID           atomic.Uint64
+	maxMessageBytes  int
+	maxResponseBytes int
+	closed           bool
 }
 
 type stdioProcess struct {
@@ -168,7 +168,7 @@ func (p *stdioProcess) ensureInitialized(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := readBounded(response.Body)
+	body, err := readBounded(response.Body, p.owner.maxResponseBytes)
 	if closeErr := response.Body.Close(); closeErr != nil {
 		return nil, errors.Join(err, closeErr)
 	}
@@ -426,8 +426,7 @@ func (p *stdioProcess) cancel(ctx context.Context, id string) error {
 }
 
 func (p *stdioProcess) read(r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), maxStdioMessage)
+	scanner := p.scanner(r)
 	for scanner.Scan() {
 		line := append([]byte(nil), scanner.Bytes()...)
 		var message stdioMessage
@@ -503,11 +502,16 @@ func writeSSE(w io.Writer, message []byte) error {
 }
 
 func (p *stdioProcess) log(r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), maxStdioMessage)
+	scanner := p.scanner(r)
 	for scanner.Scan() {
 		log.Printf("mcp-gateway stdio %s: %s", p.cmd.Path, scanner.Text())
 	}
+}
+
+func (p *stdioProcess) scanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, min(64*1024, p.owner.maxMessageBytes)), p.owner.maxMessageBytes)
+	return scanner
 }
 
 func (p *stdioProcess) wait() {

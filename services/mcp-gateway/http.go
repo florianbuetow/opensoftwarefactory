@@ -11,7 +11,7 @@ import (
 )
 
 // newUpstream creates the transport selected by a validated Connection.
-func newUpstream(c *Connection) (upstream, error) {
+func newUpstream(c *Connection, runtime resolvedRuntimeConfig) (upstream, error) {
 	switch c.Transport {
 	case "streamable-http":
 		u, err := url.Parse(c.URL)
@@ -29,7 +29,7 @@ func newUpstream(c *Connection) (upstream, error) {
 			transport: transport,
 		}, nil
 	case "stdio":
-		return &stdioUpstream{connection: *c}, nil
+		return &stdioUpstream{connection: *c, maxMessageBytes: runtime.MaxStdioMessageBytes, maxResponseBytes: runtime.MaxResponseBytes}, nil
 	default:
 		return nil, fmt.Errorf("unknown MCP transport %q", c.Transport)
 	}

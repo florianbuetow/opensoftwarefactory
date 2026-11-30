@@ -24,7 +24,7 @@ func TestHTTPUpstreamForwardsHeadersAndStream(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\\\"jsonrpc\\\":\\\"2.0\\\"}\\n\\n")
 	}))
 	defer server.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: server.URL})
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: server.URL}, testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestHTTPUpstreamDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: server.URL})
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: server.URL}, testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestStdioUpstreamCancelsStreamingProgressOnContextDone(t *testing.T) {
 
 func helperUpstream(t *testing.T, mode string) *stdioUpstream {
 	t.Helper()
-	u, err := newUpstream(&Connection{Transport: "stdio", Command: os.Args[0], Args: []string{"-test.run=TestStdioHelperProcess", "--"}, Env: map[string]string{"GO_WANT_MCP_HELPER": "1", "MCP_HELPER_MODE": mode}})
+	u, err := newUpstream(&Connection{Transport: "stdio", Command: os.Args[0], Args: []string{"-test.run=TestStdioHelperProcess", "--"}, Env: map[string]string{"GO_WANT_MCP_HELPER": "1", "MCP_HELPER_MODE": mode}}, testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
