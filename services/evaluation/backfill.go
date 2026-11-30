@@ -178,13 +178,12 @@ func (s *service) backfillBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 type legacyRun struct {
-	Started            time.Time `json:"started"`
-	TraceID            string    `json:"trace_id"`
-	ExecutionID        string    `json:"execution_id"`
-	ParentExecutionID  string    `json:"parent_execution_id"`
-	DistributedTraceID string    `json:"distributed_trace_id"`
-	Workflow           string    `json:"workflow"`
-	WorkflowVersion    int       `json:"workflow_version"`
+	Started           time.Time `json:"started"`
+	TraceID           string    `json:"trace_id"`
+	ExecutionID       string    `json:"execution_id"`
+	ParentExecutionID string    `json:"parent_execution_id"`
+	Workflow          string    `json:"workflow"`
+	WorkflowVersion   int       `json:"workflow_version"`
 }
 
 // legacyEvent is one model call in a run record written before usage
@@ -221,7 +220,7 @@ func (s *service) backfillRun(ctx context.Context, runID string, generation int6
 			Status   string `json:"status"`
 		}
 		_ = s.getJSON(ctx, s.blobs, "/blobs/runs/"+runID+"/metadata.json", &metadata)
-		measurement := Measurement{SchemaVersion: 1, ID: hashID("legacy-execution", runID, run.ExecutionID), Kind: kindExecution, RunID: runID, ExecutionID: run.ExecutionID, ParentExecutionID: run.ParentExecutionID, Workflow: run.Workflow, TraceID: run.DistributedTraceID, OccurredAt: run.Started, Status: statusMissing, Missing: []string{}}
+		measurement := Measurement{SchemaVersion: 1, ID: hashID("legacy-execution", runID, run.ExecutionID), Kind: kindExecution, TraceID: runID, ExecutionID: run.ExecutionID, ParentExecutionID: run.ParentExecutionID, Workflow: run.Workflow, OccurredAt: run.Started, Status: statusMissing, Missing: []string{}}
 		if run.WorkflowVersion > 0 {
 			measurement.WorkflowVersion = &run.WorkflowVersion
 		}
@@ -304,7 +303,7 @@ func legacyUsageMeasurement(run *legacyRun, artifact, agent, effort string, even
 	if effort == "" {
 		missing = append(missing, "effort/legacy evidence unavailable")
 	}
-	m := Measurement{SchemaVersion: 1, ID: hashID("legacy-usage", artifact, strconv.Itoa(index)), Kind: kindUsage, RunID: run.TraceID, ExecutionID: run.ExecutionID, ParentExecutionID: run.ParentExecutionID, Agent: agent, OccurredAt: occurred, Model: event.Model, Effort: effort, TraceID: event.TraceID, SpanID: event.SpanID, Status: statusMissing, Missing: missing, RawUsage: event.Usage}
+	m := Measurement{SchemaVersion: 1, ID: hashID("legacy-usage", artifact, strconv.Itoa(index)), Kind: kindUsage, TraceID: run.TraceID, ExecutionID: run.ExecutionID, ParentExecutionID: run.ParentExecutionID, Agent: agent, OccurredAt: occurred, Model: event.Model, Effort: effort, SpanID: event.SpanID, Status: statusMissing, Missing: missing, RawUsage: event.Usage}
 	if m.Model == "" {
 		m.Missing = append(m.Missing, "model/legacy evidence unavailable")
 	}
@@ -380,11 +379,14 @@ func (s *service) backfillGenerationComplete(ctx context.Context, generation int
 	}
 	for _, id := range ids {
 		object, e := s.readObject(ctx, id)
+		if errors.Is(e, errNotFound) {
+			continue
+		}
 		if e != nil {
 			return false, e
 		}
 		var op mutationOperation
-		if json.Unmarshal(object.Data, &op) == nil && op.Generation == generation && op.Phase != opComplete && op.Phase != opCancelled {
+		if json.Unmarshal(object.Data, &op) == nil && op.Generation == generation && !closedOperationPhase(op.Phase) {
 			return false, nil
 		}
 	}

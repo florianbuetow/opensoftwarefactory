@@ -22,7 +22,7 @@ func TestPricingIsExactAndMissingIsNotZero(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("price %d %s", code, data)
 	}
-	usage := `{"schema_version":1,"id":"attempt-1","kind":"usage","run_id":"` + runA + `","execution_id":"exec-1","occurred_at":"2026-11-01T12:00:00Z","vendor":"openai","model":"gpt-x","effort":"high","modes":{"reasoning":"on"},"input_tokens":1000,"cached_input_tokens":200,"output_tokens":50,"status":"reported","missing":[],"raw_usage":{"prompt_tokens":1000}}`
+	usage := `{"schema_version":1,"id":"attempt-1","kind":"usage","trace_id":"` + runA + `","execution_id":"exec-1","occurred_at":"2026-11-01T12:00:00Z","vendor":"openai","model":"gpt-x","effort":"high","modes":{"reasoning":"on"},"input_tokens":1000,"cached_input_tokens":200,"output_tokens":50,"status":"reported","missing":[],"raw_usage":{"prompt_tokens":1000}}`
 	code, data = conditionalPut(t, srv.URL+"/api/measurements/attempt-1", usage, "If-None-Match", "*")
 	if code != 200 {
 		t.Fatalf("usage %d %s", code, data)
@@ -117,7 +117,7 @@ func TestJudgeNumberMustFitAnExactFraction(t *testing.T) {
 }
 
 func TestUsageAcceptsExplicitlyMissingRawAndAttribution(t *testing.T) {
-	m := Measurement{SchemaVersion: 1, ID: "direct", Kind: "usage", OccurredAt: time.Now().UTC(), Status: "missing", Missing: []string{"run_id/direct request unavailable", "execution_id/direct request unavailable", "vendor/provider unavailable", "model/provider unavailable", "effort/not supplied", "modes/not supplied", "raw_usage/provider omitted usage"}}
+	m := Measurement{SchemaVersion: 1, ID: "direct", Kind: "usage", OccurredAt: time.Now().UTC(), Status: "missing", Missing: []string{"trace_id/direct request unavailable", "execution_id/direct request unavailable", "vendor/provider unavailable", "model/provider unavailable", "effort/not supplied", "modes/not supplied", "raw_usage/provider omitted usage"}}
 	if err := validateMeasurement(&m, m.ID); err != nil {
 		t.Fatalf("explicit missing usage rejected: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestUsageAcceptsExplicitlyMissingRawAndAttribution(t *testing.T) {
 func TestMeasurementOccurredAtIsImmutable(t *testing.T) {
 	_, blob, orch := newFixture(t)
 	srv := testEvaluation(t, blob.URL, orch.URL)
-	original := `{"schema_version":1,"id":"immutable","kind":"execution","run_id":"run","execution_id":"exec","occurred_at":"2026-11-01T12:00:00Z","status":"missing","missing":["duration_ms/unavailable"]}`
+	original := `{"schema_version":1,"id":"immutable","kind":"execution","trace_id":"run","execution_id":"exec","occurred_at":"2026-11-01T12:00:00Z","status":"missing","missing":["duration_ms/unavailable"]}`
 	code, _ := conditionalPut(t, srv.URL+"/api/measurements/immutable", original, "If-None-Match", "*")
 	if code != 200 {
 		t.Fatalf("create %d", code)
@@ -154,7 +154,7 @@ func TestPriceOverlapAndMeasurementCreateRace(t *testing.T) {
 	if code, _ := request(t, http.MethodPost, srv.URL+"/api/prices", overlap); code != 422 {
 		t.Fatalf("overlap = %d", code)
 	}
-	usage := `{"schema_version":1,"id":"race","kind":"usage","run_id":"` + runA + `","execution_id":"e","occurred_at":"2026-11-01T12:00:00Z","vendor":"v","model":"m","effort":"not_applicable","modes":{},"input_tokens":0,"cached_input_tokens":0,"uncached_input_tokens":0,"output_tokens":0,"status":"reported","missing":[],"raw_usage":{}}`
+	usage := `{"schema_version":1,"id":"race","kind":"usage","trace_id":"` + runA + `","execution_id":"e","occurred_at":"2026-11-01T12:00:00Z","vendor":"v","model":"m","effort":"not_applicable","modes":{},"input_tokens":0,"cached_input_tokens":0,"uncached_input_tokens":0,"output_tokens":0,"status":"reported","missing":[],"raw_usage":{}}`
 	start := make(chan struct{})
 	codes := make(chan int, 2)
 	for i := 0; i < 2; i++ {
@@ -177,13 +177,13 @@ func TestExtractionUsesJSONPointersAndIsIdempotent(t *testing.T) {
 	f.mu.Lock()
 	f.objects["runs/producer/result.json"] = []byte(`{"scores":{"quality":0.125},"finding":"clear"}`)
 	f.objects["runs/producer/run.json"] = []byte(`{"execution_id":"producer-execution","input_artifact":"runs/producer/input"}`)
-	f.objects["runs/producer/input"] = []byte(`{"event":{"run_id":"target","execution_id":"exec-target"}}`)
+	f.objects["runs/producer/input"] = []byte(`{"event":{"trace_id":"target","execution_id":"exec-target"}}`)
 	f.objects["runs/target/run.json"] = []byte(`{"execution_id":"exec-target"}`)
-	f.objects["workflow-executions/producer-execution.json"] = []byte(`{"schema_version":1,"execution_id":"producer-execution","run_id":"producer","workflow":"judge","workflow_version":1,"artifact_prefix":"runs/producer","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
-	f.objects["workflow-executions/exec-target.json"] = []byte(`{"schema_version":1,"execution_id":"exec-target","run_id":"target","workflow":"target","workflow_version":1,"artifact_prefix":"runs/target","started_at":"2026-11-01T11:00:00Z","status":"completed"}`)
+	f.objects["workflow-executions/producer-execution.json"] = []byte(`{"schema_version":1,"execution_id":"producer-execution","trace_id":"producer","workflow":"judge","workflow_version":1,"artifact_prefix":"runs/producer","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
+	f.objects["workflow-executions/exec-target.json"] = []byte(`{"schema_version":1,"execution_id":"exec-target","trace_id":"target","workflow":"target","workflow_version":1,"artifact_prefix":"runs/target","started_at":"2026-11-01T11:00:00Z","status":"completed"}`)
 	f.mu.Unlock()
 	srv := testEvaluation(t, blob.URL, orch.URL)
-	body := `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"exec-target","artifact_id":"runs/producer/result.json","agent_ref":"judges/quality@v1","mapping_version":"v1","mappings":[{"path":"/scores/quality","name":"quality","type":"number"},{"path":"/finding","name":"finding","type":"string"},{"path":"/absent","name":"missing","type":"number"}]}`
+	body := `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"exec-target","artifact_id":"runs/producer/result.json","agent_ref":"judges/quality@v1","mapping_version":"v1","mappings":[{"path":"/scores/quality","name":"quality","type":"number"},{"path":"/finding","name":"finding","type":"string"},{"path":"/absent","name":"missing","type":"number"}]}`
 	code, data := request(t, "POST", srv.URL+"/api/extractions", body)
 	if code != 201 {
 		t.Fatalf("extract %d %s", code, data)
@@ -225,12 +225,12 @@ func TestExtractionRepeatAcceptsRecordStoredInOldKeyOrder(t *testing.T) {
 	f.mu.Lock()
 	f.objects["runs/producer/result.json"] = []byte(`{"scores":{"quality":0.125},"finding":"clear"}`)
 	f.objects["runs/producer/run.json"] = []byte(`{"execution_id":"producer-execution","input_artifact":"runs/producer/input"}`)
-	f.objects["runs/producer/input"] = []byte(`{"event":{"run_id":"target","execution_id":"exec-target"}}`)
-	f.objects["workflow-executions/producer-execution.json"] = []byte(`{"schema_version":1,"execution_id":"producer-execution","run_id":"producer","workflow":"judge","workflow_version":1,"artifact_prefix":"runs/producer","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
-	f.objects["workflow-executions/exec-target.json"] = []byte(`{"schema_version":1,"execution_id":"exec-target","run_id":"target","workflow":"target","workflow_version":1,"artifact_prefix":"runs/target","started_at":"2026-11-01T11:00:00Z","status":"completed"}`)
+	f.objects["runs/producer/input"] = []byte(`{"event":{"trace_id":"target","execution_id":"exec-target"}}`)
+	f.objects["workflow-executions/producer-execution.json"] = []byte(`{"schema_version":1,"execution_id":"producer-execution","trace_id":"producer","workflow":"judge","workflow_version":1,"artifact_prefix":"runs/producer","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
+	f.objects["workflow-executions/exec-target.json"] = []byte(`{"schema_version":1,"execution_id":"exec-target","trace_id":"target","workflow":"target","workflow_version":1,"artifact_prefix":"runs/target","started_at":"2026-11-01T11:00:00Z","status":"completed"}`)
 	f.mu.Unlock()
 	srv := testEvaluation(t, blob.URL, orch.URL)
-	body := `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"exec-target","artifact_id":"runs/producer/result.json","agent_ref":"judges/quality@v1","mapping_version":"v1","mappings":[{"path":"/scores/quality","name":"quality","type":"number"},{"path":"/finding","name":"finding","type":"string"}]}`
+	body := `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"exec-target","artifact_id":"runs/producer/result.json","agent_ref":"judges/quality@v1","mapping_version":"v1","mappings":[{"path":"/scores/quality","name":"quality","type":"number"},{"path":"/finding","name":"finding","type":"string"}]}`
 	code, data := request(t, http.MethodPost, srv.URL+"/api/extractions", body)
 	if code != 201 {
 		t.Fatalf("extract %d %s", code, data)
@@ -275,7 +275,7 @@ func TestExtractionLedgerDependencyFailureIs503(t *testing.T) {
 	f.failExecutionList = true
 	f.mu.Unlock()
 	srv := testEvaluation(t, blob.URL, orch.URL)
-	body := `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"exec","artifact_id":"runs/producer/result.json","agent_ref":"judge@v1","mapping_version":"v1","mappings":[{"path":"/score","name":"score","type":"number"}]}`
+	body := `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"exec","artifact_id":"runs/producer/result.json","agent_ref":"judge@v1","mapping_version":"v1","mappings":[{"path":"/score","name":"score","type":"number"}]}`
 	code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", body)
 	if code != 503 {
 		t.Fatalf("dependency failure = %d", code)
@@ -296,18 +296,18 @@ func TestListGetAndValidateMeasurements(t *testing.T) {
 	ten, five, four := int64(10), int64(5), int64(4)
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	invalidMeasurements := []Measurement{
-		{SchemaVersion: 2, ID: "m1", Kind: kindExecution, RunID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived, Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: "other", RunID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived, Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, RunID: "r", ExecutionID: "e", Status: statusDerived, Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, RunID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived},
+		{SchemaVersion: 2, ID: "m1", Kind: kindExecution, TraceID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived, Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: "other", TraceID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived, Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, TraceID: "r", ExecutionID: "e", Status: statusDerived, Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, TraceID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived},
 		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, OccurredAt: now, Status: statusMissing, Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, OccurredAt: now, Status: statusMissing, Missing: []string{"run_id/x", "execution_id/x"}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, RunID: "r", ExecutionID: "e", OccurredAt: now, Status: "bogus", Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, RunID: "r", ExecutionID: "e", OccurredAt: now, DurationMS: &neg, Status: statusDerived, Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, RunID: "r", ExecutionID: "e", OccurredAt: now, Vendor: "v", Model: "m", Effort: "e", Modes: &map[string]string{}, InputTokens: &five, CachedInputTokens: &ten, Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{}`)},
-		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, RunID: "r", ExecutionID: "e", OccurredAt: now, Vendor: "v", Model: "m", Effort: "e", Modes: &map[string]string{}, InputTokens: &ten, CachedInputTokens: &five, UncachedInputTokens: &four, Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{}`)},
-		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, RunID: "r", ExecutionID: "e", OccurredAt: now, Status: statusReported, Missing: []string{}},
-		{SchemaVersion: 1, ID: "m1", Kind: kindJudge, RunID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived, Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, OccurredAt: now, Status: statusMissing, Missing: []string{"trace_id/x", "execution_id/x"}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, TraceID: "r", ExecutionID: "e", OccurredAt: now, Status: "bogus", Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindExecution, TraceID: "r", ExecutionID: "e", OccurredAt: now, DurationMS: &neg, Status: statusDerived, Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, TraceID: "r", ExecutionID: "e", OccurredAt: now, Vendor: "v", Model: "m", Effort: "e", Modes: &map[string]string{}, InputTokens: &five, CachedInputTokens: &ten, Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{}`)},
+		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, TraceID: "r", ExecutionID: "e", OccurredAt: now, Vendor: "v", Model: "m", Effort: "e", Modes: &map[string]string{}, InputTokens: &ten, CachedInputTokens: &five, UncachedInputTokens: &four, Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{}`)},
+		{SchemaVersion: 1, ID: "m1", Kind: kindUsage, TraceID: "r", ExecutionID: "e", OccurredAt: now, Status: statusReported, Missing: []string{}},
+		{SchemaVersion: 1, ID: "m1", Kind: kindJudge, TraceID: "r", ExecutionID: "e", OccurredAt: now, Status: statusDerived, Missing: []string{}},
 	}
 	for i := range invalidMeasurements {
 		if err := validateMeasurement(&invalidMeasurements[i], "m1"); err == nil {
@@ -322,7 +322,7 @@ func TestListGetAndValidateMeasurements(t *testing.T) {
 	if code, _ := conditionalPut(t, srv.URL+"/api/measurements/m1", `{"schema_version":1,"id":"wrong"}`, "If-None-Match", "*"); code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid measurement put = %d", code)
 	}
-	validExec := `{"schema_version":1,"id":"exec-1","kind":"execution","run_id":"` + runA + `","execution_id":"e1","occurred_at":"2026-11-01T12:00:00Z","status":"derived","missing":[]}`
+	validExec := `{"schema_version":1,"id":"exec-1","kind":"execution","trace_id":"` + runA + `","execution_id":"e1","occurred_at":"2026-11-01T12:00:00Z","status":"derived","missing":[]}`
 	if code, _ := request(t, http.MethodPut, srv.URL+"/api/measurements/exec-1", validExec); code != http.StatusBadRequest {
 		t.Fatalf("missing condition = %d", code)
 	}
@@ -354,11 +354,11 @@ func TestListGetAndValidateMeasurements(t *testing.T) {
 	if code, body := conditionalPut(t, srv.URL+"/api/measurements/exec-1", validExec, "If-None-Match", "*"); code != http.StatusOK {
 		t.Fatalf("create exec-1 = %d %s", code, body)
 	}
-	exec2 := `{"schema_version":1,"id":"exec-2","kind":"execution","run_id":"` + runB + `","execution_id":"e2","occurred_at":"2026-11-01T13:00:00Z","status":"derived","missing":[]}`
+	exec2 := `{"schema_version":1,"id":"exec-2","kind":"execution","trace_id":"` + runB + `","execution_id":"e2","occurred_at":"2026-11-01T13:00:00Z","status":"derived","missing":[]}`
 	if code, body := conditionalPut(t, srv.URL+"/api/measurements/exec-2", exec2, "If-None-Match", "*"); code != http.StatusOK {
 		t.Fatalf("create exec-2 = %d %s", code, body)
 	}
-	exec3 := `{"schema_version":1,"id":"exec-3","kind":"execution","run_id":"` + runB + `","execution_id":"e3","occurred_at":"2026-11-01T13:00:00Z","status":"derived","missing":[]}`
+	exec3 := `{"schema_version":1,"id":"exec-3","kind":"execution","trace_id":"` + runB + `","execution_id":"e3","occurred_at":"2026-11-01T13:00:00Z","status":"derived","missing":[]}`
 	if code, body := conditionalPut(t, srv.URL+"/api/measurements/exec-3", exec3, "If-None-Match", "*"); code != http.StatusOK {
 		t.Fatalf("create exec-3 = %d %s", code, body)
 	}
@@ -390,7 +390,7 @@ func TestListGetAndValidateMeasurements(t *testing.T) {
 	}
 
 	// listMeasurements filtering and cursor pagination.
-	code, data := request(t, http.MethodGet, srv.URL+"/api/measurements?kind=execution&run_id="+runB+"&from=2026-11-01T12:30:00Z&to=2026-11-01T14:00:00Z&limit=1", "")
+	code, data := request(t, http.MethodGet, srv.URL+"/api/measurements?kind=execution&trace_id="+runB+"&from=2026-11-01T12:30:00Z&to=2026-11-01T14:00:00Z&limit=1", "")
 	if code != http.StatusOK {
 		t.Fatalf("list page 1 = %d %s", code, data)
 	}
@@ -404,7 +404,7 @@ func TestListGetAndValidateMeasurements(t *testing.T) {
 	if len(page.Measurements) != 1 || page.NextCursor == "" {
 		t.Fatalf("page 1 = %+v", page)
 	}
-	code, data = request(t, http.MethodGet, srv.URL+"/api/measurements?kind=execution&run_id="+runB+"&limit=10&cursor="+page.NextCursor, "")
+	code, data = request(t, http.MethodGet, srv.URL+"/api/measurements?kind=execution&trace_id="+runB+"&limit=10&cursor="+page.NextCursor, "")
 	if code != http.StatusOK {
 		t.Fatalf("list page 2 = %d %s", code, data)
 	}
@@ -453,7 +453,7 @@ func TestExtractionPointersAndValidationPaths(t *testing.T) {
 			t.Fatalf("pointer %q unexpectedly matched", bad)
 		}
 	}
-	if !containsExecutionIdentity([]any{map[string]any{"run_id": "r1", "execution_id": "e1"}}, "r1", "e1") {
+	if !containsExecutionIdentity([]any{map[string]any{"trace_id": "r1", "execution_id": "e1"}}, "r1", "e1") {
 		t.Fatal("array execution identity not found")
 	}
 
@@ -463,9 +463,9 @@ func TestExtractionPointersAndValidationPaths(t *testing.T) {
 	f.objects["runs/producer/result.json"] = []byte(`{"num":"not-a-number","huge":1e1000001,"str":123}`)
 	f.objects["runs/producer/bad.json"] = []byte(`{"a":1}{"b":2}`)
 	f.objects["runs/producer/run.json"] = []byte(`{"execution_id":"prod-exec","input_artifact":"runs/producer/input"}`)
-	f.objects["runs/producer/input"] = []byte(`{"items":[{"run_id":"target","execution_id":"target-exec"}]}`)
-	f.objects["workflow-executions/prod-exec.json"] = []byte(`{"schema_version":1,"execution_id":"prod-exec","run_id":"producer","workflow":"judge","workflow_version":1,"artifact_prefix":"runs/producer","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
-	f.objects["workflow-executions/target-exec.json"] = []byte(`{"schema_version":1,"execution_id":"target-exec","run_id":"target","workflow":"target","workflow_version":1,"artifact_prefix":"runs/target","started_at":"2026-11-01T11:00:00Z","status":"completed"}`)
+	f.objects["runs/producer/input"] = []byte(`{"items":[{"trace_id":"target","execution_id":"target-exec"}]}`)
+	f.objects["workflow-executions/prod-exec.json"] = []byte(`{"schema_version":1,"execution_id":"prod-exec","trace_id":"producer","workflow":"judge","workflow_version":1,"artifact_prefix":"runs/producer","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
+	f.objects["workflow-executions/target-exec.json"] = []byte(`{"schema_version":1,"execution_id":"target-exec","trace_id":"target","workflow":"target","workflow_version":1,"artifact_prefix":"runs/target","started_at":"2026-11-01T11:00:00Z","status":"completed"}`)
 	f.mu.Unlock()
 	srv := testEvaluation(t, blob.URL, orch.URL)
 
@@ -476,26 +476,26 @@ func TestExtractionPointersAndValidationPaths(t *testing.T) {
 		t.Fatalf("empty request = %d", code)
 	}
 	// Artifact not in producer scope.
-	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"unknown","target_run_id":"target","target_execution_id":"target-exec","artifact_id":"runs/unknown/a","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`); code != http.StatusUnprocessableEntity {
+	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"unknown","target_trace_id":"target","target_execution_id":"target-exec","artifact_id":"runs/unknown/a","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`); code != http.StatusUnprocessableEntity {
 		t.Fatalf("unscoped producer = %d", code)
 	}
 	// Target scope mismatch.
-	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"producer","target_run_id":"wrong","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`); code != http.StatusUnprocessableEntity {
+	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"producer","target_trace_id":"wrong","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`); code != http.StatusUnprocessableEntity {
 		t.Fatalf("mismatched target = %d", code)
 	}
 	// Invalid mapping type and invalid pointer.
-	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"bool"}]}`); code != http.StatusUnprocessableEntity {
+	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"bool"}]}`); code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid mapping type = %d", code)
 	}
-	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"bad","name":"a","type":"number"}]}`); code != http.StatusUnprocessableEntity {
+	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"bad","name":"a","type":"number"}]}`); code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid pointer = %d", code)
 	}
 	// Missing artifact -> 404.
-	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/missing.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`); code != http.StatusNotFound {
+	if code, _ := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/missing.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`); code != http.StatusNotFound {
 		t.Fatalf("missing artifact = %d", code)
 	}
 	// Invalid value types and non-exact number produce statusInvalid measurements.
-	code, data := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/num","name":"n1","type":"number"},{"path":"/huge","name":"n2","type":"number"},{"path":"/str","name":"s1","type":"string"}]}`)
+	code, data := request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/result.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/num","name":"n1","type":"number"},{"path":"/huge","name":"n2","type":"number"},{"path":"/str","name":"s1","type":"string"}]}`)
 	if code != http.StatusCreated {
 		t.Fatalf("invalid value extraction = %d %s", code, data)
 	}
@@ -509,7 +509,7 @@ func TestExtractionPointersAndValidationPaths(t *testing.T) {
 		}
 	}
 	// Artifact with multiple JSON values produces statusInvalid.
-	code, data = request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_run_id":"producer","target_run_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/bad.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`)
+	code, data = request(t, http.MethodPost, srv.URL+"/api/extractions", `{"producer_trace_id":"producer","target_trace_id":"target","target_execution_id":"target-exec","artifact_id":"runs/producer/bad.json","agent_ref":"a@v1","mapping_version":"v1","mappings":[{"path":"/a","name":"a","type":"number"}]}`)
 	if code != http.StatusCreated {
 		t.Fatalf("multi-json extraction = %d %s", code, data)
 	}

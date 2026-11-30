@@ -90,23 +90,29 @@ func (s *service) projectorLoop(ctx context.Context) {
 }
 
 func (s *service) projectPending(ctx context.Context) error {
-	version, readAt := s.pending.begin(), time.Now()
 	ids, err := s.listObjects(ctx, operationPrefix)
 	if err != nil {
 		return err
 	}
 	generations := map[time.Time]int64{}
-	unfinished := map[time.Time]bool{}
 	for _, id := range ids {
 		object, err := s.readObject(ctx, id)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		var operation mutationOperation
-		if json.Unmarshal(object.Data, &operation) != nil || operation.Phase == opComplete || operation.Phase == opCancelled {
+		if json.Unmarshal(object.Data, &operation) != nil {
 			continue
 		}
-		unfinished[operation.AffectedHour] = true
+		if closedOperationPhase(operation.Phase) {
+			if deleteErr := s.deleteObject(ctx, id); deleteErr != nil && !errors.Is(deleteErr, errNotFound) {
+				return deleteErr
+			}
+			continue
+		}
 		// A failed recovery is kept in the operation's error field and tried
 		// again on the next pass.
 		if recoverErr := s.recoverOperation(ctx, id, object.Revision, &operation); recoverErr != nil {
@@ -120,8 +126,6 @@ func (s *service) projectPending(ctx context.Context) error {
 			generations[hour] = operation.Generation
 		}
 	}
-	// Series requests answer from this reading instead of reading every operation again.
-	s.pending.store(version, unfinished, readAt)
 	hours := make([]time.Time, 0, len(generations))
 	for hour := range generations {
 		hours = append(hours, hour)

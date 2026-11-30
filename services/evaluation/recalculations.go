@@ -385,11 +385,14 @@ func (s *service) recalculationProjectionComplete(ctx context.Context, hours map
 	}
 	for _, id := range ids {
 		object, e := s.readObject(ctx, id)
+		if errors.Is(e, errNotFound) {
+			continue
+		}
 		if e != nil {
 			return false, e
 		}
 		var op mutationOperation
-		if json.Unmarshal(object.Data, &op) == nil && op.Generation == generation && op.Phase != opComplete && op.Phase != opCancelled {
+		if json.Unmarshal(object.Data, &op) == nil && op.Generation == generation && !closedOperationPhase(op.Phase) {
 			return false, nil
 		}
 	}

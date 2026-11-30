@@ -25,10 +25,14 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	runBuild(t, ".", evaluationBin)
 	blobAddr := freeAddress(t)
 	evaluationAddr := freeAddress(t)
-	blob := exec.Command(blobBin, "-data", filepath.Join(tmp, "blob-data"), "-addr", blobAddr) //nolint:gosec // permitted: the test starts the binary it has just built
-	blob.Env = os.Environ()
-	if err := blob.Start(); err != nil {
+	blobConfig, err := filepath.Abs("../../infra/kubernetes/base/blobstore/config.yaml")
+	if err != nil {
 		t.Fatal(err)
+	}
+	blob := exec.Command(blobBin, "-config", blobConfig, "-data", filepath.Join(tmp, "blob-data"), "-addr", blobAddr) //nolint:gosec // permitted: the test starts the binary it has just built
+	blob.Env = os.Environ()
+	if startErr := blob.Start(); startErr != nil {
+		t.Fatal(startErr)
 	}
 	t.Cleanup(func() { stopProcess(blob) })
 	waitHTTP(t, "http://"+blobAddr+"/healthz")
@@ -39,13 +43,17 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	}))
 	defer openobserve.Close()
 	config := filepath.Join(tmp, "openobserve.env")
-	if err := os.WriteFile(config, []byte("ZO_ROOT_USER_EMAIL=test@example.com\nZO_ROOT_USER_PASSWORD=secret\n"), 0o600); err != nil {
+	if writeErr := os.WriteFile(config, []byte("ZO_ROOT_USER_EMAIL=test@example.com\nZO_ROOT_USER_PASSWORD=secret\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	evaluationConfig, err := filepath.Abs("../../infra/kubernetes/base/evaluation/config.yaml")
+	if err != nil {
 		t.Fatal(err)
 	}
-	evaluation := exec.Command(evaluationBin) //nolint:gosec // permitted: the test starts the binary it has just built
+	evaluation := exec.Command(evaluationBin, "-config", evaluationConfig) //nolint:gosec // permitted: the test starts the binary it has just built
 	evaluation.Env = append(os.Environ(), "EVALUATION_ADDR="+evaluationAddr, "BLOBSTORE_URL=http://"+blobAddr, "ORCHESTRATOR_URL="+orchestrator.URL, "OPENOBSERVE_URL="+openobserve.URL, "OPENOBSERVE_CONFIG="+config, "EVALUATION_LOCK_PATH="+filepath.Join(tmp, "writer.lock"), "EVALUATION_PROJECTION_STREAM=factory_measurements_test_binary")
-	if err := evaluation.Start(); err != nil {
-		t.Fatal(err)
+	if startErr := evaluation.Start(); startErr != nil {
+		t.Fatal(startErr)
 	}
 	t.Cleanup(func() { stopProcess(evaluation) })
 	waitHTTP(t, "http://"+evaluationAddr+"/healthz")
@@ -60,7 +68,7 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	if len(prices.Prices) != 1 || prices.Prices[0].Vendor != "v" || prices.Prices[0].Revision == "" {
 		t.Fatalf("price list %+v", prices)
 	}
-	usage := `{"schema_version":1,"id":"attempt","kind":"usage","run_id":"run","execution_id":"execution","occurred_at":"2026-11-01T12:00:00Z","vendor":"v","model":"m","effort":"none","modes":{},"input_tokens":1000,"cached_input_tokens":200,"output_tokens":50,"status":"reported","missing":[],"raw_usage":{"prompt_tokens":1000}}`
+	usage := `{"schema_version":1,"id":"attempt","kind":"usage","trace_id":"run","execution_id":"execution","occurred_at":"2026-11-01T12:00:00Z","vendor":"v","model":"m","effort":"none","modes":{},"input_tokens":1000,"cached_input_tokens":200,"output_tokens":50,"status":"reported","missing":[],"raw_usage":{"prompt_tokens":1000}}`
 	if status, body := integrationRequest(t, http.MethodPut, "http://"+evaluationAddr+"/api/measurements/attempt", usage); status != 200 {
 		t.Fatalf("usage %d %s", status, body)
 	}

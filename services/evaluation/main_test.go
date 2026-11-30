@@ -19,11 +19,25 @@ import (
 )
 
 const (
-	runA = "11111111-1111-4111-8111-111111111111"
-	runB = "22222222-2222-4222-8222-222222222222"
-	runC = "33333333-3333-4333-8333-333333333333"
-	runD = "44444444-4444-4444-8444-444444444444"
+	runA = "11111111111141118111111111111111"
+	runB = "22222222222242228222222222222222"
+	runC = "33333333333343338333333333333333"
+	runD = "44444444444444448444444444444444"
 )
+
+func testServiceSettings() serviceSettings {
+	return serviceSettings{
+		RunDefaultLimit:         50,
+		RunMaxLimit:             200,
+		MeasurementDefaultLimit: 100,
+		MeasurementMaxLimit:     1000,
+		ArtifactPreviewMaxBytes: 1 << 20,
+		EvidenceDefaultLimit:    100,
+		EvidenceMaxLimit:        1000,
+		SeriesMaxHourBuckets:    10000,
+		SnapshotChunkSize:       500,
+	}
+}
 
 type fixture struct {
 	runs              map[string]bool
@@ -41,7 +55,7 @@ func newFixture(t *testing.T) (f *fixture, blob, orch *httptest.Server) {
 	f = &fixture{runs: map[string]bool{runA: true, runB: true, runC: true, runD: true}, objects: map[string][]byte{}, revisions: map[string]string{}, statuses: map[string]any{}}
 	started := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	put := func(id string, v any) { f.objects[id], _ = json.Marshal(v) }
-	put("runs/"+runA+"/run.json", map[string]any{"trace_id": runA, "workflow": "feature", "started": started.Add(2 * time.Hour), "input_artifact": "runs/" + runA + "/input", "distributed_trace_id": strings.Repeat("a", 32)})
+	put("runs/"+runA+"/run.json", map[string]any{"trace_id": runA, "workflow": "feature", "started": started.Add(2 * time.Hour), "input_artifact": "runs/" + runA + "/input"})
 	put("runs/"+runA+"/code.run.json", map[string]any{"agent": "sdlc/implementation@v2"})
 	put("runs/"+runA+"/route/review.run.json", map[string]any{"agent": "review/code@v1"})
 	put("runs/"+runB+"/run.json", map[string]any{"trace_id": runB, "workflow": "small-fix", "started": started.Add(time.Hour), "input_artifact": "runs/" + runB + "/input"})
@@ -165,14 +179,52 @@ func (f *fixture) blobHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func testEvaluation(t *testing.T, blob, orch string) *httptest.Server {
+	return testEvaluationWithSettings(t, blob, orch, testServiceSettings())
+}
+
+func testEvaluationWithSettings(t *testing.T, blob, orch string, settings serviceSettings) *httptest.Server {
 	t.Helper()
-	s := &service{blobs: blob, orchestrator: orch, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob, orchestrator: orch, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: settings}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go s.projectorLoop(ctx)
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestConfiguredListLimits(t *testing.T) {
+	f, blob, orch := newFixture(t)
+	settings := testServiceSettings()
+	settings.RunDefaultLimit, settings.RunMaxLimit = 1, 2
+	settings.MeasurementDefaultLimit, settings.MeasurementMaxLimit = 1, 2
+	f.mu.Lock()
+	for i, id := range []string{"configured-a", "configured-b"} {
+		measurement := Measurement{SchemaVersion: 1, ID: id, Kind: kindExecution, TraceID: runA, ExecutionID: id, OccurredAt: time.Date(2026, 11, 1, 12, i, 0, 0, time.UTC), Status: "reported", Missing: []string{}}
+		f.objects[measurementObject(kindExecution, id)], _ = json.Marshal(measurement)
+	}
+	f.mu.Unlock()
+	srv := testEvaluationWithSettings(t, blob.URL, orch.URL, settings)
+	code, data := request(t, http.MethodGet, srv.URL+"/api/runs", "")
+	var runs struct {
+		Runs []RunSnapshot `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &runs); code != http.StatusOK || err != nil || len(runs.Runs) != 1 {
+		t.Fatalf("configured run default = %d %s (%v)", code, data, err)
+	}
+	if code, data = request(t, http.MethodGet, srv.URL+"/api/runs?limit=3", ""); code != http.StatusBadRequest || !strings.Contains(string(data), "between 1 and 2") {
+		t.Fatalf("configured run maximum = %d %s", code, data)
+	}
+	code, data = request(t, http.MethodGet, srv.URL+"/api/measurements?kind=execution", "")
+	var measurements struct {
+		Measurements []Measurement `json:"measurements"`
+	}
+	if err := json.Unmarshal(data, &measurements); code != http.StatusOK || err != nil || len(measurements.Measurements) != 1 {
+		t.Fatalf("configured measurement default = %d %s (%v)", code, data, err)
+	}
+	if code, data = request(t, http.MethodGet, srv.URL+"/api/measurements?limit=3", ""); code != http.StatusBadRequest || !strings.Contains(string(data), "1..2") {
+		t.Fatalf("configured measurement maximum = %d %s", code, data)
+	}
 }
 
 func request(t *testing.T, method, url, body string) (status int, data []byte) {

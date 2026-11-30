@@ -21,7 +21,7 @@ func TestRecalculationReportsProjectionPendingThenComplete(t *testing.T) {
 	defer orchestrator.Close()
 	occurred := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	zero := int64(0)
-	usage := Measurement{SchemaVersion: 1, ID: "recalc-u", Kind: "usage", RunID: runA, ExecutionID: "exec", OccurredAt: occurred, Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero, Status: "reported", Missing: []string{}, RawUsage: json.RawMessage(`{}`)}
+	usage := Measurement{SchemaVersion: 1, ID: "recalc-u", Kind: "usage", TraceID: runA, ExecutionID: "exec", OccurredAt: occurred, Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero, Status: "reported", Missing: []string{}, RawUsage: json.RawMessage(`{}`)}
 	price := Price{Vendor: "v", Model: "m", Effort: "none", Modes: map[string]string{}, From: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Currency: "EUR", UnitTokens: 1000, InputUncached: "1", InputCached: "1", Output: "1"}
 	f.mu.Lock()
 	f.objects[measurementObject("usage", usage.ID)], _ = json.Marshal(usage)
@@ -92,7 +92,7 @@ func TestRecalculationGetValidationAndErrorPaths(t *testing.T) {
 
 	occurred := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	zero := int64(0)
-	usage1 := Measurement{SchemaVersion: 1, ID: "u1", Kind: kindUsage, RunID: runA, ExecutionID: "e", OccurredAt: occurred, Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero, Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{}`)}
+	usage1 := Measurement{SchemaVersion: 1, ID: "u1", Kind: kindUsage, TraceID: runA, ExecutionID: "e", OccurredAt: occurred, Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero, Status: statusReported, Missing: []string{}, RawUsage: json.RawMessage(`{}`)}
 	usage2 := usage1
 	usage2.ID = "u2"
 	f.mu.Lock()

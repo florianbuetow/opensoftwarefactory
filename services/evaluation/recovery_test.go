@@ -14,7 +14,7 @@ func TestIntentRecoveryAppliesCanonicalBeforeProjection(t *testing.T) {
 	_, blob, orch := newFixture(t)
 	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
 	occurred := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	m := Measurement{SchemaVersion: 1, ID: "recover", Kind: "execution", RunID: runA, ExecutionID: "exec", OccurredAt: occurred, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
+	m := Measurement{SchemaVersion: 1, ID: "recover", Kind: "execution", TraceID: runA, ExecutionID: "exec", OccurredAt: occurred, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
 	raw, _ := json.Marshal(m)
 	op := mutationOperation{SchemaVersion: 1, ID: "recover-op", ObjectID: measurementObject("execution", m.ID), MeasurementID: m.ID, ExpectedRevision: "*", Replacement: raw, AffectedHour: occurred.Truncate(time.Hour), Generation: 1, Phase: "intent", CreatedAt: occurred, UpdatedAt: occurred}
 	if _, err := s.writeObject(t.Context(), operationPrefix+"/"+op.ID+".json", op, "*"); err != nil {
@@ -63,7 +63,7 @@ func TestCalculationPendingRetriesDependencyFailure(t *testing.T) {
 	f.failPriceList = true
 	f.mu.Unlock()
 	zero := int64(0)
-	m := Measurement{SchemaVersion: 1, ID: "usage-retry", Kind: "usage", RunID: runA, ExecutionID: "exec", OccurredAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero, Status: "reported", Missing: []string{}, RawUsage: json.RawMessage(`{}`)}
+	m := Measurement{SchemaVersion: 1, ID: "usage-retry", Kind: "usage", TraceID: runA, ExecutionID: "exec", OccurredAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero, Status: "reported", Missing: []string{}, RawUsage: json.RawMessage(`{}`)}
 	raw, _ := json.Marshal(m)
 	f.mu.Lock()
 	f.objects[measurementObject("usage", m.ID)] = raw
@@ -95,7 +95,7 @@ func TestMeasurementHandlerOnlyEnqueuesProjection(t *testing.T) {
 	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
-	body := `{"schema_version":1,"id":"queued","kind":"execution","run_id":"run","execution_id":"exec","occurred_at":"2026-11-01T12:00:00Z","status":"missing","missing":["duration_ms/unavailable"]}`
+	body := `{"schema_version":1,"id":"queued","kind":"execution","trace_id":"run","execution_id":"exec","occurred_at":"2026-11-01T12:00:00Z","status":"missing","missing":["duration_ms/unavailable"]}`
 	code, data := conditionalPut(t, server.URL+"/api/measurements/queued", body, "If-None-Match", "*")
 	if code != 200 {
 		t.Fatalf("put %d %s", code, data)

@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -90,9 +89,9 @@ func sqlLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''")
 
 func (s *service) getEvidenceArtifact(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	runID, executionID, artifactID := q.Get("run_id"), q.Get("execution_id"), q.Get("artifact_id")
-	if runID == "" || executionID == "" || artifactID == "" || !safeQueryID.MatchString(runID) || !safeQueryID.MatchString(executionID) {
-		s.fail(w, 400, errors.New("run_id, execution_id, and artifact_id are required"))
+	traceID, executionID, artifactID := q.Get("trace_id"), q.Get("execution_id"), q.Get("artifact_id")
+	if !isTraceID(traceID) || executionID == "" || artifactID == "" || !safeQueryID.MatchString(executionID) {
+		s.fail(w, 400, errors.New("trace_id (32 lowercase hex), execution_id, and artifact_id are required"))
 		return
 	}
 	scope, err := s.executionScope(r.Context(), executionID)
@@ -104,11 +103,11 @@ func (s *service) getEvidenceArtifact(w http.ResponseWriter, r *http.Request) {
 		s.dependencyFailure(w, err)
 		return
 	}
-	if scope.RunID != runID || !artifactInScope(artifactID, scope.ArtifactPrefix) {
+	if scope.TraceID != traceID || !artifactInScope(artifactID, scope.ArtifactPrefix) {
 		s.fail(w, 422, errors.New("artifact does not belong to the requested execution scope"))
 		return
 	}
-	const limit int64 = 1 << 20
+	limit := s.settings.ArtifactPreviewMaxBytes
 	object, total, err := s.readObjectLimited(r.Context(), artifactID, limit)
 	if errors.Is(err, errNotFound) {
 		s.fail(w, 404, errors.New("artifact not found"))
@@ -126,11 +125,87 @@ func (s *service) getEvidenceArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"artifact_id": artifactID, "content": string(content), "truncated": truncated, "bytes": total})
 }
 
+func (s *service) listWorkflowTraces(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	workflow := q.Get("workflow")
+	if workflow == "" || !safeQueryID.MatchString(workflow) {
+		s.fail(w, 400, errors.New("workflow is required"))
+		return
+	}
+	version, err := strconv.Atoi(q.Get("workflow_version"))
+	if err != nil || version < 1 {
+		s.fail(w, 400, errors.New("workflow_version must be a positive integer"))
+		return
+	}
+	ids, err := s.listObjects(r.Context(), "workflow-executions")
+	if err != nil {
+		s.dependencyFailure(w, err)
+		return
+	}
+	scopes := make([]executionScope, 0, len(ids))
+	for _, id := range ids {
+		object, readErr := s.readObject(r.Context(), id)
+		if readErr != nil {
+			s.dependencyFailure(w, readErr)
+			return
+		}
+		var scope executionScope
+		if json.Unmarshal(object.Data, &scope) != nil || scope.SchemaVersion != 1 {
+			continue
+		}
+		if scope.Workflow != workflow || scope.WorkflowVersion != version || scope.Status != outcomeCompleted {
+			continue
+		}
+		if !isTraceID(scope.TraceID) || scope.ExecutionID == "" {
+			continue
+		}
+		scopes = append(scopes, scope)
+	}
+	sort.Slice(scopes, func(i, j int) bool {
+		if !scopes[i].StartedAt.Equal(scopes[j].StartedAt) {
+			return scopes[i].StartedAt.After(scopes[j].StartedAt)
+		}
+		return scopes[i].ExecutionID < scopes[j].ExecutionID
+	})
+	type workflowTrace struct {
+		TraceID         string `json:"trace_id"`
+		ExecutionID     string `json:"execution_id"`
+		InputArtifactID string `json:"input_artifact_id"`
+	}
+	inputByTrace := map[string]string{}
+	traces := make([]workflowTrace, 0, len(scopes))
+	for i := range scopes {
+		scope := &scopes[i]
+		inputID, ok := inputByTrace[scope.TraceID]
+		if !ok {
+			var rec struct {
+				InputArtifact string `json:"input_artifact"`
+			}
+			if getErr := s.getJSON(r.Context(), s.blobs, "/blobs/runs/"+scope.TraceID+"/run.json", &rec); getErr != nil {
+				s.dependencyFailure(w, fmt.Errorf("reading run record for trace %s: %w", scope.TraceID, getErr))
+				return
+			}
+			if rec.InputArtifact == "" {
+				s.dependencyFailure(w, fmt.Errorf("run record for trace %s is missing input_artifact", scope.TraceID))
+				return
+			}
+			inputID = rec.InputArtifact
+			inputByTrace[scope.TraceID] = inputID
+		}
+		traces = append(traces, workflowTrace{
+			TraceID:         scope.TraceID,
+			ExecutionID:     scope.ExecutionID,
+			InputArtifactID: inputID,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"traces": traces})
+}
+
 func (s *service) getEvidence(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	runID, executionID, traceID := q.Get("run_id"), q.Get("execution_id"), q.Get("trace_id")
-	if runID == "" || executionID == "" || !safeQueryID.MatchString(runID) || !safeQueryID.MatchString(executionID) || traceID != "" && !regexp.MustCompile(`^[a-fA-F0-9]{32}$`).MatchString(traceID) {
-		s.fail(w, 400, errors.New("run_id and execution_id are required; trace_id must be 32 hex characters when provided"))
+	traceID, executionID := q.Get("trace_id"), q.Get("execution_id")
+	if !isTraceID(traceID) || executionID == "" || !safeQueryID.MatchString(executionID) {
+		s.fail(w, 400, errors.New("trace_id (32 lowercase hex) and execution_id are required"))
 		return
 	}
 	scope, scopeErr := s.executionScope(r.Context(), executionID)
@@ -138,25 +213,15 @@ func (s *service) getEvidence(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"spans": []any{}, "artifacts": []any{}, "next_cursor": "", "query_complete": false, "source_status": sourceUnavailable, "execution_status": executionUnknown})
 		return
 	}
-	if scope.RunID != runID {
-		s.fail(w, 422, errors.New("run_id does not identify the requested execution"))
+	if scope.TraceID != traceID {
+		s.fail(w, 422, errors.New("trace_id does not identify the requested execution"))
 		return
 	}
-	var retainedRun struct {
-		DistributedTraceID string `json:"distributed_trace_id"`
-	}
-	_ = s.getJSON(r.Context(), s.blobs, "/blobs/runs/"+runID+"/run.json", &retainedRun)
-	if traceID == "" {
-		traceID = retainedRun.DistributedTraceID
-	} else if retainedRun.DistributedTraceID != "" && traceID != retainedRun.DistributedTraceID {
-		s.fail(w, 422, errors.New("trace_id does not belong to the requested run"))
-		return
-	}
-	limit := 100
+	limit := s.settings.EvidenceDefaultLimit
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 1000 {
-			s.fail(w, 400, errors.New("limit must be 1..1000"))
+		if err != nil || n < 1 || n > s.settings.EvidenceMaxLimit {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("limit must be 1..%d", s.settings.EvidenceMaxLimit))
 			return
 		}
 		limit = n
@@ -228,7 +293,7 @@ func (s *service) getEvidence(w http.ResponseWriter, r *http.Request) {
 	var listing struct {
 		Objects []map[string]any `json:"objects"`
 	}
-	artifactErr := s.getJSON(r.Context(), s.blobs, "/trace/"+runID, &listing)
+	artifactErr := s.getJSON(r.Context(), s.blobs, "/trace/"+traceID, &listing)
 	if artifactErr == nil {
 		for _, artifact := range listing.Objects {
 			id, _ := artifact["id"].(string)
@@ -243,10 +308,7 @@ func (s *service) getEvidence(w http.ResponseWriter, r *http.Request) {
 	if offset > totalScoped {
 		offset = totalScoped
 	}
-	end := offset + limit
-	if end > totalScoped {
-		end = totalScoped
-	}
+	end := offset + min(limit, totalScoped-offset)
 	if queryErr == nil {
 		spans = spans[offset:end]
 	}
@@ -284,7 +346,7 @@ func (s *service) outcomeFilter(ctx context.Context, outcome, runField string, f
 	}
 	// The ledger, not the projection, says which execution is the top-level one: the
 	// projection has no parent_execution_id column until some measurement carries one.
-	sql := fmt.Sprintf("SELECT DISTINCT run_id AS run_key, execution_id AS execution_key FROM %q WHERE kind = 'execution'", s.projectionStreamName())
+	sql := fmt.Sprintf("SELECT DISTINCT trace_id AS run_key, execution_id AS execution_key FROM %q WHERE kind = 'execution'", s.projectionStreamName())
 	// A run measured in the period may end after it; its outcome is recorded when it ends.
 	until := time.Now()
 	if to.After(until) {
@@ -543,7 +605,7 @@ func (s *service) getSeries(w http.ResponseWriter, r *http.Request) {
 		}
 		field = columnNumberValue
 	}
-	groups := map[string]string{groupModel: "model", groupWorkflow: "workflow", groupAgent: "agent", groupRun: "run_id"}
+	groups := map[string]string{groupModel: "model", groupWorkflow: "workflow", groupAgent: "agent", groupRun: "trace_id"}
 	groupField, ok := groups[group]
 	if !ok {
 		s.fail(w, 422, errors.New("group_by must be model, workflow, agent, or run"))
@@ -558,7 +620,7 @@ func (s *service) getSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field == columnNumberValue && group == groupRun {
-		groupField = "target_run_id"
+		groupField = "target_trace_id"
 	}
 	if group == groupModel && (metric == metricDuration || field == columnNumberValue) {
 		s.fail(w, 422, errors.New("this whole-execution metric has no exact model attribution"))
@@ -587,9 +649,9 @@ func (s *service) getSeries(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 422, errors.New("outcome must be completed or failed"))
 		return
 	}
-	runField := "run_id"
+	runField := "trace_id"
 	if field == columnNumberValue {
-		runField = "target_run_id"
+		runField = "target_trace_id"
 	}
 	narrow, err := s.outcomeFilter(r.Context(), outcome, runField, from, to)
 	if err != nil {
@@ -715,8 +777,8 @@ func (s *service) getSeries(w http.ResponseWriter, r *http.Request) {
 	missing := 0
 	missingSQL := fmt.Sprintf("SELECT histogram(_timestamp, '1 hour') AS bucket, COUNT(*) AS missing_count FROM %q WHERE (%s) AND (%s IS NULL OR status IN ('missing','invalid'))%s GROUP BY bucket", stream, baseWhere, field, narrow)
 	hourLimit := int(to.Sub(from)/time.Hour) + 2
-	if hourLimit > 10000 {
-		hourLimit = 10000
+	if hourLimit > s.settings.SeriesMaxHourBuckets {
+		hourLimit = s.settings.SeriesMaxHourBuckets
 	}
 	missingResult, e := s.openObserveSearch(r.Context(), missingSQL, from, to, 0, hourLimit, "")
 	if e != nil {
@@ -767,52 +829,6 @@ func timeValue(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// pendingSnapshotAge is how long the projector's last reading of the unfinished
-// hours answers a series request before the operations are read again.
-const pendingSnapshotAge = 30 * time.Second
-
-// pendingSnapshot holds the hours with unfinished measurement operations as the
-// projector last read them, so a series request need not read every operation
-// itself. Writing an operation makes it stale until the projector reads them all
-// again; a reading that began before such a write is never kept.
-type pendingSnapshot struct {
-	hours   map[time.Time]bool
-	readAt  time.Time
-	mu      sync.Mutex
-	version uint64
-}
-
-func (p *pendingSnapshot) invalidate() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.version++
-	p.readAt = time.Time{}
-}
-
-// begin returns the version a reading starting now must still find to be kept.
-func (p *pendingSnapshot) begin() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.version
-}
-
-func (p *pendingSnapshot) store(version uint64, hours map[time.Time]bool, readAt time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if version == p.version {
-		p.hours, p.readAt = hours, readAt
-	}
-}
-
-func (p *pendingSnapshot) fresh(now time.Time) (map[time.Time]bool, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.readAt.IsZero() || now.Sub(p.readAt) > pendingSnapshotAge {
-		return nil, false
-	}
-	return p.hours, true
-}
-
 // unfinishedHours reads every measurement operation and returns the hours of
 // those not yet complete or cancelled.
 func (s *service) unfinishedHours(ctx context.Context) (map[time.Time]bool, error) {
@@ -823,11 +839,14 @@ func (s *service) unfinishedHours(ctx context.Context) (map[time.Time]bool, erro
 	hours := map[time.Time]bool{}
 	for _, id := range ids {
 		o, e := s.readObject(ctx, id)
+		if errors.Is(e, errNotFound) {
+			continue
+		}
 		if e != nil {
 			return nil, e
 		}
 		var op mutationOperation
-		if json.Unmarshal(o.Data, &op) != nil || op.Phase == opComplete || op.Phase == opCancelled {
+		if json.Unmarshal(o.Data, &op) != nil || closedOperationPhase(op.Phase) {
 			continue
 		}
 		hours[op.AffectedHour] = true
@@ -836,12 +855,9 @@ func (s *service) unfinishedHours(ctx context.Context) (map[time.Time]bool, erro
 }
 
 func (s *service) pendingProjectionHours(ctx context.Context, from, to time.Time) ([]time.Time, error) {
-	hours, ok := s.pending.fresh(time.Now())
-	if !ok {
-		var err error
-		if hours, err = s.unfinishedHours(ctx); err != nil {
-			return nil, err
-		}
+	hours, err := s.unfinishedHours(ctx)
+	if err != nil {
+		return nil, err
 	}
 	out := []time.Time{}
 	for hour := range hours {

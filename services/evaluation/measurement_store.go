@@ -91,9 +91,6 @@ func (s *service) readObjectLimited(ctx context.Context, id string, limit int64)
 }
 
 func (s *service) writeObject(ctx context.Context, id string, value any, condition string) (revision string, err error) {
-	if strings.HasPrefix(id, operationPrefix+"/") {
-		s.pending.invalidate()
-	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return "", err
@@ -127,6 +124,24 @@ func (s *service) writeObject(ctx context.Context, id string, value any, conditi
 	return trimETag(resp.Header.Get("ETag")), nil
 }
 
+func closedOperationPhase(phase string) bool {
+	return phase == opComplete || phase == opCancelled
+}
+
+func (s *service) finishOperation(ctx context.Context, activeID, revision string, operation *mutationOperation) error {
+	if !closedOperationPhase(operation.Phase) {
+		return fmt.Errorf("operation %s is not complete or cancelled", operation.ID)
+	}
+	if _, err := s.writeObject(ctx, activeID, operation, revision); err != nil {
+		return err
+	}
+	err := s.deleteObject(ctx, activeID)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	return err
+}
+
 func (s *service) deleteObject(ctx context.Context, id string) (err error) {
 	req, err := s.newRequest(ctx, s.blobs, http.MethodDelete, "/blobs/"+id, http.NoBody)
 	if err != nil {
@@ -137,6 +152,9 @@ func (s *service) deleteObject(ctx context.Context, id string) (err error) {
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
+	if resp.StatusCode == http.StatusNotFound {
+		return errNotFound
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("deleting blob %s: %s", id, resp.Status)
 	}
@@ -159,7 +177,7 @@ type executionScope struct {
 	StartedAt         time.Time  `json:"started_at"`
 	ClosedAt          *time.Time `json:"closed_at,omitempty"`
 	ExecutionID       string     `json:"execution_id"`
-	RunID             string     `json:"run_id"`
+	TraceID           string     `json:"trace_id"`
 	ParentExecutionID string     `json:"parent_execution_id,omitempty"`
 	Workflow          string     `json:"workflow"`
 	ArtifactPrefix    string     `json:"artifact_prefix"`
@@ -174,13 +192,13 @@ func (s *service) executionScope(ctx context.Context, executionID string) (execu
 		return executionScope{}, err
 	}
 	var scope executionScope
-	if json.Unmarshal(object.Data, &scope) != nil || scope.SchemaVersion != 1 || scope.ExecutionID != executionID || scope.RunID == "" || scope.ArtifactPrefix == "" {
+	if json.Unmarshal(object.Data, &scope) != nil || scope.SchemaVersion != 1 || scope.ExecutionID != executionID || scope.TraceID == "" || scope.ArtifactPrefix == "" {
 		return executionScope{}, errors.New("invalid workflow execution ledger record")
 	}
 	return scope, nil
 }
 
-func (s *service) executionForArtifact(ctx context.Context, runID, artifact string) (executionScope, error) {
+func (s *service) executionForArtifact(ctx context.Context, traceID, artifact string) (executionScope, error) {
 	ids, err := s.listObjects(ctx, "workflow-executions")
 	if err != nil {
 		return executionScope{}, err
@@ -192,7 +210,7 @@ func (s *service) executionForArtifact(ctx context.Context, runID, artifact stri
 			return executionScope{}, e
 		}
 		var scope executionScope
-		if json.Unmarshal(object.Data, &scope) == nil && scope.RunID == runID && artifactInScope(artifact, scope.ArtifactPrefix) {
+		if json.Unmarshal(object.Data, &scope) == nil && scope.TraceID == traceID && artifactInScope(artifact, scope.ArtifactPrefix) {
 			matches = append(matches, scope)
 		}
 	}

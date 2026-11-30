@@ -232,7 +232,7 @@ func TestBackfillGetValidationAndResume(t *testing.T) {
 	}
 
 	// enqueueBackfillMeasurement idempotent skip and conflict.
-	m := Measurement{SchemaVersion: 1, ID: "dup-m", Kind: kindExecution, RunID: runA, ExecutionID: "e", OccurredAt: started, Status: statusMissing, Missing: []string{}}
+	m := Measurement{SchemaVersion: 1, ID: "dup-m", Kind: kindExecution, TraceID: runA, ExecutionID: "e", OccurredAt: started, Status: statusMissing, Missing: []string{}}
 	f.mu.Lock()
 	f.objects[measurementObject(kindExecution, m.ID)], _ = json.Marshal(m)
 	f.mu.Unlock()

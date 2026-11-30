@@ -25,8 +25,8 @@ type extractionMapping struct {
 	Type string `json:"type"`
 }
 type extractionRequest struct {
-	ProducerRunID     string              `json:"producer_run_id"`
-	TargetRunID       string              `json:"target_run_id"`
+	ProducerTraceID   string              `json:"producer_trace_id"`
+	TargetTraceID     string              `json:"target_trace_id"`
 	TargetExecutionID string              `json:"target_execution_id"`
 	ArtifactID        string              `json:"artifact_id"`
 	AgentRef          string              `json:"agent_ref"`
@@ -37,46 +37,46 @@ type extractionRequest struct {
 func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 	var in extractionRequest
 	if err := decodeStrictJSON(w, r, &in); err != nil {
-		s.fail(w, 400, err)
+		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
-	if in.ProducerRunID == "" || in.TargetRunID == "" || in.TargetExecutionID == "" || in.ArtifactID == "" || in.AgentRef == "" || in.MappingVersion == "" || len(in.Mappings) == 0 || len(in.Mappings) > 500 {
-		s.fail(w, 422, errors.New("complete extraction identity and 1..500 mappings are required"))
+	if in.ProducerTraceID == "" || in.TargetTraceID == "" || in.TargetExecutionID == "" || in.ArtifactID == "" || in.AgentRef == "" || in.MappingVersion == "" || len(in.Mappings) == 0 || len(in.Mappings) > 500 {
+		s.fail(w, http.StatusUnprocessableEntity, errors.New("complete extraction identity and 1..500 mappings are required"))
 		return
 	}
-	producerScope, scopeErr := s.executionForArtifact(r.Context(), in.ProducerRunID, in.ArtifactID)
+	producerScope, scopeErr := s.executionForArtifact(r.Context(), in.ProducerTraceID, in.ArtifactID)
 	if scopeErr != nil {
 		if errors.Is(scopeErr, errNotFound) {
-			s.fail(w, 422, errors.New("artifact is not retained in the producer execution scope"))
+			s.fail(w, http.StatusUnprocessableEntity, errors.New("artifact is not retained in the producer execution scope"))
 		} else {
 			s.dependencyFailure(w, scopeErr)
 		}
 		return
 	}
 	targetScope, scopeErr := s.executionScope(r.Context(), in.TargetExecutionID)
-	if scopeErr != nil || targetScope.RunID != in.TargetRunID {
+	if scopeErr != nil || targetScope.TraceID != in.TargetTraceID {
 		if scopeErr != nil && !errors.Is(scopeErr, errNotFound) {
 			s.dependencyFailure(w, scopeErr)
 		} else {
-			s.fail(w, 422, errors.New("target run and execution relationship is not retained"))
+			s.fail(w, http.StatusUnprocessableEntity, errors.New("target run and execution relationship is not retained"))
 		}
 		return
 	}
 	names := map[string]bool{}
 	for _, m := range in.Mappings {
 		if m.Path == "" || m.Name == "" || (m.Type != mappingNumber && m.Type != mappingString) || names[m.Name] {
-			s.fail(w, 422, errors.New("mappings require unique names, RFC6901 paths, and number|string types"))
+			s.fail(w, http.StatusUnprocessableEntity, errors.New("mappings require unique names, RFC6901 paths, and number|string types"))
 			return
 		}
 		if _, err := parsePointer(m.Path); err != nil {
-			s.fail(w, 422, err)
+			s.fail(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		names[m.Name] = true
 	}
 	artifact, err := s.readObject(r.Context(), in.ArtifactID)
 	if errors.Is(err, errNotFound) {
-		s.fail(w, 404, errors.New("artifact not found"))
+		s.fail(w, http.StatusNotFound, errors.New("artifact not found"))
 		return
 	}
 	if err != nil {
@@ -86,29 +86,29 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 	var producer struct {
 		InputArtifact string `json:"input_artifact"`
 	}
-	if producerErr := s.getJSON(r.Context(), s.blobs, "/blobs/runs/"+in.ProducerRunID+"/run.json", &producer); producerErr != nil {
+	if producerErr := s.getJSON(r.Context(), s.blobs, "/blobs/runs/"+in.ProducerTraceID+"/run.json", &producer); producerErr != nil {
 		if errors.Is(producerErr, errNotFound) {
-			s.fail(w, 422, errors.New("producer run is not retained"))
+			s.fail(w, http.StatusUnprocessableEntity, errors.New("producer run is not retained"))
 		} else {
 			s.dependencyFailure(w, producerErr)
 		}
 		return
 	}
 	if producer.InputArtifact == "" {
-		s.fail(w, 422, errors.New("producer run does not retain immutable intake evidence"))
+		s.fail(w, http.StatusUnprocessableEntity, errors.New("producer run does not retain immutable intake evidence"))
 		return
 	}
 	var input any
 	if inputErr := s.getJSON(r.Context(), s.blobs, "/blobs/"+producer.InputArtifact, &input); inputErr != nil {
 		if errors.Is(inputErr, errNotFound) {
-			s.fail(w, 422, errors.New("producer input is not retained"))
+			s.fail(w, http.StatusUnprocessableEntity, errors.New("producer input is not retained"))
 		} else {
 			s.dependencyFailure(w, inputErr)
 		}
 		return
 	}
-	if !containsExecutionIdentity(input, in.TargetRunID, in.TargetExecutionID) {
-		s.fail(w, 422, errors.New("producer input does not link to the target execution"))
+	if !containsExecutionIdentity(input, in.TargetTraceID, in.TargetExecutionID) {
+		s.fail(w, http.StatusUnprocessableEntity, errors.New("producer input does not link to the target execution"))
 		return
 	}
 	decoder := json.NewDecoder(bytes.NewReader(artifact.Data))
@@ -128,13 +128,13 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	now := artifact.Created.UTC()
 	if now.IsZero() {
-		s.fail(w, 503, errors.New("artifact source timestamp is unavailable"))
+		s.fail(w, http.StatusServiceUnavailable, errors.New("artifact source timestamp is unavailable"))
 		return
 	}
 	records := make([]Measurement, 0, len(in.Mappings))
 	created := 0
 	for _, mapping := range in.Mappings {
-		m := Measurement{SchemaVersion: 1, ID: hashID(in.ProducerRunID, in.ArtifactID, in.MappingVersion, mapping.Name), Kind: kindJudge, RunID: in.ProducerRunID, ExecutionID: producerScope.ExecutionID, ParentExecutionID: producerScope.ParentExecutionID, Workflow: producerScope.Workflow, WorkflowVersion: &producerScope.WorkflowVersion, Agent: in.AgentRef, OccurredAt: now, TargetRunID: in.TargetRunID, TargetExecutionID: in.TargetExecutionID, ProducerRunID: in.ProducerRunID, ArtifactID: in.ArtifactID, ArtifactRevision: artifact.Revision, MappingVersion: in.MappingVersion, MetricName: mapping.Name, Status: statusDerived, Missing: []string{}}
+		m := Measurement{SchemaVersion: 1, ID: hashID(in.ProducerTraceID, in.ArtifactID, in.MappingVersion, mapping.Name), Kind: kindJudge, TraceID: in.ProducerTraceID, ExecutionID: producerScope.ExecutionID, ParentExecutionID: producerScope.ParentExecutionID, Workflow: producerScope.Workflow, WorkflowVersion: &producerScope.WorkflowVersion, Agent: in.AgentRef, OccurredAt: now, TargetTraceID: in.TargetTraceID, TargetExecutionID: in.TargetExecutionID, ProducerTraceID: in.ProducerTraceID, ArtifactID: in.ArtifactID, ArtifactRevision: artifact.Revision, MappingVersion: in.MappingVersion, MetricName: mapping.Name, Status: statusDerived, Missing: []string{}}
 		if parseErr != nil {
 			m.Status = statusInvalid
 			m.Missing = []string{"artifact/invalid JSON: " + parseErr.Error()}
@@ -182,8 +182,11 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 			existing.Revision = ""
 			if b, _ := json.Marshal(existing); !bytes.Equal(b, data) {
 				op.Phase, op.UpdatedAt = opCancelled, time.Now().UTC()
-				_, _ = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision)
-				s.fail(w, 412, errors.New("stable extraction identity already contains different content"))
+				if finishErr := s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); finishErr != nil {
+					s.dependencyFailure(w, finishErr)
+					return
+				}
+				s.fail(w, http.StatusPreconditionFailed, errors.New("stable extraction identity already contains different content"))
 				return
 			}
 			m.Revision = existingRevision
@@ -199,12 +202,20 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 			op.Phase = opProjectionPending
 		}
 		op.UpdatedAt = time.Now().UTC()
-		_, _ = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision)
+		if op.Phase == opCancelled {
+			if err = s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); err != nil {
+				s.dependencyFailure(w, err)
+				return
+			}
+		} else if _, err = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision); err != nil {
+			s.dependencyFailure(w, err)
+			return
+		}
 		records = append(records, m)
 	}
-	status := 200
+	status := http.StatusOK
 	if created > 0 {
-		status = 201
+		status = http.StatusCreated
 	}
 	writeJSON(w, status, map[string]any{"measurements": records, "created": created, "artifact_revision": artifact.Revision})
 }
@@ -231,20 +242,20 @@ func exactNumber(number json.Number) bool {
 	return scale >= -maxDecimalExponent && scale <= maxDecimalExponent
 }
 
-func containsExecutionIdentity(value any, runID, executionID string) bool {
+func containsExecutionIdentity(value any, traceID, executionID string) bool {
 	switch node := value.(type) {
 	case map[string]any:
-		if node["run_id"] == runID && node["execution_id"] == executionID {
+		if node["trace_id"] == traceID && node["execution_id"] == executionID {
 			return true
 		}
 		for _, child := range node {
-			if containsExecutionIdentity(child, runID, executionID) {
+			if containsExecutionIdentity(child, traceID, executionID) {
 				return true
 			}
 		}
 	case []any:
 		for _, child := range node {
-			if containsExecutionIdentity(child, runID, executionID) {
+			if containsExecutionIdentity(child, traceID, executionID) {
 				return true
 			}
 		}

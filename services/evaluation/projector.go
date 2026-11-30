@@ -53,21 +53,22 @@ const (
 const streamAbsent = "stream_absent"
 
 type projectionManifest struct {
-	Stream         string    `json:"stream"`
-	Hour           time.Time `json:"hour"`
-	Phase          string    `json:"phase"`
-	DeleteJobID    string    `json:"delete_job_id,omitempty"`
-	SnapshotID     string    `json:"snapshot_id,omitempty"`
-	Error          string    `json:"error,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	ExpectedIDs    []string  `json:"expected_ids,omitempty"`
-	PendingIDs     []string  `json:"pending_ids,omitempty"`
-	ActualIDs      []string  `json:"actual_ids,omitempty"`
-	Generation     int64     `json:"generation"`
-	ReplayCursor   int       `json:"replay_cursor,omitempty"`
-	VerifyCursor   int       `json:"verify_cursor,omitempty"`
-	SnapshotChunks int       `json:"snapshot_chunks,omitempty"`
-	SnapshotCount  int       `json:"snapshot_count,omitempty"`
+	Stream            string    `json:"stream"`
+	Hour              time.Time `json:"hour"`
+	Phase             string    `json:"phase"`
+	DeleteJobID       string    `json:"delete_job_id,omitempty"`
+	SnapshotID        string    `json:"snapshot_id,omitempty"`
+	Error             string    `json:"error,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	ExpectedIDs       []string  `json:"expected_ids,omitempty"`
+	PendingIDs        []string  `json:"pending_ids,omitempty"`
+	ActualIDs         []string  `json:"actual_ids,omitempty"`
+	Generation        int64     `json:"generation"`
+	ReplayCursor      int       `json:"replay_cursor,omitempty"`
+	VerifyCursor      int       `json:"verify_cursor,omitempty"`
+	SnapshotChunks    int       `json:"snapshot_chunks,omitempty"`
+	SnapshotCount     int       `json:"snapshot_count,omitempty"`
+	SnapshotChunkSize int       `json:"snapshot_chunk_size,omitempty"`
 }
 
 func projectionObject(hour time.Time) string {
@@ -141,6 +142,7 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 		switch m.Phase {
 		case phaseSnapshotNeeded:
 			m.SnapshotID = uuid.NewString()
+			m.SnapshotChunkSize = s.settings.SnapshotChunkSize
 			m.Phase = phaseSnapshotBuilding
 			m.Error = ""
 			if err := write(); err != nil {
@@ -157,7 +159,7 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 			}
 		case phaseSnapshotBuilding:
 			m.Phase, m.SnapshotID, m.Error = phaseSnapshotNeeded, "", "interrupted snapshot build discarded before remote mutation"
-			m.SnapshotChunks, m.SnapshotCount = 0, 0
+			m.SnapshotChunks, m.SnapshotCount, m.SnapshotChunkSize = 0, 0, 0
 			if err := write(); err != nil {
 				return false, err
 			}
@@ -532,14 +534,14 @@ func (s *service) ingestProjection(ctx context.Context, records []map[string]any
 	if json.Unmarshal(response, &result) != nil || len(result.Status) == 0 {
 		return false, errors.New("OpenObserve ingestion response omitted per-stream status")
 	}
-	successful, failed := 0, 0
+	successfulCount, failedCount := 0, 0
 	for _, entry := range result.Status {
-		successful += entry.Successful
-		failed += entry.Failed
+		successfulCount += entry.Successful
+		failedCount += entry.Failed
 	}
-	if failed > 0 || successful != len(records) {
-		err := fmt.Errorf("OpenObserve ingestion acknowledged %d successful and %d failed records; expected %d", successful, failed, len(records))
-		if successful > 0 {
+	if failedCount > 0 || successfulCount != len(records) {
+		err := fmt.Errorf("OpenObserve ingestion acknowledged %d successful and %d failed records; expected %d", successfulCount, failedCount, len(records))
+		if successfulCount > 0 {
 			return true, partialIngestError{err}
 		}
 		return true, err
@@ -594,10 +596,6 @@ type projectionSnapshotChunk struct {
 	Index         int                        `json:"index"`
 }
 
-// snapshotChunkSize is the number of records in one stored snapshot chunk, and
-// so the most records one replay batch holds.
-const snapshotChunkSize = 500
-
 func (s *service) projectionSnapshotObject(hour time.Time, snapshotID string, index int) string {
 	return fmt.Sprintf("measurement-projection-snapshots/%s/%s/%s/%06d.json", s.projectionStreamName(), hour.UTC().Format("20060102T15"), snapshotID, index)
 }
@@ -638,7 +636,7 @@ func (s *service) freezeProjectionSnapshot(ctx context.Context, hour time.Time, 
 		}
 		chunk.Records = append(chunk.Records, snapshot)
 		count++
-		if len(chunk.Records) == snapshotChunkSize {
+		if len(chunk.Records) == s.settings.SnapshotChunkSize {
 			err = flush()
 			if err != nil {
 				return 0, 0, err
@@ -694,7 +692,11 @@ func (s *service) projectionSnapshotBatch(ctx context.Context, manifest *project
 	if cursor >= manifest.SnapshotCount {
 		return []map[string]any{}, []string{}, false, nil
 	}
-	index := cursor / snapshotChunkSize
+	chunkSize, err := savedSnapshotChunkSize(manifest)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	index := cursor / chunkSize
 	object, err := s.readObject(ctx, s.projectionSnapshotObject(manifest.Hour, manifest.SnapshotID, index))
 	if err != nil {
 		return nil, nil, false, err
@@ -703,11 +705,11 @@ func (s *service) projectionSnapshotBatch(ctx context.Context, manifest *project
 	if json.Unmarshal(object.Data, &chunk) != nil || chunk.SnapshotID != manifest.SnapshotID || chunk.Generation != manifest.Generation {
 		return nil, nil, false, errors.New("projection snapshot chunk is invalid")
 	}
-	start := cursor % snapshotChunkSize
+	start := cursor % chunkSize
 	if start > len(chunk.Records) {
 		return nil, nil, false, errors.New("projection snapshot cursor is invalid")
 	}
-	end := start + snapshotChunkSize
+	end := start + chunkSize
 	if end > len(chunk.Records) {
 		end = len(chunk.Records)
 	}
@@ -720,6 +722,13 @@ func (s *service) projectionSnapshotBatch(ctx context.Context, manifest *project
 	return records, ids, cursor+len(records) < manifest.SnapshotCount, nil
 }
 
+func savedSnapshotChunkSize(manifest *projectionManifest) (int, error) {
+	if manifest.SnapshotChunkSize <= 0 {
+		return 0, errors.New("projection snapshot chunk size is required and must be positive")
+	}
+	return manifest.SnapshotChunkSize, nil
+}
+
 func (s *service) completeProjectionOperations(ctx context.Context, hour time.Time, generation int64) error {
 	ids, err := s.listObjects(ctx, operationPrefix)
 	if err != nil {
@@ -727,6 +736,9 @@ func (s *service) completeProjectionOperations(ctx context.Context, hour time.Ti
 	}
 	for _, id := range ids {
 		object, err := s.readObject(ctx, id)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -735,7 +747,10 @@ func (s *service) completeProjectionOperations(ctx context.Context, hour time.Ti
 			continue
 		}
 		operation.Phase, operation.Error, operation.UpdatedAt = opComplete, "", time.Now().UTC()
-		if _, err = s.writeObject(ctx, id, operation, object.Revision); err != nil && !errors.Is(err, errPrecondition) {
+		if err = s.finishOperation(ctx, id, object.Revision, &operation); errors.Is(err, errPrecondition) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}

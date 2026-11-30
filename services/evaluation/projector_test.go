@@ -21,7 +21,7 @@ const searchPath = "/api/default/_search"
 func TestProjectorWaitsForRemoteDeleteStatusBeforeReplay(t *testing.T) {
 	f, blob, orch := newFixture(t)
 	hour := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	m := Measurement{SchemaVersion: 1, ID: "u1", Kind: "usage", RunID: runA, ExecutionID: "e1", OccurredAt: hour.Add(time.Minute), Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, Status: "reported", Missing: []string{}}
+	m := Measurement{SchemaVersion: 1, ID: "u1", Kind: "usage", TraceID: runA, ExecutionID: "e1", OccurredAt: hour.Add(time.Minute), Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{}, Status: "reported", Missing: []string{}}
 	f.mu.Lock()
 	f.objects[measurementObject("usage", "u1")], _ = json.Marshal(m)
 	f.mu.Unlock()
@@ -65,7 +65,7 @@ func TestProjectorWaitsForRemoteDeleteStatusBeforeReplay(t *testing.T) {
 		}
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: "complete", UpdatedAt: time.Now().UTC()}
 	if _, err := s.writeObject(t.Context(), projectionObject(hour), manifest, "*"); err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestProjectorFailsClosedWhenDeleteIdentityIsAmbiguous(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: "complete", UpdatedAt: time.Now().UTC()}
 	if _, err := s.writeObject(t.Context(), projectionObject(hour), manifest, "*"); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestProjectorPersistsInflightAndUsesExactHourBoundary(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	complete, err := s.advanceProjection(t.Context(), hour, 1)
 	if err != nil || complete {
 		t.Fatalf("complete=%v err=%v", complete, err)
@@ -178,7 +178,7 @@ func TestProjectorPersistsInflightAndUsesExactHourBoundary(t *testing.T) {
 	object, _ := s.readObject(t.Context(), projectionObject(hour))
 	var manifest projectionManifest
 	_ = json.Unmarshal(object.Data, &manifest)
-	if manifest.Phase != "delete_requested" || manifest.DeleteJobID != "job" {
+	if manifest.Phase != "delete_requested" || manifest.DeleteJobID != "job" || manifest.SnapshotChunkSize != testServiceSettings().SnapshotChunkSize {
 		t.Fatalf("manifest %+v", manifest)
 	}
 }
@@ -188,7 +188,7 @@ func TestInterruptedRemoteSubmissionBecomesAmbiguousWithoutRetry(t *testing.T) {
 	remote := 0
 	openobserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { remote++; http.Error(w, "must not be called", 500) }))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	hour := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	for _, phase := range []string{"delete_submitting", "ingestion_submitting"} {
 		manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: phase, UpdatedAt: time.Now().UTC()}
@@ -227,7 +227,7 @@ func TestIngestionHTTP200WithFailedRowsIsNotComplete(t *testing.T) {
 func TestDefinitivePartialIngestRestartsWholeHourDeletion(t *testing.T) {
 	f, blob, orch := newFixture(t)
 	hour := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	m := Measurement{SchemaVersion: 1, ID: "partial", Kind: "execution", RunID: runA, ExecutionID: "exec", OccurredAt: hour, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
+	m := Measurement{SchemaVersion: 1, ID: "partial", Kind: "execution", TraceID: runA, ExecutionID: "exec", OccurredAt: hour, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
 	f.mu.Lock()
 	f.objects[measurementObject("execution", m.ID)], _ = json.Marshal(m)
 	f.mu.Unlock()
@@ -239,12 +239,12 @@ func TestDefinitivePartialIngestRestartsWholeHourDeletion(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	chunks, count, err := s.freezeProjectionSnapshot(t.Context(), hour, 1, "partial-snapshot")
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: "replay_ready", SnapshotID: "partial-snapshot", SnapshotChunks: chunks, SnapshotCount: count, UpdatedAt: time.Now().UTC()}
+	manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: "replay_ready", SnapshotID: "partial-snapshot", SnapshotChunks: chunks, SnapshotCount: count, SnapshotChunkSize: s.settings.SnapshotChunkSize, UpdatedAt: time.Now().UTC()}
 	_, _ = s.writeObject(t.Context(), projectionObject(hour), manifest, "*")
 	_, _ = s.advanceProjection(t.Context(), hour, 1)
 	object, _ := s.readObject(t.Context(), projectionObject(hour))
@@ -260,17 +260,19 @@ func TestProjectionSnapshotIsFrozenAcrossBatchesAndNextGenerationCatchesUp(t *te
 	f.mu.Lock()
 	for i := 0; i < 600; i++ {
 		duration := int64(i)
-		m := Measurement{SchemaVersion: 1, ID: fmt.Sprintf("m-%03d", i), Kind: "execution", RunID: runA, ExecutionID: fmt.Sprintf("e-%03d", i), OccurredAt: hour, DurationMS: &duration, Status: "derived", Missing: []string{}}
+		m := Measurement{SchemaVersion: 1, ID: fmt.Sprintf("m-%03d", i), Kind: "execution", TraceID: runA, ExecutionID: fmt.Sprintf("e-%03d", i), OccurredAt: hour, DurationMS: &duration, Status: "derived", Missing: []string{}}
 		f.objects[measurementObject("execution", m.ID)], _ = json.Marshal(m)
 	}
 	f.mu.Unlock()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	settings := testServiceSettings()
+	settings.SnapshotChunkSize = 200
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: settings}
 	chunks, count, err := s.freezeProjectionSnapshot(t.Context(), hour, 1, "snapshot-one")
-	if err != nil || chunks != 2 || count != 600 {
+	if err != nil || chunks != 3 || count != 600 {
 		t.Fatalf("freeze chunks=%d count=%d err=%v", chunks, count, err)
 	}
 	insertedDuration := int64(9999)
-	inserted := Measurement{SchemaVersion: 1, ID: "m-000a", Kind: "execution", RunID: runA, ExecutionID: "e-new", OccurredAt: hour, DurationMS: &insertedDuration, Status: "derived", Missing: []string{}}
+	inserted := Measurement{SchemaVersion: 1, ID: "m-000a", Kind: "execution", TraceID: runA, ExecutionID: "e-new", OccurredAt: hour, DurationMS: &insertedDuration, Status: "derived", Missing: []string{}}
 	updated := inserted
 	updated.ID = "m-550"
 	updated.ExecutionID = "e-550"
@@ -280,13 +282,14 @@ func TestProjectionSnapshotIsFrozenAcrossBatchesAndNextGenerationCatchesUp(t *te
 	f.nextRevision++
 	f.revisions[measurementObject("execution", updated.ID)] = fmt.Sprintf("r%d", f.nextRevision)
 	f.mu.Unlock()
-	manifest := projectionManifest{Hour: hour, Generation: 1, SnapshotID: "snapshot-one", SnapshotChunks: chunks, SnapshotCount: count}
+	manifest := projectionManifest{Hour: hour, Generation: 1, SnapshotID: "snapshot-one", SnapshotChunks: chunks, SnapshotCount: count, SnapshotChunkSize: 200}
+	s.settings.SnapshotChunkSize = 75
 	records, ids, more, err := s.projectionSnapshotBatch(t.Context(), &manifest, 0)
-	if err != nil || len(records) != 500 || len(ids) != 500 || !more {
+	if err != nil || len(records) != 200 || len(ids) != 200 || !more {
 		t.Fatalf("first snapshot batch records=%d more=%v err=%v", len(records), more, err)
 	}
-	records, ids, more, err = s.projectionSnapshotBatch(t.Context(), &manifest, 500)
-	if err != nil || len(records) != 100 || len(ids) != 100 || more {
+	records, ids, more, err = s.projectionSnapshotBatch(t.Context(), &manifest, 400)
+	if err != nil || len(records) != 200 || len(ids) != 200 || more {
 		t.Fatalf("second snapshot batch records=%d more=%v err=%v", len(records), more, err)
 	}
 	for i, id := range ids {
@@ -297,13 +300,24 @@ func TestProjectionSnapshotIsFrozenAcrossBatchesAndNextGenerationCatchesUp(t *te
 			t.Fatal("old snapshot observed concurrent insertion")
 		}
 	}
+	missingChunkSize := manifest
+	missingChunkSize.SnapshotChunkSize = 0
+	if _, _, _, missingErr := s.projectionSnapshotBatch(t.Context(), &missingChunkSize, 400); missingErr == nil {
+		t.Fatal("missing stored snapshot chunk size was accepted")
+	}
+	invalidManifest := manifest
+	invalidManifest.SnapshotChunkSize = -1
+	if _, _, _, invalidErr := s.projectionSnapshotBatch(t.Context(), &invalidManifest, 0); invalidErr == nil {
+		t.Fatal("negative stored snapshot chunk size was accepted")
+	}
+	s.settings.SnapshotChunkSize = 200
 	_, nextCount, err := s.freezeProjectionSnapshot(t.Context(), hour, 2, "snapshot-two")
 	if err != nil || nextCount != 601 {
 		t.Fatalf("next generation count=%d err=%v", nextCount, err)
 	}
-	nextManifest := projectionManifest{Hour: hour, Generation: 2, SnapshotID: "snapshot-two", SnapshotCount: nextCount}
+	nextManifest := projectionManifest{Hour: hour, Generation: 2, SnapshotID: "snapshot-two", SnapshotCount: nextCount, SnapshotChunkSize: 200}
 	foundInsert, foundUpdate := false, false
-	for cursor := 0; cursor < nextCount; cursor += 500 {
+	for cursor := 0; cursor < nextCount; cursor += 200 {
 		batch, batchIDs, _, e := s.projectionSnapshotBatch(t.Context(), &nextManifest, cursor)
 		if e != nil {
 			t.Fatal(e)
@@ -349,7 +363,7 @@ func TestDeleteWaitsForWALToPersistOwnedHour(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"record_count": int64(2)}}, "total": 1, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	_, _ = s.advanceProjection(t.Context(), hour, 1)
 	if deletes != 0 {
 		t.Fatal("delete started while WAL-only records remained")
@@ -434,7 +448,7 @@ func TestMissingStreamRequiresConfirmedSchema404(t *testing.T) {
 func TestPersistedDeletionVerificationRecoversWhenSchemaIsConfirmedAbsent(t *testing.T) {
 	f, blob, orch := newFixture(t)
 	hour := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	measurement := Measurement{SchemaVersion: 1, ID: "recover-absent", Kind: "execution", RunID: runA, ExecutionID: "exec", OccurredAt: hour, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
+	measurement := Measurement{SchemaVersion: 1, ID: "recover-absent", Kind: "execution", TraceID: runA, ExecutionID: "exec", OccurredAt: hour, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
 	f.mu.Lock()
 	f.objects[measurementObject("execution", measurement.ID)], _ = json.Marshal(measurement)
 	f.mu.Unlock()
@@ -457,12 +471,12 @@ func TestPersistedDeletionVerificationRecoversWhenSchemaIsConfirmedAbsent(t *tes
 		}
 	}))
 	defer server.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	chunks, count, err := s.freezeProjectionSnapshot(t.Context(), hour, 1, "upgrade-snapshot")
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: "deletion_verifying", SnapshotID: "upgrade-snapshot", SnapshotChunks: chunks, SnapshotCount: count, UpdatedAt: time.Now().UTC()}
+	manifest := projectionManifest{Stream: projectionStream, Hour: hour, Generation: 1, Phase: "deletion_verifying", SnapshotID: "upgrade-snapshot", SnapshotChunks: chunks, SnapshotCount: count, SnapshotChunkSize: s.settings.SnapshotChunkSize, UpdatedAt: time.Now().UTC()}
 	_, _ = s.writeObject(t.Context(), s.projectionObject(hour), manifest, "*")
 	complete, err := s.advanceProjection(t.Context(), hour, 1)
 	if err != nil || !complete {
@@ -478,8 +492,8 @@ func TestPersistedDeletionVerificationRecoversWhenSchemaIsConfirmedAbsent(t *tes
 func TestEvidenceFiltersTargetExecutionSubtreeAndExcludesSibling(t *testing.T) {
 	f, blob, orch := newFixture(t)
 	f.mu.Lock()
-	f.objects["runs/"+runA+"/run.json"] = []byte(`{"execution_id":"target-exec","distributed_trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
-	f.objects["workflow-executions/target-exec.json"] = []byte(`{"schema_version":1,"execution_id":"target-exec","run_id":"` + runA + `","workflow":"feature","workflow_version":1,"artifact_prefix":"runs/` + runA + `","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
+	f.objects["runs/"+runA+"/run.json"] = []byte(`{"execution_id":"target-exec"}`)
+	f.objects["workflow-executions/target-exec.json"] = []byte(`{"schema_version":1,"execution_id":"target-exec","trace_id":"` + runA + `","workflow":"feature","workflow_version":1,"artifact_prefix":"runs/` + runA + `","started_at":"2026-11-01T12:00:00Z","status":"completed"}`)
 	f.mu.Unlock()
 	openobserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.Path, "/_search") {
@@ -489,10 +503,10 @@ func TestEvidenceFiltersTargetExecutionSubtreeAndExcludesSibling(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"span_id": "root", "span_attributes": map[string]any{"factory.execution_id": "target-exec"}}, {"span_id": "child", "parent_span_id": "root"}, {"span_id": "sibling", "span_attributes": map[string]any{"factory.execution_id": "other-exec"}}, {"span_id": "sibling-child", "parent_span_id": "sibling"}}, "total": 4, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
-	resp := get(t, server.URL+"/api/evidence?run_id="+runA+"&execution_id=target-exec&from=2026-11-01T11:00:00Z&to=2026-11-01T13:00:00Z")
+	resp := get(t, server.URL+"/api/evidence?trace_id="+runA+"&execution_id=target-exec&from=2026-11-01T11:00:00Z&to=2026-11-01T13:00:00Z")
 	defer closeBody(t, resp.Body)
 	var result struct {
 		SourceStatus string           `json:"source_status"`

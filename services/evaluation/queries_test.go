@@ -33,7 +33,7 @@ func TestJudgeSeriesUsesTargetRunCountsMissingAndHidesIncompleteHours(t *testing
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"bucket": hour.Format(time.RFC3339), "group_key": "target-a", "value": 1}, {"bucket": hour.Add(time.Hour).Format(time.RFC3339), "group_key": "target-a", "value": 2}, {"bucket": hour.Add(time.Hour).Format(time.RFC3339), "group_key": "", "value": 9}}, "total": 3, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	resp := get(t, server.URL+"/api/series?metric=quality&group_by=run&from=2026-11-01T12:00:00Z&to=2026-11-01T14:00:00Z")
@@ -48,7 +48,7 @@ func TestJudgeSeriesUsesTargetRunCountsMissingAndHidesIncompleteHours(t *testing
 	if resp.StatusCode != 200 || len(result.Series) != 1 || result.Series[0].Key != "target-a" || len(result.Series[0].Points) != 1 || result.Coverage["known"] != 1 || result.Coverage["missing"] != 3 {
 		t.Fatalf("series status=%d %+v", resp.StatusCode, result)
 	}
-	if len(queries) < 2 || !strings.Contains(queries[0], "target_run_id") || !strings.Contains(queries[0], "metric_name = 'quality'") {
+	if len(queries) < 2 || !strings.Contains(queries[0], "target_trace_id") || !strings.Contains(queries[0], "metric_name = 'quality'") {
 		t.Fatalf("queries %v", queries)
 	}
 }
@@ -57,10 +57,10 @@ func TestSeriesNarrowsToRunsWithTheChosenOutcome(t *testing.T) {
 	f, blob, orch := newFixture(t)
 	f.mu.Lock()
 	for run, status := range map[string]string{"run-ok": "completed", "run-bad": "failed", "run-going": "running"} {
-		f.objects["workflow-executions/exec-"+run+".json"] = []byte(`{"schema_version":1,"execution_id":"exec-` + run + `","run_id":"` + run + `","artifact_prefix":"runs/` + run + `","status":"` + status + `"}`)
+		f.objects["workflow-executions/exec-"+run+".json"] = []byte(`{"schema_version":1,"execution_id":"exec-` + run + `","trace_id":"` + run + `","artifact_prefix":"runs/` + run + `","status":"` + status + `"}`)
 	}
 	// A nested workflow's own execution never decides its run's outcome.
-	f.objects["workflow-executions/exec-child.json"] = []byte(`{"schema_version":1,"execution_id":"exec-child","parent_execution_id":"exec-run-ok","run_id":"run-ok-child","artifact_prefix":"runs/run-ok","status":"failed"}`)
+	f.objects["workflow-executions/exec-child.json"] = []byte(`{"schema_version":1,"execution_id":"exec-child","parent_execution_id":"exec-run-ok","trace_id":"run-ok-child","artifact_prefix":"runs/run-ok","status":"failed"}`)
 	f.mu.Unlock()
 	queries := []string{}
 	openobserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +78,7 @@ func TestSeriesNarrowsToRunsWithTheChosenOutcome(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []any{}, "total": 0, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	series := server.URL + "/api/series?metric=duration_ms&group_by=workflow&from=2026-11-01T12:00:00Z&to=2026-11-01T14:00:00Z"
@@ -91,7 +91,7 @@ func TestSeriesNarrowsToRunsWithTheChosenOutcome(t *testing.T) {
 		}
 		return resp.StatusCode
 	}
-	for outcome, want := range map[string]string{"failed": "run_id IN ('run-bad')", "completed": "run_id IN ('run-ok')"} {
+	for outcome, want := range map[string]string{"failed": "trace_id IN ('run-bad')", "completed": "trace_id IN ('run-ok')"} {
 		queries = queries[:0]
 		if status := statusOf(series + "&outcome=" + outcome); status != 200 || len(queries) < 3 {
 			t.Fatalf("outcome %s: status %d, queries %v", outcome, status, queries)
@@ -103,7 +103,7 @@ func TestSeriesNarrowsToRunsWithTheChosenOutcome(t *testing.T) {
 		}
 	}
 	queries = queries[:0]
-	if status := statusOf(series); status != 200 || len(queries) == 0 || strings.Contains(queries[0], "DISTINCT") || strings.Contains(queries[0], "run_id IN") {
+	if status := statusOf(series); status != 200 || len(queries) == 0 || strings.Contains(queries[0], "DISTINCT") || strings.Contains(queries[0], "trace_id IN") {
 		t.Fatalf("without an outcome every run counts: status %d, queries %v", status, queries)
 	}
 	if status := statusOf(series + "&outcome=running"); status != 422 {
@@ -111,7 +111,7 @@ func TestSeriesNarrowsToRunsWithTheChosenOutcome(t *testing.T) {
 	}
 }
 
-func TestPendingHoursComeFromTheProjectorsLastReadingWhileItHolds(t *testing.T) {
+func TestPendingHoursReadOpenOperationsWithoutProcessCache(t *testing.T) {
 	hour := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	reads := 0
 	f, blob, orch := newFixture(t)
@@ -125,23 +125,21 @@ func TestPendingHoursComeFromTheProjectorsLastReadingWhileItHolds(t *testing.T) 
 		http.Redirect(w, r, blob.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 	}))
 	defer counting.Close()
-	s := &service{blobs: counting.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: counting.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	from, to := hour.Add(-time.Hour), hour.Add(time.Hour)
 
-	version := s.pending.begin()
-	s.pending.store(version, map[time.Time]bool{hour: true}, time.Now())
-	if got, err := s.pendingProjectionHours(t.Context(), from, to); err != nil || len(got) != 1 || !got[0].Equal(hour) || reads != 0 {
-		t.Fatalf("a fresh reading answers without reading operations: %v %v, %d reads", got, err, reads)
+	if got, err := s.pendingProjectionHours(t.Context(), from, to); err != nil || len(got) != 1 || !got[0].Equal(hour) || reads == 0 {
+		t.Fatalf("first reading = %v %v, %d reads", got, err, reads)
 	}
-	s.pending.invalidate()
-	s.pending.store(version, map[time.Time]bool{}, time.Now())
-	if got, err := s.pendingProjectionHours(t.Context(), from, to); err != nil || len(got) != 1 || reads == 0 {
-		t.Fatalf("a reading begun before an operation was written is never kept: %v %v, %d reads", got, err, reads)
+	firstReads := reads
+	if got, err := s.pendingProjectionHours(t.Context(), from, to); err != nil || len(got) != 1 || reads <= firstReads {
+		t.Fatalf("second reading = %v %v, %d reads", got, err, reads)
 	}
-	reads = 0
-	s.pending.store(s.pending.begin(), map[time.Time]bool{}, time.Now().Add(-2*pendingSnapshotAge))
-	if got, err := s.pendingProjectionHours(t.Context(), from, to); err != nil || len(got) != 1 || reads == 0 {
-		t.Fatalf("an old reading gives way to the operations themselves: %v %v, %d reads", got, err, reads)
+	f.mu.Lock()
+	delete(f.objects, operationPrefix+"/op.json")
+	f.mu.Unlock()
+	if got, err := s.pendingProjectionHours(t.Context(), from, to); err != nil || len(got) != 0 {
+		t.Fatalf("reading after removal = %v %v", got, err)
 	}
 }
 
@@ -151,7 +149,7 @@ func TestCurrencyIsOnlyRequiredForCostSeries(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []any{}, "total": 0, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	resp := get(t, server.URL+"/api/series?metric=input_tokens&group_by=model&from=2026-11-01T12:00:00Z&to=2026-11-01T14:00:00Z")
@@ -186,7 +184,7 @@ func TestPartialSeriesSuppressesTotals(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"bucket": "2026-11-01T12:00:00Z", "group_key": "m", "value": 10}}, "total": 2, "is_partial": true})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	resp := get(t, server.URL+"/api/series?metric=input_tokens&group_by=model&from=2026-11-01T12:00:00Z&to=2026-11-01T14:00:00Z")
@@ -220,7 +218,7 @@ func TestSeriesParsesOpenObserveNaiveUTCBucket(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"bucket": "2026-11-21T20:00:00", "group_key": "workflow-a", "value": 938}}, "total": 1, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	resp := get(t, server.URL+"/api/series?metric=duration_ms&group_by=workflow&from=2026-11-21T19:00:00Z&to=2026-11-21T21:00:00Z")
@@ -252,7 +250,7 @@ func TestInvalidSeriesBucketMakesQueryIncomplete(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"bucket": "not-a-time", "group_key": "workflow-a", "value": 938}}, "total": 1, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	resp := get(t, server.URL+"/api/series?metric=duration_ms&group_by=workflow&from=2026-11-21T19:00:00Z&to=2026-11-21T21:00:00Z")
@@ -277,7 +275,7 @@ func TestCostSeriesReturnsExactRationalTotalAndApproximateChart(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"_timestamp": hour.Format(time.RFC3339), "group_key": "model-a", "amount_numerator": "1", "amount_denominator": "3", "currency": "EUR", "cost_status": "available"}, {"_timestamp": hour.Add(time.Minute).Format(time.RFC3339), "group_key": "model-a", "amount_numerator": "1", "amount_denominator": "3", "currency": "EUR", "cost_status": "available"}}, "total": 2, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	resp := get(t, server.URL+"/api/series?metric=cost&group_by=model&currency=EUR&from=2026-11-01T12:00:00Z&to=2026-11-01T14:00:00Z")
@@ -303,7 +301,7 @@ func TestCostSeriesConvertsRequestedCurrencyWithoutRecalculation(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"hits": []map[string]any{{"_timestamp": hour.Format(time.RFC3339), "group_key": "model-a", "amount_numerator": "11", "amount_denominator": "50", "currency": "USD", "cost_status": "available"}}, "total": 1, "is_partial": false})
 	}))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	get := func(currency string) *exactSeriesValue {
@@ -329,16 +327,18 @@ func TestCostSeriesConvertsRequestedCurrencyWithoutRecalculation(t *testing.T) {
 
 func TestEvidenceArtifactIsExecutionScopedAndCapped(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	content := strings.Repeat("x", (1<<20)+17)
+	content := strings.Repeat("x", 81)
 	f.mu.Lock()
-	f.objects["workflow-executions/exec.json"] = []byte(`{"schema_version":1,"execution_id":"exec","run_id":"run","workflow":"w","workflow_version":1,"artifact_prefix":"runs/run/child","started_at":"2026-01-01T00:00:00Z","status":"completed"}`)
-	f.objects["runs/run/child/output"] = []byte(content)
-	f.objects["runs/run/sibling/output"] = []byte("secret")
+	f.objects["workflow-executions/exec.json"] = []byte(`{"schema_version":1,"execution_id":"exec","trace_id":"` + runA + `","workflow":"w","workflow_version":1,"artifact_prefix":"runs/` + runA + `/child","started_at":"2026-01-01T00:00:00Z","status":"completed"}`)
+	f.objects["runs/"+runA+"/child/output"] = []byte(content)
+	f.objects["runs/"+runA+"/sibling/output"] = []byte("secret")
 	f.mu.Unlock()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	settings := testServiceSettings()
+	settings.ArtifactPreviewMaxBytes = 64
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: settings}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
-	resp := get(t, server.URL+"/api/evidence/artifact?run_id=run&execution_id=exec&artifact_id=runs/run/child/output")
+	resp := get(t, server.URL+"/api/evidence/artifact?trace_id="+runA+"&execution_id=exec&artifact_id=runs/"+runA+"/child/output")
 	var result struct {
 		Content   string `json:"content"`
 		Truncated bool   `json:"truncated"`
@@ -346,10 +346,10 @@ func TestEvidenceArtifactIsExecutionScopedAndCapped(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&result)
 	_ = resp.Body.Close()
-	if resp.StatusCode != 200 || !result.Truncated || len(result.Content) != (1<<20) || result.Bytes != len(content) {
+	if resp.StatusCode != http.StatusOK || !result.Truncated || len(result.Content) != 64 || result.Bytes != len(content) {
 		t.Fatalf("artifact status=%d len=%d result=%+v", resp.StatusCode, len(result.Content), result)
 	}
-	resp = get(t, server.URL+"/api/evidence/artifact?run_id=run&execution_id=exec&artifact_id=runs/run/sibling/output")
+	resp = get(t, server.URL+"/api/evidence/artifact?trace_id="+runA+"&execution_id=exec&artifact_id=runs/"+runA+"/sibling/output")
 	if err := resp.Body.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 
 	// openObserveSearch error cases: unconfigured, non-200, function_error.
 	f, blob, orch := newFixture(t)
-	sUnconf := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	sUnconf := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	if _, err := sUnconf.openObserveSearch(t.Context(), "SELECT 1", time.Now().Add(-time.Hour), time.Now(), 0, 1, ""); err == nil {
 		t.Fatal("unconfigured openObserveSearch succeeded")
 	}
@@ -399,7 +399,7 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 	}))
 	defer openobserve.Close()
 
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 
@@ -414,12 +414,12 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 	}
 
 	// getEvidenceArtifact validation & 404s.
-	for _, query := range []string{"", "run_id=r&execution_id=e"} {
+	for _, query := range []string{"", "trace_id=r&execution_id=e"} {
 		if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence/artifact?"+query, ""); code != http.StatusBadRequest {
 			t.Fatalf("getEvidenceArtifact(%s) = %d", query, code)
 		}
 	}
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence/artifact?run_id=r&execution_id=missing&artifact_id=runs/r/a", ""); code != http.StatusNotFound {
+	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence/artifact?trace_id="+runA+"&execution_id=missing&artifact_id=runs/"+runA+"/a", ""); code != http.StatusNotFound {
 		t.Fatalf("missing scope artifact = %d", code)
 	}
 	f.mu.Lock()
@@ -427,7 +427,7 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 	f.objects["workflow-executions/exec-a.json"], _ = json.Marshal(executionScope{
 		SchemaVersion:  1,
 		ExecutionID:    "exec-a",
-		RunID:          runA,
+		TraceID:        runA,
 		Workflow:       "feature",
 		ArtifactPrefix: "runs/" + runA,
 		StartedAt:      time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
@@ -435,21 +435,18 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 		Status:         "completed",
 	})
 	f.mu.Unlock()
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence/artifact?run_id="+runA+"&execution_id=exec-a&artifact_id=runs/"+runA+"/nope", ""); code != http.StatusNotFound {
+	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence/artifact?trace_id="+runA+"&execution_id=exec-a&artifact_id=runs/"+runA+"/nope", ""); code != http.StatusNotFound {
 		t.Fatalf("missing artifact = %d", code)
 	}
 
 	// getEvidence validation & pagination.
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA, ""); code != http.StatusBadRequest {
+	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA, ""); code != http.StatusBadRequest {
 		t.Fatalf("missing execution_id = %d", code)
 	}
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA+"&execution_id=missing", ""); code != http.StatusOK {
+	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA+"&execution_id=missing", ""); code != http.StatusOK {
 		t.Fatalf("missing scope evidence = %d", code)
 	}
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id=other&execution_id=exec-a", ""); code != http.StatusUnprocessableEntity {
-		t.Fatalf("mismatched run_id = %d", code)
-	}
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA+"&execution_id=exec-a&trace_id="+strings.Repeat("b", 32), ""); code != http.StatusUnprocessableEntity {
+	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runB+"&execution_id=exec-a", ""); code != http.StatusUnprocessableEntity {
 		t.Fatalf("mismatched trace_id = %d", code)
 	}
 	for _, query := range []string{
@@ -459,11 +456,11 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 		"from=bad",
 		"to=bad",
 	} {
-		if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA+"&execution_id=exec-a&"+query, ""); code != http.StatusBadRequest {
+		if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA+"&execution_id=exec-a&"+query, ""); code != http.StatusBadRequest {
 			t.Fatalf("getEvidence(%s) = %d", query, code)
 		}
 	}
-	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA+"&execution_id=exec-a&from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z", ""); code != http.StatusUnprocessableEntity {
+	if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA+"&execution_id=exec-a&from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z", ""); code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid evidence range = %d", code)
 	}
 
@@ -475,7 +472,7 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 		"total":      2,
 		"is_partial": false,
 	}
-	code, data := request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA+"&execution_id=exec-a&limit=1", "")
+	code, data := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA+"&execution_id=exec-a&limit=1", "")
 	if code != http.StatusOK {
 		t.Fatalf("evidence page 1 = %d %s", code, data)
 	}
@@ -489,7 +486,7 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 	if len(ev.Spans) != 1 || ev.NextCursor == "" || ev.SourceStatus != sourceAvailable || len(ev.Artifacts) == 0 {
 		t.Fatalf("evidence page 1 = %+v", ev)
 	}
-	code, _ = request(t, http.MethodGet, srv.URL+"/api/evidence?run_id="+runA+"&execution_id=exec-a&limit=1&cursor="+ev.NextCursor, "")
+	code, _ = request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA+"&execution_id=exec-a&limit=1&cursor="+ev.NextCursor, "")
 	if code != http.StatusOK {
 		t.Fatalf("evidence page 2 = %d", code)
 	}
@@ -544,5 +541,66 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 	code, data = request(t, http.MethodGet, srv.URL+"/api/series?metric=cost&group_by=model&currency=EUR&from=2026-11-01T12:00:00Z&to=2026-11-01T14:00:00Z", "")
 	if code != http.StatusOK || !strings.Contains(string(data), `"query_complete":false`) {
 		t.Fatalf("invalid timestamp cost series = %d %s", code, data)
+	}
+}
+
+func TestListWorkflowTracesFiltersCompletedExecutions(t *testing.T) {
+	f, blob, orch := newFixture(t)
+	traceOld := "01900000000070008000000000000001"
+	traceNew := "01900000000070008000000000000002"
+	traceOther := "01900000000070008000000000000003"
+	f.mu.Lock()
+	f.objects["workflow-executions/exec-old.json"], _ = json.Marshal(executionScope{
+		SchemaVersion: 1, ExecutionID: "exec-old", TraceID: traceOld, Workflow: "ecc/plan", WorkflowVersion: 2,
+		ArtifactPrefix: "runs/" + traceOld, StartedAt: time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC), Status: "completed",
+	})
+	f.objects["workflow-executions/exec-new.json"], _ = json.Marshal(executionScope{
+		SchemaVersion: 1, ExecutionID: "exec-new", TraceID: traceNew, Workflow: "ecc/plan", WorkflowVersion: 2,
+		ArtifactPrefix: "runs/" + traceNew, StartedAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Status: "completed",
+	})
+	f.objects["workflow-executions/exec-running.json"], _ = json.Marshal(executionScope{
+		SchemaVersion: 1, ExecutionID: "exec-running", TraceID: traceOther, Workflow: "ecc/plan", WorkflowVersion: 2,
+		ArtifactPrefix: "runs/" + traceOther, StartedAt: time.Date(2026, 11, 1, 13, 0, 0, 0, time.UTC), Status: "running",
+	})
+	f.objects["workflow-executions/exec-v1.json"], _ = json.Marshal(executionScope{
+		SchemaVersion: 1, ExecutionID: "exec-v1", TraceID: traceOther, Workflow: "ecc/plan", WorkflowVersion: 1,
+		ArtifactPrefix: "runs/" + traceOther, StartedAt: time.Date(2026, 11, 1, 11, 0, 0, 0, time.UTC), Status: "completed",
+	})
+	f.objects["runs/"+traceOld+"/run.json"] = []byte(`{"trace_id":"` + traceOld + `","input_artifact":"runs/` + traceOld + `/input"}`)
+	f.objects["runs/"+traceNew+"/run.json"] = []byte(`{"trace_id":"` + traceNew + `","input_artifact":"runs/` + traceNew + `/input"}`)
+	f.mu.Unlock()
+
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
+	srv := httptest.NewServer(s.routes())
+	t.Cleanup(srv.Close)
+
+	for _, query := range []string{"", "workflow=ecc/plan", "workflow=ecc/plan&workflow_version=0", "workflow=ecc/plan&workflow_version=v2"} {
+		if code, _ := request(t, http.MethodGet, srv.URL+"/api/evidence/traces?"+query, ""); code != http.StatusBadRequest {
+			t.Fatalf("invalid query %q = %d", query, code)
+		}
+	}
+
+	code, body := request(t, http.MethodGet, srv.URL+"/api/evidence/traces?workflow=ecc/plan&workflow_version=2", "")
+	if code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", code, body)
+	}
+	var out struct {
+		Traces []struct {
+			TraceID         string `json:"trace_id"`
+			ExecutionID     string `json:"execution_id"`
+			InputArtifactID string `json:"input_artifact_id"`
+		} `json:"traces"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Traces) != 2 {
+		t.Fatalf("traces=%+v", out.Traces)
+	}
+	if out.Traces[0].TraceID != traceNew || out.Traces[0].ExecutionID != "exec-new" || out.Traces[0].InputArtifactID != "runs/"+traceNew+"/input" {
+		t.Fatalf("first=%+v", out.Traces[0])
+	}
+	if out.Traces[1].TraceID != traceOld || out.Traces[1].ExecutionID != "exec-old" || out.Traces[1].InputArtifactID != "runs/"+traceOld+"/input" {
+		t.Fatalf("second=%+v", out.Traces[1])
 	}
 }

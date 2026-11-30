@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"regexp"
@@ -76,14 +77,13 @@ type Measurement struct {
 	ID                  string             `json:"id"`
 	Kind                string             `json:"kind"`
 	Revision            string             `json:"revision,omitempty"`
-	RunID               string             `json:"run_id"`
+	TraceID             string             `json:"trace_id"`
 	ExecutionID         string             `json:"execution_id"`
 	ParentExecutionID   string             `json:"parent_execution_id,omitempty"`
 	Workflow            string             `json:"workflow,omitempty"`
 	WorkflowVersion     *int               `json:"workflow_version,omitempty"`
 	Agent               string             `json:"agent,omitempty"`
 	AgentVersion        *int               `json:"agent_version,omitempty"`
-	TraceID             string             `json:"trace_id,omitempty"`
 	SpanID              string             `json:"span_id,omitempty"`
 	OccurredAt          time.Time          `json:"occurred_at"`
 	Vendor              string             `json:"vendor,omitempty"`
@@ -97,9 +97,9 @@ type Measurement struct {
 	UncachedInputTokens *int64             `json:"uncached_input_tokens,omitempty"`
 	ReasoningTokens     *int64             `json:"reasoning_tokens,omitempty"`
 	DurationMS          *int64             `json:"duration_ms,omitempty"`
-	TargetRunID         string             `json:"target_run_id,omitempty"`
+	TargetTraceID       string             `json:"target_trace_id,omitempty"`
 	TargetExecutionID   string             `json:"target_execution_id,omitempty"`
-	ProducerRunID       string             `json:"producer_run_id,omitempty"`
+	ProducerTraceID     string             `json:"producer_trace_id,omitempty"`
 	ArtifactID          string             `json:"artifact_id,omitempty"`
 	ArtifactRevision    string             `json:"artifact_revision,omitempty"`
 	MappingVersion      string             `json:"mapping_version,omitempty"`
@@ -195,6 +195,7 @@ func (s *service) measurementRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/series", s.getSeries)
 	mux.HandleFunc("GET /api/evidence", s.getEvidence)
 	mux.HandleFunc("GET /api/evidence/artifact", s.getEvidenceArtifact)
+	mux.HandleFunc("GET /api/evidence/traces", s.listWorkflowTraces)
 	s.backfillRoutes(mux)
 }
 
@@ -230,11 +231,11 @@ func validateMeasurement(m *Measurement, pathID string) error {
 	if m.Missing == nil {
 		return errors.New("missing must explicitly describe unavailable evidence")
 	}
-	if m.RunID == "" && !hasMissingField(m.Missing, "run_id") || m.ExecutionID == "" && !hasMissingField(m.Missing, "execution_id") {
-		return errors.New("missing run/execution attribution requires explicit missing reasons")
+	if m.TraceID == "" && !hasMissingField(m.Missing, "trace_id") || m.ExecutionID == "" && !hasMissingField(m.Missing, "execution_id") {
+		return errors.New("missing trace/execution attribution requires explicit missing reasons")
 	}
-	if m.Kind != kindUsage && (m.RunID == "" || m.ExecutionID == "") {
-		return errors.New("execution and judge measurements require run_id and execution_id")
+	if m.Kind != kindUsage && (m.TraceID == "" || m.ExecutionID == "") {
+		return errors.New("execution and judge measurements require trace_id and execution_id")
 	}
 	if m.Status != statusReported && m.Status != statusDerived && m.Status != statusMissing && m.Status != statusInvalid && m.Status != statusEstimated {
 		return errors.New("invalid status")
@@ -257,7 +258,7 @@ func validateMeasurement(m *Measurement, pathID string) error {
 			}
 		}
 	}
-	if m.Kind == kindJudge && (m.ProducerRunID == "" || m.ArtifactID == "" || m.MappingVersion == "" || m.MetricName == "") {
+	if m.Kind == kindJudge && (m.ProducerTraceID == "" || m.ArtifactID == "" || m.MappingVersion == "" || m.MetricName == "") {
 		return errors.New("judge measurement identity is incomplete")
 	}
 	return nil
@@ -325,7 +326,10 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 	revision, err := s.writeObject(r.Context(), op.ObjectID, m, condition)
 	if errors.Is(err, errPrecondition) {
 		op.Phase, op.UpdatedAt = opCancelled, time.Now().UTC()
-		_, _ = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision)
+		if finishErr := s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); finishErr != nil {
+			s.dependencyFailure(w, finishErr)
+			return
+		}
 		s.fail(w, 412, err)
 		return
 	}
@@ -415,11 +419,11 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 422, errors.New("from must precede to"))
 		return
 	}
-	limit := 100
+	limit := s.settings.MeasurementDefaultLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err = strconv.Atoi(raw)
-		if err != nil || limit < 1 || limit > 1000 {
-			s.fail(w, 400, errors.New("limit must be 1..1000"))
+		if err != nil || limit < 1 || limit > s.settings.MeasurementMaxLimit {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("limit must be 1..%d", s.settings.MeasurementMaxLimit))
 			return
 		}
 	}
@@ -453,7 +457,7 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			m.Revision = object.Revision
-			if run := r.URL.Query().Get("run_id"); run != "" && m.RunID != run {
+			if traceID := r.URL.Query().Get("trace_id"); traceID != "" && m.TraceID != traceID {
 				continue
 			}
 			if from != nil && m.OccurredAt.Before(*from) || to != nil && !m.OccurredAt.Before(*to) {
@@ -489,9 +493,8 @@ func (s *service) dependencyFailure(w http.ResponseWriter, err error) {
 // optional fraction. It accepts neither an exponent nor a fraction "a/b".
 var decimalPattern = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
 
-// maxDecimalExponent is the largest power of ten a number may be scaled by.
-// It is the bound math/big applies when it parses a number, and keeps the
-// integers of an exact fraction from growing without limit.
+// maxDecimalExponent bounds the decimal scale of nonzero values to protect
+// memory when a power of ten is expanded into an exact numerator or denominator.
 const maxDecimalExponent = 1_000_000
 
 // decimal reads a decimal string as an exact fraction. The fraction is built

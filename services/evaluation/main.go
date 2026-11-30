@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -37,7 +38,6 @@ type RunSnapshot struct {
 	Finished           time.Time `json:"finished,omitempty"`
 	Status             string    `json:"status"`
 	InputArtifact      string    `json:"input_artifact,omitempty"`
-	DistributedTraceID string    `json:"distributed_trace_id,omitempty"`
 	IndexError         string    `json:"index_error,omitempty"`
 	Agents             []string  `json:"agents"`
 	DurationMS         int64     `json:"duration_ms,omitempty"`
@@ -45,6 +45,20 @@ type RunSnapshot struct {
 	SourcePresent      bool      `json:"source_present"`
 	AgentsComplete     bool      `json:"agents_complete"`
 	HistoryUnavailable bool      `json:"history_unavailable,omitempty"`
+}
+
+// isTraceID reports whether s is a canonical 32-character lowercase hexadecimal trace ID.
+func isTraceID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // EvaluationSet is a named selection of run snapshots. Every update raises its revision.
@@ -89,7 +103,7 @@ type service struct {
 	openobserveUser      string
 	openobservePassword  string
 	projectionStream     string
-	pending              pendingSnapshot
+	settings             serviceSettings
 	setMu, measurementMu sync.Mutex
 }
 
@@ -101,6 +115,16 @@ func main() {
 }
 
 func run() (err error) {
+	configPath := flag.String("config", "/config/config.yaml", "service configuration file")
+	flag.Parse()
+	config, err := loadServiceConfig(*configPath)
+	if err != nil {
+		return fmt.Errorf("loading service configuration: %w", err)
+	}
+	settings, err := config.settings()
+	if err != nil {
+		return fmt.Errorf("loading service settings: %w", err)
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	shutdown, err := initTelemetry(context.Background())
 	if err != nil {
@@ -133,7 +157,7 @@ func run() (err error) {
 		openobserve:     strings.TrimRight(env("OPENOBSERVE_URL", "http://openobserve:5080"), "/"),
 		openobserveUser: openObserveUser, openobservePassword: openObservePassword,
 		projectionStream: projectionStreamName,
-		http:             client, log: log,
+		http:             client, log: log, settings: settings,
 	}
 	if migrateErr := s.migrateLegacyPrices(context.Background()); migrateErr != nil {
 		return migrateErr
@@ -262,11 +286,11 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered = n
 	}
-	limit := 50
+	limit := s.settings.RunDefaultLimit
 	if raw := q.Get("limit"); raw != "" {
 		v, e := strconv.Atoi(raw)
-		if e != nil || v < 1 || v > 200 {
-			s.fail(w, 400, fmt.Errorf("limit must be between 1 and 200"))
+		if e != nil || v < 1 || v > s.settings.RunMaxLimit {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("limit must be between 1 and %d", s.settings.RunMaxLimit))
 			return
 		}
 		limit = v
@@ -445,8 +469,8 @@ func decodeSetInput(w http.ResponseWriter, r *http.Request) (setInput, bool) {
 	}
 	seen := map[string]bool{}
 	for _, id := range in.RunIDs {
-		if uuid.Validate(id) != nil || seen[id] {
-			http.Error(w, "run_ids must contain unique UUIDs", 400)
+		if !isTraceID(id) || seen[id] {
+			http.Error(w, "run_ids must contain unique 32-hex trace IDs", 400)
 			return in, false
 		}
 		seen[id] = true
@@ -531,11 +555,10 @@ func (s *service) catalog(ctx context.Context) ([]RunSnapshot, error) {
 // read is named in the snapshot's IndexError, so the run is still listed.
 func (s *service) readRun(ctx context.Context, id string) RunSnapshot {
 	var rec struct {
-		Started            time.Time `json:"started"`
-		TraceID            string    `json:"trace_id"`
-		DistributedTraceID string    `json:"distributed_trace_id"`
-		Workflow           string    `json:"workflow"`
-		InputArtifact      string    `json:"input_artifact"`
+		Started       time.Time `json:"started"`
+		TraceID       string    `json:"trace_id"`
+		Workflow      string    `json:"workflow"`
+		InputArtifact string    `json:"input_artifact"`
 	}
 	if err := s.getJSON(ctx, s.blobs, "/blobs/runs/"+id+"/run.json", &rec); err != nil {
 		s.log.Warn("run record is unreadable", "run", id, "error", err)
@@ -548,7 +571,7 @@ func (s *service) readRun(ctx context.Context, id string) RunSnapshot {
 		DurationMS    int64     `json:"duration_ms"`
 		DurationKnown bool      `json:"duration_known"`
 	}
-	run := RunSnapshot{TraceID: id, Workflow: rec.Workflow, Agents: []string{}, Started: rec.Started, InputArtifact: rec.InputArtifact, DistributedTraceID: rec.DistributedTraceID, SourcePresent: true}
+	run := RunSnapshot{TraceID: id, Workflow: rec.Workflow, Agents: []string{}, Started: rec.Started, InputArtifact: rec.InputArtifact, SourcePresent: true}
 	if err := s.getJSON(ctx, s.orchestrator, "/api/runs/"+id, &status); errors.Is(err, errNotFound) {
 		run.Status, run.HistoryUnavailable = runStatusUnknown, true
 	} else if err != nil {
@@ -615,7 +638,7 @@ func (s *service) runIDs(ctx context.Context) (map[string]bool, error) {
 	}
 	out := map[string]bool{}
 	for _, id := range list.Directories {
-		if uuid.Validate(id) == nil {
+		if isTraceID(id) {
 			out[id] = true
 		}
 	}
@@ -751,7 +774,7 @@ func decodeCursor(v string) (time.Time, string, error) {
 		return time.Time{}, "", err
 	}
 	parts := strings.SplitN(string(data), "\n", 2)
-	if len(parts) != 2 || uuid.Validate(parts[1]) != nil {
+	if len(parts) != 2 || !isTraceID(parts[1]) {
 		return time.Time{}, "", fmt.Errorf("invalid")
 	}
 	t, err := time.Parse(time.RFC3339Nano, parts[0])
