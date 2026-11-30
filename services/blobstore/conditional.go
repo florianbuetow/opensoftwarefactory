@@ -22,13 +22,15 @@ type transactionState struct {
 
 type putCondition struct {
 	revision string
-	kind     byte
+	kind     conditionKind
 }
 
+type conditionKind byte
+
 const (
-	conditionNone   byte = 0
-	conditionCreate byte = 1
-	conditionMatch  byte = 2
+	conditionNone conditionKind = iota
+	conditionCreate
+	conditionMatch
 )
 
 type transactionJournal struct {
@@ -118,7 +120,7 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 			revision, status, err = "", 0, errors.Join(err, cleanupErr)
 		}
 	}()
-	size, copyErr := copyObject(stage, body, objectSizeLimit(id))
+	size, copyErr := copyObject(stage, body, s.objectSizeLimit(id))
 	if copyErr == nil {
 		copyErr = stage.Sync()
 	}
@@ -159,11 +161,11 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 
 // objectSizeLimit preserves the established cap for ordinary blobs. Skills are
 // explicitly unbounded because one immutable skill version may contain large text files.
-func objectSizeLimit(id string) int64 {
+func (s *store) objectSizeLimit(id string) int64 {
 	if strings.HasPrefix(id, "skills/") {
 		return 0
 	}
-	return maxObjectBytes
+	return s.maxObjectBytes
 }
 
 func copyObject(dst io.Writer, src io.Reader, limit int64) (int64, error) {

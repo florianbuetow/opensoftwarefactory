@@ -41,10 +41,11 @@ func TestHealthzAndReadErrorBranches(t *testing.T) {
 	t.Cleanup(blobSrv.Close)
 
 	reg := &registry{
-		prefix: "agents",
-		files:  []string{"systemprompt.md", "agent.json"},
-		blobs:  blobClient{base: blobSrv.URL, client: http.DefaultClient},
-		logger: slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents",
+		files:          []string{"systemprompt.md", "agent.json"},
+		blobs:          blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		logger:         slog.New(slog.DiscardHandler),
 	}
 	handler := reg.routes()
 
@@ -90,10 +91,11 @@ func TestBlobstoreFailuresReturnBadGateway(t *testing.T) {
 	t.Cleanup(failingBlobs.Close)
 
 	reg := &registry{
-		prefix: "agents",
-		files:  []string{"systemprompt.md", "agent.json"},
-		blobs:  blobClient{base: failingBlobs.URL, client: http.DefaultClient},
-		logger: slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents",
+		files:          []string{"systemprompt.md", "agent.json"},
+		blobs:          blobClient{base: failingBlobs.URL, client: http.DefaultClient},
+		logger:         slog.New(slog.DiscardHandler),
 	}
 	handler := reg.routes()
 
@@ -136,11 +138,12 @@ func TestDeleteEntryErrorBranches(t *testing.T) {
 	t.Cleanup(blobSrv.Close)
 
 	reg := &registry{
-		prefix:    "skills",
-		files:     []string{"SKILL.md"},
-		openFiles: true,
-		blobs:     blobClient{base: blobSrv.URL, client: http.DefaultClient},
-		logger:    slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "skills",
+		files:          []string{"SKILL.md"},
+		openFiles:      true,
+		blobs:          blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		logger:         slog.New(slog.DiscardHandler),
 	}
 	handler := reg.routes()
 
@@ -182,10 +185,11 @@ func TestSeedErrorAndEdgeBranches(t *testing.T) {
 	t.Cleanup(blobSrv.Close)
 
 	reg := &registry{
-		prefix: "agents",
-		files:  []string{"systemprompt.md", "agent.json"},
-		blobs:  blobClient{base: blobSrv.URL, client: http.DefaultClient},
-		logger: slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents",
+		files:          []string{"systemprompt.md", "agent.json"},
+		blobs:          blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		logger:         slog.New(slog.DiscardHandler),
 	}
 
 	// Nonexistent seed directory is a no-op.
@@ -250,11 +254,12 @@ func TestSeedErrorAndEdgeBranches(t *testing.T) {
 
 	// Invalid skill front matter in openFiles seed fails seeding.
 	skillReg := &registry{
-		prefix:    "skills",
-		files:     []string{"SKILL.md"},
-		openFiles: true,
-		blobs:     blobClient{base: blobSrv.URL, client: http.DefaultClient},
-		logger:    slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "skills",
+		files:          []string{"SKILL.md"},
+		openFiles:      true,
+		blobs:          blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		logger:         slog.New(slog.DiscardHandler),
 	}
 	badSkillDir := t.TempDir()
 	v1Skill := filepath.Join(badSkillDir, "git", "v1")
@@ -284,7 +289,7 @@ func TestBlobClientDoErrorsAndValidPolicyID(t *testing.T) {
 	}
 
 	for _, id := range []string{"a/b/c/d/e", "latest", "group/v1", ""} {
-		if validPolicyID(id) {
+		if (&registry{registryLimits: testRegistryLimits(t)}).validName(id) {
 			t.Errorf("validPolicyID(%q) = true, want false", id)
 		}
 	}
@@ -297,12 +302,13 @@ func TestValidationUpstreamErrors(t *testing.T) {
 	t.Cleanup(errSrv.Close)
 
 	reg := &registry{
-		prefix:      "agents",
-		files:       []string{"systemprompt.md", "agent.json"},
-		policiesURL: errSrv.URL,
-		skillsURL:   errSrv.URL,
-		http:        http.DefaultClient,
-		logger:      slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents",
+		files:          []string{"systemprompt.md", "agent.json"},
+		policiesURL:    errSrv.URL,
+		skillsURL:      errSrv.URL,
+		http:           http.DefaultClient,
+		logger:         slog.New(slog.DiscardHandler),
 	}
 
 	if err := reg.validatePolicyReferences(t.Context(), "a {{policy::sec}} and {{policy::sec}}"); err == nil {

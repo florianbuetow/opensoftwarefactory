@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -11,9 +10,7 @@ type policyToken struct {
 	start, end int
 }
 
-var policySegment = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^[a-z0-9]$`)
-
-func parsePolicyTokens(text string) ([]policyToken, error) {
+func (r *registry) parsePolicyTokens(text string) ([]policyToken, error) {
 	const open = "{{policy::"
 	var tokens []policyToken
 	for offset := 0; ; {
@@ -28,26 +25,10 @@ func parsePolicyTokens(text string) ([]policyToken, error) {
 		}
 		end := start + len(open) + closeRelative + 2
 		id := text[start+len(open) : end-2]
-		if !validPolicyID(id) {
+		if !r.validName(id) {
 			return nil, fmt.Errorf("systemprompt.md has malformed policy reference %q", text[start:end])
 		}
 		tokens = append(tokens, policyToken{start: start, end: end, id: id})
 		offset = end
 	}
-}
-
-func validPolicyID(id string) bool {
-	parts := strings.Split(id, "/")
-	if len(parts) == 0 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if !policySegment.MatchString(part) || part == latestVersion {
-			return false
-		}
-		if _, ok := versionNumber(part); ok {
-			return false
-		}
-	}
-	return true
 }

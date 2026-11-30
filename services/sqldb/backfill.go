@@ -191,7 +191,6 @@ func (s *service) backfillExecutions(ctx context.Context, presentRuns map[string
 			continue
 		}
 		var exec struct {
-			RunID             string `json:"run_id"`
 			TraceID           string `json:"trace_id"`
 			ParentExecutionID string `json:"parent_execution_id"`
 			Workflow          string `json:"workflow"`
@@ -200,16 +199,10 @@ func (s *service) backfillExecutions(ctx context.Context, presentRuns map[string
 			Status            string `json:"status"`
 			WorkflowVersion   int    `json:"workflow_version"`
 		}
-		if json.Unmarshal(raw, &exec) != nil || exec.ParentExecutionID != "" {
+		if json.Unmarshal(raw, &exec) != nil || exec.ParentExecutionID != "" || exec.TraceID == "" {
 			continue
 		}
 		traceID := exec.TraceID
-		if traceID == "" {
-			traceID = exec.RunID
-		}
-		if traceID == "" {
-			continue
-		}
 		row := RunRow{
 			TraceID:         traceID,
 			Workflow:        exec.Workflow,

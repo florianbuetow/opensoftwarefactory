@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,11 +20,12 @@ import (
 )
 
 type service struct {
-	db    *sql.DB
-	http  *http.Client
-	log   *slog.Logger
-	blobs string
-	mu    sync.Mutex // serializes compound read-modify-write operations and backfill
+	db     *sql.DB
+	http   *http.Client
+	log    *slog.Logger
+	blobs  string
+	config resolvedConfig
+	mu     sync.Mutex // serializes compound read-modify-write operations and backfill
 }
 
 // RunRow is one workflow run indexed in SQLite, keyed by trace_id.
@@ -45,7 +47,6 @@ type MeasurementRow struct {
 	ID                  string   `json:"id"`
 	Kind                string   `json:"kind"`
 	TraceID             string   `json:"trace_id"`
-	RunID               string   `json:"run_id,omitempty"` // accepted on ingest, stored as trace_id
 	ExecutionID         string   `json:"execution_id,omitempty"`
 	Workflow            string   `json:"workflow,omitempty"`
 	Agent               string   `json:"agent,omitempty"`
@@ -64,9 +65,7 @@ type MeasurementRow struct {
 	TextValue           *string  `json:"text_value,omitempty"`
 	BoolValue           *bool    `json:"bool_value,omitempty"`
 	ProducerTraceID     string   `json:"producer_trace_id,omitempty"`
-	ProducerRunID       string   `json:"producer_run_id,omitempty"` // accepted on ingest, stored as producer_trace_id
 	TargetTraceID       string   `json:"target_trace_id,omitempty"`
-	TargetRunID         string   `json:"target_run_id,omitempty"` // accepted on ingest, stored as target_trace_id
 	ArtifactID          string   `json:"artifact_id,omitempty"`
 	Status              string   `json:"status,omitempty"`
 	Missing             []string `json:"missing,omitempty"`
@@ -97,6 +96,16 @@ func main() {
 }
 
 func run() error {
+	configPath := flag.String("config", "/config/config.yaml", "configuration file")
+	flag.Parse()
+	rawConfig, err := loadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	c, err := rawConfig.resolve()
+	if err != nil {
+		return err
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	dbPath := env("SQLDB_PATH", "/state/factory.db")
 	db, err := openDB(dbPath)
@@ -106,10 +115,11 @@ func run() error {
 	defer func() { _ = db.Close() }()
 
 	s := &service{
-		db:    db,
-		blobs: strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"),
-		http:  &http.Client{Timeout: 30 * time.Second},
-		log:   log,
+		db:     db,
+		blobs:  strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"),
+		http:   &http.Client{Timeout: 30 * time.Second},
+		log:    log,
+		config: c,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -232,14 +242,14 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 	since := strings.TrimSpace(q.Get("since"))
 	workflow := strings.TrimSpace(q.Get("workflow"))
 	status := strings.TrimSpace(q.Get("status"))
-	limit := 10000
+	runLimit := s.config.Runs.DefaultLimit
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		n, err := strconv.Atoi(rawLimit)
-		if err != nil || n <= 0 || n > 10000 {
-			s.fail(w, http.StatusBadRequest, errors.New("limit must be between 1 and 10000"))
+		if err != nil || n <= 0 || n > s.config.Runs.MaxLimit {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("limit must be between 1 and %d", s.config.Runs.MaxLimit))
 			return
 		}
-		limit = n
+		runLimit = n
 	}
 	const query = `
 		SELECT trace_id, workflow, workflow_version, started_at, finished_at, status, started_by, input_artifact, source, error
@@ -250,7 +260,7 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 		  AND (? = '' OR LOWER(status) = LOWER(?))
 		ORDER BY started_at DESC, trace_id DESC
 		LIMIT ?`
-	rows, err := s.db.QueryContext(r.Context(), query, since, since, workflow, workflow, status, status, limit)
+	rows, err := s.db.QueryContext(r.Context(), query, since, since, workflow, workflow, status, status, runLimit)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
@@ -294,17 +304,6 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 func (s *service) upsertMeasurement(ctx context.Context, m *MeasurementRow) error {
 	if m.ID == "" || m.Kind == "" {
 		return errors.New("id and kind are required")
-	}
-	// trace_id is the run's trace ID. A usage measurement's own trace_id is the model
-	// call's OpenTelemetry trace, so the run ID wins wherever one is given.
-	if m.RunID != "" {
-		m.TraceID = m.RunID
-	}
-	if m.ProducerTraceID == "" {
-		m.ProducerTraceID = m.ProducerRunID
-	}
-	if m.TargetTraceID == "" {
-		m.TargetTraceID = m.TargetRunID
 	}
 	if m.TraceID == "" && m.TargetTraceID != "" {
 		m.TraceID = m.TargetTraceID
@@ -369,14 +368,14 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(q.Get("kind"))
 	from := normalizeRFC3339(q.Get("from"))
 	to := normalizeRFC3339(q.Get("to"))
-	limit := 100
+	pageSize := s.config.Measurements.DefaultPageSize
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 || n > 1000 {
-			s.fail(w, http.StatusBadRequest, errors.New("limit must be between 1 and 1000"))
+		if err != nil || n <= 0 || n > s.config.Measurements.MaxPageSize {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("limit must be between 1 and %d", s.config.Measurements.MaxPageSize))
 			return
 		}
-		limit = n
+		pageSize = n
 	}
 	offset := 0
 	if cursor := strings.TrimSpace(q.Get("cursor")); cursor != "" {
@@ -398,7 +397,7 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 		  AND (? = '' OR occurred_at <= ?)
 		ORDER BY occurred_at DESC, id DESC
 		LIMIT ? OFFSET ?`
-	rows, err := s.db.QueryContext(r.Context(), query, kind, kind, from, from, to, to, limit+1, offset)
+	rows, err := s.db.QueryContext(r.Context(), query, kind, kind, from, from, to, to, pageSize+1, offset)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
@@ -430,9 +429,9 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nextCursor := ""
-	if len(items) > limit {
-		items = items[:limit]
-		nextCursor = strconv.Itoa(offset + limit)
+	if len(items) > pageSize {
+		items = items[:pageSize]
+		nextCursor = strconv.Itoa(offset + pageSize)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"measurements": items, "next_cursor": nextCursor})
 }

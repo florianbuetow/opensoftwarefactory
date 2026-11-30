@@ -15,10 +15,12 @@ import (
 	"time"
 )
 
+var testBlobLimits = blobLimits{MaxObjectBytes: 256 << 20, MaxHeaderValueBytes: 256}
+
 func newTestServer(t *testing.T) (srv *httptest.Server, root string) {
 	t.Helper()
 	root = t.TempDir()
-	h, err := newHandler(root, slog.New(slog.DiscardHandler))
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +321,7 @@ func TestBuildIndexesExistingObjects(t *testing.T) {
 		} else if err := os.RemoveAll(s.traces); err != nil {
 			t.Fatal(err)
 		}
-		h, err := newHandler(root, slog.New(slog.DiscardHandler))
+		h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -443,7 +445,7 @@ func TestTraceIndexIsNotAnObject(t *testing.T) {
 // BenchmarkTrace looks up a small trace in a store that holds many other objects.
 func BenchmarkTrace(b *testing.B) {
 	root := b.TempDir()
-	h, err := newHandler(root, slog.New(slog.DiscardHandler))
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 	if err != nil {
 		b.Fatal(err)
 	}

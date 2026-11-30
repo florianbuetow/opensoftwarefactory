@@ -17,10 +17,11 @@ import (
 )
 
 func TestSkillObjectsHaveNoSizeLimit(t *testing.T) {
-	if got := objectSizeLimit("skills/git/v1/large.txt"); got != 0 {
+	s := &store{maxObjectBytes: testBlobLimits.MaxObjectBytes}
+	if got := s.objectSizeLimit("skills/git/v1/large.txt"); got != 0 {
 		t.Fatalf("skill size limit = %d, want unlimited", got)
 	}
-	if got := objectSizeLimit("runs/t-1/output"); got != maxObjectBytes {
+	if got := s.objectSizeLimit("runs/t-1/output"); got != testBlobLimits.MaxObjectBytes {
 		t.Fatalf("ordinary object size limit = %d", got)
 	}
 	var skill bytes.Buffer
@@ -149,7 +150,7 @@ func TestStartupRecoversInterruptedPut(t *testing.T) {
 			if err = writeJSONAtomic(filepath.Join(transactions, "interrupted.json"), j); err != nil {
 				t.Fatal(err)
 			}
-			h, err := newHandler(root, slog.New(slog.DiscardHandler))
+			h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +167,7 @@ func TestStartupRecoversInterruptedPut(t *testing.T) {
 
 func TestStartupRecoversInterruptedDelete(t *testing.T) {
 	root := t.TempDir()
-	h, err := newHandler(root, slog.New(slog.DiscardHandler))
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestStartupRecoversInterruptedDelete(t *testing.T) {
 	if err = writeJSONAtomic(filepath.Join(root, "transactions", "interrupted-delete.json"), j); err != nil {
 		t.Fatal(err)
 	}
-	h, err = newHandler(root, slog.New(slog.DiscardHandler))
+	h, err = newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func TestStartupAssignsRevisionToLegacyObject(t *testing.T) {
 	if err := writeJSONAtomic(metaPath, legacy); err != nil {
 		t.Fatal(err)
 	}
-	h, err := newHandler(root, slog.New(slog.DiscardHandler))
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
 	if err != nil {
 		t.Fatal(err)
 	}

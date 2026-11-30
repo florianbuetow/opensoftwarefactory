@@ -27,14 +27,16 @@ func newTestStore(t *testing.T) *store {
 	t.Helper()
 	root := t.TempDir()
 	s := &store{
-		objects:      filepath.Join(root, "objects"),
-		meta:         filepath.Join(root, "meta"),
-		traces:       filepath.Join(root, "traces"),
-		transactions: filepath.Join(root, "transactions"),
-		logger:       slog.New(slog.DiscardHandler),
-		mu:           &sync.Mutex{},
-		tx:           &transactionState{},
-		indexed:      &atomic.Bool{},
+		objects:             filepath.Join(root, "objects"),
+		meta:                filepath.Join(root, "meta"),
+		traces:              filepath.Join(root, "traces"),
+		transactions:        filepath.Join(root, "transactions"),
+		logger:              slog.New(slog.DiscardHandler),
+		mu:                  &sync.Mutex{},
+		tx:                  &transactionState{},
+		indexed:             &atomic.Bool{},
+		maxObjectBytes:      testBlobLimits.MaxObjectBytes,
+		maxHeaderValueBytes: testBlobLimits.MaxHeaderValueBytes,
 	}
 	for _, dir := range []string{s.objects, s.meta, s.traces, s.transactions} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -92,7 +94,7 @@ func TestHandlerValidationAndDirectoryEdgeCases(t *testing.T) {
 		want    int
 	}{
 		{nil, http.MethodPut, "/blobs/.hidden", http.StatusBadRequest},
-		{map[string]string{headerCreator: strings.Repeat("a", maxHeaderValue+1)}, http.MethodPut, "/blobs/runs/ctrl", http.StatusBadRequest},
+		{map[string]string{headerCreator: strings.Repeat("a", testBlobLimits.MaxHeaderValueBytes+1)}, http.MethodPut, "/blobs/runs/ctrl", http.StatusBadRequest},
 		{nil, http.MethodGet, "/blobs/.hidden", http.StatusBadRequest},
 		{nil, http.MethodGet, "/blobs/runs/dir", http.StatusNotFound},
 		{nil, http.MethodDelete, "/blobs/.hidden", http.StatusBadRequest},
@@ -100,7 +102,7 @@ func TestHandlerValidationAndDirectoryEdgeCases(t *testing.T) {
 		{nil, http.MethodGet, "/meta/.hidden", http.StatusBadRequest},
 		{nil, http.MethodGet, "/meta/runs/dir", http.StatusNotFound},
 		{nil, http.MethodGet, "/list/.hidden", http.StatusBadRequest},
-		{nil, http.MethodGet, "/trace/" + strings.Repeat("t", maxHeaderValue+1), http.StatusBadRequest},
+		{nil, http.MethodGet, "/trace/" + strings.Repeat("t", testBlobLimits.MaxHeaderValueBytes+1), http.StatusBadRequest},
 	} {
 		if resp := do(t, tc.method, srv.URL+tc.path, "x", tc.headers); resp.StatusCode != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)

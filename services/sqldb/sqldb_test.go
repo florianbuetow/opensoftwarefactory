@@ -3,16 +3,32 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func newTestServer(t *testing.T, blobs string) *httptest.Server {
+	raw, err := loadConfig("../../infra/kubernetes/base/sqldb/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := raw.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newTestServerWithConfig(t, blobs, cfg)
+}
+
+func newTestServerWithConfig(t *testing.T, blobs string, cfg resolvedConfig) *httptest.Server {
 	t.Helper()
 	db, err := openDB(":memory:")
 	if err != nil {
@@ -20,10 +36,11 @@ func newTestServer(t *testing.T, blobs string) *httptest.Server {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	s := &service{
-		db:    db,
-		blobs: blobs,
-		http:  http.DefaultClient,
-		log:   slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		db:     db,
+		blobs:  blobs,
+		http:   http.DefaultClient,
+		log:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		config: cfg,
 	}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
@@ -54,6 +71,66 @@ func doJSON(t *testing.T, method, url string, body any) (status int, data []byte
 		t.Fatal(err)
 	}
 	return resp.StatusCode, data
+}
+
+func TestLoadConfig(t *testing.T) {
+	cfg, err := loadConfig("../../infra/kubernetes/base/sqldb/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := cfg.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Runs.DefaultLimit != 10000 || resolved.Runs.MaxLimit != 10000 {
+		t.Fatalf("run limits = %+v", resolved.Runs)
+	}
+	if resolved.Measurements.DefaultPageSize != 100 || resolved.Measurements.MaxPageSize != 1000 {
+		t.Fatalf("measurement limits = %+v", resolved.Measurements)
+	}
+
+	for _, test := range []struct {
+		name       string
+		body       string
+		missingKey string
+	}{
+		{"missing runs", "measurements:\n  default_page_size: 10\n  max_page_size: 20\n", "runs.default_limit"},
+		{"missing run max", "runs:\n  default_limit: 10\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n", "runs.max_limit"},
+		{"missing measurements", "runs:\n  default_limit: 10\n  max_limit: 20\n", "measurements.default_page_size"},
+		{"missing measurement max", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n", "measurements.max_page_size"},
+		{"zero run default", "runs:\n  default_limit: 0\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n", ""},
+		{"inverted run limits", "runs:\n  default_limit: 21\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n", ""},
+		{"inverted measurement limits", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 21\n  max_page_size: 20\n", ""},
+		{"overflowing measurement limit", fmt.Sprintf("runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 21\n  max_page_size: %d\n", math.MaxInt), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := loadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = raw.resolve(); err == nil {
+				t.Fatal("resolve unexpectedly succeeded")
+			} else if test.missingKey != "" && !strings.Contains(err.Error(), test.missingKey) {
+				t.Fatalf("error %q does not name %s", err, test.missingKey)
+			}
+		})
+	}
+	for _, body := range []string{"", "runs:\n  default_limit: 10\n  max_limit: 20\n  extra: 30\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); err == nil {
+			t.Fatal("loadConfig unexpectedly succeeded")
+		}
+	}
+	if _, err := loadConfig(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
+		t.Fatal("loadConfig of missing file unexpectedly succeeded")
+	}
 }
 
 func TestOpenDBOnDiskAndHelpers(t *testing.T) {
@@ -150,6 +227,73 @@ func TestRunsLifecycleAndFilters(t *testing.T) {
 	}
 }
 
+func TestConfiguredListLimits(t *testing.T) {
+	srv := newTestServerWithConfig(t, "", resolvedConfig{
+		Runs: resolvedRunLimits{
+			DefaultLimit: 2,
+			MaxLimit:     3,
+		},
+		Measurements: resolvedMeasurementLimits{
+			DefaultPageSize: 1,
+			MaxPageSize:     2,
+		},
+	})
+	for i := 1; i <= 3; i++ {
+		id := strconv.Itoa(i)
+		if code, body := doJSON(t, http.MethodPut, srv.URL+"/api/runs/r"+id, RunRow{
+			Workflow: "configured", Started: "2026-11-27T01:0" + id + ":00Z",
+		}); code != http.StatusOK {
+			t.Fatalf("put run %s = %d %s", id, code, body)
+		}
+		if code, body := doJSON(t, http.MethodPut, srv.URL+"/api/measurements/m"+id, MeasurementRow{
+			Kind: "usage", TraceID: "r" + id, OccurredAt: "2026-11-27T01:0" + id + ":30Z",
+		}); code != http.StatusOK {
+			t.Fatalf("put measurement %s = %d %s", id, code, body)
+		}
+	}
+
+	code, body := doJSON(t, http.MethodGet, srv.URL+"/api/runs", nil)
+	var runs map[string][]RunRow
+	if err := json.Unmarshal(body, &runs); code != http.StatusOK || err != nil || len(runs["runs"]) != 2 {
+		t.Fatalf("default run limit = %d %s (%v)", code, body, err)
+	}
+	if code, body = doJSON(t, http.MethodGet, srv.URL+"/api/runs?limit=4", nil); code != http.StatusBadRequest || !strings.Contains(string(body), "between 1 and 3") {
+		t.Fatalf("run maximum = %d %s", code, body)
+	}
+
+	code, body = doJSON(t, http.MethodGet, srv.URL+"/api/measurements", nil)
+	var page map[string]json.RawMessage
+	var measurements []MeasurementRow
+	var nextCursor string
+	if err := json.Unmarshal(body, &page); err == nil {
+		err = json.Unmarshal(page["measurements"], &measurements)
+		if err == nil {
+			err = json.Unmarshal(page["next_cursor"], &nextCursor)
+		}
+		if code != http.StatusOK || err != nil || len(measurements) != 1 || nextCursor != "1" {
+			t.Fatalf("default measurement page = %d %s (%v)", code, body, err)
+		}
+	} else {
+		t.Fatalf("default measurement page = %d %s (%v)", code, body, err)
+	}
+	code, body = doJSON(t, http.MethodGet, srv.URL+"/api/measurements?cursor=1", nil)
+	page, measurements, nextCursor = nil, nil, ""
+	if err := json.Unmarshal(body, &page); err == nil {
+		err = json.Unmarshal(page["measurements"], &measurements)
+		if err == nil {
+			err = json.Unmarshal(page["next_cursor"], &nextCursor)
+		}
+		if code != http.StatusOK || err != nil || len(measurements) != 1 || nextCursor != "2" {
+			t.Fatalf("configured measurement cursor = %d %s (%v)", code, body, err)
+		}
+	} else {
+		t.Fatalf("configured measurement cursor = %d %s (%v)", code, body, err)
+	}
+	if code, body = doJSON(t, http.MethodGet, srv.URL+"/api/measurements?limit=3", nil); code != http.StatusBadRequest || !strings.Contains(string(body), "between 1 and 2") {
+		t.Fatalf("measurement maximum = %d %s", code, body)
+	}
+}
+
 func TestMeasurementsConversionsAndSeries(t *testing.T) {
 	srv := newTestServer(t, "")
 	inTok, outTok, cachedTok, uncachedTok, reasonTok, dur := int64(100), int64(50), int64(20), int64(80), int64(10), int64(2500)
@@ -171,7 +315,7 @@ func TestMeasurementsConversionsAndSeries(t *testing.T) {
 
 	// Measurements & costs.
 	doJSON(t, http.MethodPut, srv.URL+"/api/measurements/u1", MeasurementRow{
-		Kind: "usage", RunID: "t-ok", Workflow: "w/a", Agent: "a/1", Model: "m1", OccurredAt: "2026-11-27T01:01:00Z",
+		Kind: "usage", TraceID: "t-ok", Workflow: "w/a", Agent: "a/1", Model: "m1", OccurredAt: "2026-11-27T01:01:00Z",
 		InputTokens: &inTok, OutputTokens: &outTok, CachedInputTokens: &cachedTok, UncachedInputTokens: &uncachedTok, ReasoningTokens: &reasonTok, Status: "reported",
 	})
 	doJSON(t, http.MethodPut, srv.URL+"/api/costs/u1", CostRow{
@@ -192,7 +336,7 @@ func TestMeasurementsConversionsAndSeries(t *testing.T) {
 		Kind: "execution", TraceID: "t-ok", Workflow: "w/a", OccurredAt: "2026-11-27T01:05:00Z", DurationMS: &dur, Status: "reported",
 	})
 	doJSON(t, http.MethodPut, srv.URL+"/api/measurements/j1", MeasurementRow{
-		Kind: "judge", TargetRunID: "t-ok", ProducerRunID: "t-judge", Agent: "judges/q", MetricName: "quality",
+		Kind: "judge", TargetTraceID: "t-ok", ProducerTraceID: "t-judge", Agent: "judges/q", MetricName: "quality",
 		OccurredAt: "2026-11-27T01:06:00Z", NumberValue: &score1, TextValue: &finding, BoolValue: &okBool, Status: "reported", Missing: []string{"none"},
 	})
 	doJSON(t, http.MethodPut, srv.URL+"/api/measurements/j2", MeasurementRow{
@@ -274,11 +418,11 @@ func TestBackfillFromBlobstore(t *testing.T) {
 	blobs := map[string]string{
 		"runs/r1/run.json":                            `{"trace_id":"r1","workflow":"demo/a","workflow_version":1,"started":"2026-11-27T01:00:00Z","started_by":"flo","input_artifact":"runs/r1/input"}`,
 		"runs/r1/metadata.json":                       `{"status":"completed","finished":"2026-11-27T01:02:00Z","error":""}`,
-		"workflow-executions/exec1.json":              `{"run_id":"r1","workflow":"demo/a","workflow_version":1,"started_at":"2026-11-27T01:00:00Z","closed_at":"2026-11-27T01:02:00Z","status":"completed"}`,
-		"workflow-executions/exec-removed.json":       `{"run_id":"r-old","workflow":"demo/a","workflow_version":1,"started_at":"2026-11-26T01:00:00Z","closed_at":"2026-11-26T01:02:00Z","status":"failed"}`,
+		"workflow-executions/exec1.json":              `{"trace_id":"r1","workflow":"demo/a","workflow_version":1,"started_at":"2026-11-27T01:00:00Z","closed_at":"2026-11-27T01:02:00Z","status":"completed"}`,
+		"workflow-executions/exec-removed.json":       `{"trace_id":"r-old","workflow":"demo/a","workflow_version":1,"started_at":"2026-11-26T01:00:00Z","closed_at":"2026-11-26T01:02:00Z","status":"failed"}`,
 		"measurement-config/conversions/usd-eur.json": `{"from_currency":"USD","to_currency":"EUR","rate":"0.9"}`,
-		"measurements/usage/u1.json":                  `{"id":"u1","kind":"usage","run_id":"r1","workflow":"demo/a","model":"m1","occurred_at":"2026-11-27T01:01:00Z","input_tokens":10,"output_tokens":5,"status":"reported"}`,
-		"measurements/execution/e1.json":              `{"id":"e1","kind":"execution","run_id":"r1","workflow":"demo/a","occurred_at":"2026-11-27T01:02:00Z","duration_ms":1200,"status":"reported"}`,
+		"measurements/usage/u1.json":                  `{"id":"u1","kind":"usage","trace_id":"r1","workflow":"demo/a","model":"m1","occurred_at":"2026-11-27T01:01:00Z","input_tokens":10,"output_tokens":5,"status":"reported"}`,
+		"measurements/execution/e1.json":              `{"id":"e1","kind":"execution","trace_id":"r1","workflow":"demo/a","occurred_at":"2026-11-27T01:02:00Z","duration_ms":1200,"status":"reported"}`,
 		"measurement-costs/u1.json":                   `{"usage_id":"u1","amount_numerator":"1","amount_denominator":"10","currency":"USD","status":"available","generation":1}`,
 	}
 	blobSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -377,11 +521,20 @@ func TestBackfillLoopAndErrorPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg, err := loadConfig("../../infra/kubernetes/base/sqldb/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := cfg.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &service{
-		db:    db,
-		blobs: emptyBlobs.URL,
-		http:  http.DefaultClient,
-		log:   slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		db:     db,
+		blobs:  emptyBlobs.URL,
+		http:   http.DefaultClient,
+		log:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		config: resolved,
 	}
 	s.backfillLoop(t.Context())
 

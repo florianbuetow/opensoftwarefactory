@@ -41,8 +41,6 @@ import (
 )
 
 const (
-	maxObjectBytes         = 256 << 20
-	maxHeaderValue         = 256
 	headerCreator          = "X-Creator"
 	headerTrace            = "X-Trace-Id"
 	headerCreated          = "X-Created"
@@ -87,7 +85,16 @@ func main() {
 func run() error {
 	dataPath := flag.String("data", "/data", "directory that holds the objects and metadata")
 	addr := flag.String("addr", ":8080", "listen address")
+	configPath := flag.String("config", "/config/config.yaml", "configuration file")
 	flag.Parse()
+	rawConfig, err := loadBlobConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	limits, err := rawConfig.resolve()
+	if err != nil {
+		return err
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	shutdownTelemetry, err := initTelemetry(context.Background(), "blobstore")
 	if err != nil {
@@ -100,7 +107,7 @@ func run() error {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
 		}
 	}()
-	handler, err := newHandler(*dataPath, logger)
+	handler, err := newHandler(*dataPath, logger, limits)
 	if err != nil {
 		return err
 	}
@@ -125,10 +132,11 @@ func run() error {
 	return nil
 }
 
-func newHandler(root string, logger *slog.Logger) (http.Handler, error) {
+func newHandler(root string, logger *slog.Logger, limits blobLimits) (http.Handler, error) {
 	s := &store{
 		objects: filepath.Join(root, "objects"), meta: filepath.Join(root, "meta"), traces: filepath.Join(root, "traces"),
 		transactions: filepath.Join(root, "transactions"), logger: logger, mu: &sync.Mutex{}, tx: &transactionState{}, indexed: &atomic.Bool{},
+		maxObjectBytes: limits.MaxObjectBytes, maxHeaderValueBytes: limits.MaxHeaderValueBytes,
 	}
 	for _, dir := range []string{s.objects, s.meta, s.traces, s.transactions} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -171,11 +179,13 @@ type store struct {
 	// so concurrent writes under one trace ID cannot lose entries.
 	mu *sync.Mutex
 	// indexed reports that the trace index covers every stored object.
-	indexed      *atomic.Bool
-	objects      string
-	meta         string
-	traces       string
-	transactions string
+	indexed             *atomic.Bool
+	objects             string
+	meta                string
+	traces              string
+	transactions        string
+	maxObjectBytes      int64
+	maxHeaderValueBytes int
 }
 
 // validID reports whether id is a non-empty object ID that cannot escape the root.
@@ -207,9 +217,9 @@ func (s *store) paths(id string) (object, meta string, ok bool) {
 	return filepath.Join(s.objects, rel), filepath.Join(s.meta, rel+".json"), true
 }
 
-func headerValue(r *http.Request, name string) (string, bool) {
+func (s *store) headerValue(r *http.Request, name string) (string, bool) {
 	v := strings.TrimSpace(r.Header.Get(name))
-	if len(v) > maxHeaderValue {
+	if len(v) > s.maxHeaderValueBytes {
 		return "", false
 	}
 	for _, c := range v {
@@ -227,12 +237,12 @@ func (s *store) put(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid object id", http.StatusBadRequest)
 		return
 	}
-	creator, okCreator := headerValue(r, headerCreator)
-	trace, okTrace := headerValue(r, headerTrace)
-	inputTokens, okInput := optionalNonnegativeInt64Header(r, headerEstimatedInput)
-	outputTokens, okOutput := optionalNonnegativeInt64Header(r, headerEstimatedOutput)
-	processingTime, okProcessing := optionalNonnegativeInt64Header(r, headerProcessingTime)
-	method, okMethod := headerValue(r, headerEstimationMethod)
+	creator, okCreator := s.headerValue(r, headerCreator)
+	trace, okTrace := s.headerValue(r, headerTrace)
+	inputTokens, okInput := s.optionalNonnegativeInt64Header(r, headerEstimatedInput)
+	outputTokens, okOutput := s.optionalNonnegativeInt64Header(r, headerEstimatedOutput)
+	processingTime, okProcessing := s.optionalNonnegativeInt64Header(r, headerProcessingTime)
+	method, okMethod := s.headerValue(r, headerEstimationMethod)
 	if !okCreator || !okTrace || !okInput || !okOutput || !okProcessing || !okMethod {
 		http.Error(w, "invalid metadata header", http.StatusBadRequest)
 		return
@@ -259,8 +269,8 @@ func (s *store) put(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func optionalNonnegativeInt64Header(r *http.Request, name string) (*int64, bool) {
-	raw, ok := headerValue(r, name)
+func (s *store) optionalNonnegativeInt64Header(r *http.Request, name string) (*int64, bool) {
+	raw, ok := s.headerValue(r, name)
 	if !ok || raw == "" {
 		return nil, ok
 	}
@@ -484,7 +494,7 @@ func (s *store) trace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trace := r.PathValue("trace")
-	if trace == "" || len(trace) > maxHeaderValue {
+	if trace == "" || len(trace) > s.maxHeaderValueBytes {
 		http.Error(w, "invalid trace id", http.StatusBadRequest)
 		return
 	}

@@ -37,10 +37,11 @@ func TestHTTPSpansContinueIncomingTraceAndPropagateToBlobstore(t *testing.T) {
 	}))
 	t.Cleanup(blobServer.Close)
 	reg := &registry{
-		prefix: "agents",
-		files:  []string{"systemprompt.md", "agent.json"},
-		blobs:  blobClient{base: blobServer.URL, client: tracedHTTPClient()},
-		logger: slog.New(slog.DiscardHandler),
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents",
+		files:          []string{"systemprompt.md", "agent.json"},
+		blobs:          blobClient{base: blobServer.URL, client: tracedHTTPClient()},
+		logger:         slog.New(slog.DiscardHandler),
 	}
 	server := httptest.NewServer(otelhttp.NewHandler(reg.routes(), "registry"))
 	t.Cleanup(server.Close)

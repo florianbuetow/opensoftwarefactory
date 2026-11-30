@@ -9,7 +9,7 @@
 //	DELETE /{prefix}/{name}             delete the entry with every version
 //	DELETE /{prefix}/{name}/{version}   delete that one version
 //
-// A name is a path of up to four folder segments, such as "translation/en-2-de":
+// A name is a path of folder segments up to the configured depth, such as "translation/en-2-de":
 // folders group entries. Versions are never overwritten: every change is a new
 // version stored as <prefix>/<name>/v<N>/<file> in the blobstore. On startup, the
 // versions found in the seed directory are stored if they do not exist yet.
@@ -46,36 +46,13 @@ import (
 )
 
 const (
-	maxBodyBytes              = 16 << 20
 	retiredSkillVersionPrefix = ".retired-"
 	// latestVersion is the version name that resolves to the newest stored version.
 	latestVersion = "latest"
 )
 
-// segmentPattern matches one segment of a name; a name is up to maxDepth segments.
+// segmentPattern matches one segment of a name; a name is bounded by the configured depth.
 var segmentPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-const maxDepth = 4
-
-// validName reports whether name is a path of valid segments that cannot be
-// mistaken for a version.
-func validName(name string) bool {
-	parts := strings.Split(name, "/")
-	if len(parts) > maxDepth {
-		return false
-	}
-	for _, p := range parts {
-		if !segmentPattern.MatchString(p) || p == latestVersion {
-			return false
-		}
-		if _, ok := versionNumber(p); ok {
-			return false
-		}
-	}
-	return true
-}
-
-const badName = "name must be up to four lowercase segments of letters, digits, and dashes, separated by /"
 
 func main() {
 	if err := run(); err != nil {
@@ -90,7 +67,12 @@ func run() error {
 	openFiles := flag.Bool("open-files", false, "allow additional text files below each version")
 	seed := flag.String("seed", "", "directory with <name>/<version>/<files> to store when missing")
 	addr := flag.String("addr", ":8080", "listen address")
+	configPath := flag.String("config", "/config/config.yaml", "registry settings YAML")
 	flag.Parse()
+	limits, err := loadRegistryConfig(*configPath)
+	if err != nil {
+		return err
+	}
 	if !segmentPattern.MatchString(*prefix) {
 		return fmt.Errorf("prefix %q must be lowercase letters, digits, and dashes", *prefix)
 	}
@@ -108,14 +90,15 @@ func run() error {
 	}()
 	tracedHTTP := tracedHTTPClient()
 	reg := &registry{
-		prefix:      *prefix,
-		files:       strings.Split(*files, ","),
-		openFiles:   *openFiles,
-		blobs:       blobClient{base: strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"), client: tracedHTTP},
-		policiesURL: strings.TrimRight(env("POLICY_REGISTRY_URL", "http://policy-registry:8080"), "/"),
-		skillsURL:   strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/"),
-		http:        tracedHTTP,
-		logger:      logger,
+		registryLimits: limits,
+		prefix:         *prefix,
+		files:          strings.Split(*files, ","),
+		openFiles:      *openFiles,
+		blobs:          blobClient{base: strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"), client: tracedHTTP},
+		policiesURL:    strings.TrimRight(env("POLICY_REGISTRY_URL", "http://policy-registry:8080"), "/"),
+		skillsURL:      strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/"),
+		http:           tracedHTTP,
+		logger:         logger,
 	}
 	if *seed != "" {
 		if err := reg.seedWithRetry(context.Background(), *seed, 2*time.Minute); err != nil {
@@ -155,8 +138,31 @@ type registry struct {
 	policiesURL string
 	skillsURL   string
 	files       []string
-	mu          sync.RWMutex // serializes version allocation and publication
-	openFiles   bool
+	registryLimits
+	mu        sync.RWMutex // serializes version allocation and publication
+	openFiles bool
+}
+
+// validName reports whether name is a path of valid segments that cannot be
+// mistaken for a version.
+func (r *registry) validName(name string) bool {
+	parts := strings.Split(name, "/")
+	if len(parts) > r.maxNameDepth {
+		return false
+	}
+	for _, p := range parts {
+		if !segmentPattern.MatchString(p) || p == latestVersion {
+			return false
+		}
+		if _, ok := versionNumber(p); ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *registry) badName() string {
+	return fmt.Sprintf("name must be up to %d lowercase segments of letters, digits, and dashes, separated by /", r.maxNameDepth)
 }
 
 // Entry summarizes one named entry and its versions.
@@ -255,8 +261,8 @@ func (r *registry) deleteEntry(w http.ResponseWriter, req *http.Request) {
 			name, only = name[:i], name[i+1:]
 		}
 	}
-	if !validName(name) {
-		writeError(w, http.StatusBadRequest, badName)
+	if !r.validName(name) {
+		writeError(w, http.StatusBadRequest, r.badName())
 		return
 	}
 	versions, err := r.versions(req.Context(), name)
@@ -321,8 +327,8 @@ func (r *registry) deleteFiles(ctx context.Context, name, version string, files 
 }
 
 func (r *registry) listVersions(w http.ResponseWriter, req *http.Request, name string) {
-	if !validName(name) {
-		writeError(w, http.StatusBadRequest, badName)
+	if !r.validName(name) {
+		writeError(w, http.StatusBadRequest, r.badName())
 		return
 	}
 	versions, err := r.versions(req.Context(), name)
@@ -338,8 +344,8 @@ func (r *registry) listVersions(w http.ResponseWriter, req *http.Request, name s
 }
 
 func (r *registry) getVersion(w http.ResponseWriter, req *http.Request, name, version string) {
-	if !validName(name) {
-		writeError(w, http.StatusBadRequest, badName)
+	if !r.validName(name) {
+		writeError(w, http.StatusBadRequest, r.badName())
 		return
 	}
 	if version == latestVersion {
@@ -369,10 +375,37 @@ func (r *registry) getVersion(w http.ResponseWriter, req *http.Request, name, ve
 	writeJSON(w, http.StatusOK, content)
 }
 
+func parseVersionPreconditions(q url.Values) (createOnly bool, baseVersion string, err error) {
+	if raw := q.Get("create"); raw != "" {
+		switch raw {
+		case "true":
+			createOnly = true
+		case "false":
+		default:
+			return false, "", errors.New("create must be true or false")
+		}
+	}
+	baseVersion = q.Get("base_version")
+	if createOnly && baseVersion != "" {
+		return false, "", errors.New("create and base_version cannot be used together")
+	}
+	if baseVersion != "" {
+		if _, ok := versionNumber(baseVersion); !ok {
+			return false, "", errors.New("base_version must look like v1")
+		}
+	}
+	return createOnly, baseVersion, nil
+}
+
 func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 	name := strings.Trim(req.PathValue("name"), "/")
-	if !validName(name) {
-		writeError(w, http.StatusBadRequest, badName)
+	if !r.validName(name) {
+		writeError(w, http.StatusBadRequest, r.badName())
+		return
+	}
+	createOnly, baseVersion, err := parseVersionPreconditions(req.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var body struct {
@@ -380,11 +413,11 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 	}
 	reader := io.Reader(req.Body)
 	if !r.openFiles {
-		reader = http.MaxBytesReader(w, req.Body, maxBodyBytes)
+		reader = http.MaxBytesReader(w, req.Body, r.maxBodyBytes)
 	}
 	d := json.NewDecoder(reader)
 	d.DisallowUnknownFields()
-	if err := d.Decode(&body); err != nil {
+	if err = d.Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -441,6 +474,20 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		r.fail(w, err)
 		return
+	}
+	if createOnly && len(versions) > 0 {
+		writeError(w, http.StatusConflict, fmt.Sprintf("%s %q already exists", r.prefix, name))
+		return
+	}
+	if baseVersion != "" {
+		if len(versions) == 0 {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("%s %q does not exist", r.prefix, name))
+			return
+		}
+		if latest := versions[len(versions)-1].Version; latest != baseVersion {
+			writeError(w, http.StatusConflict, fmt.Sprintf("%s %q is at %s, not %s", r.prefix, name, latest, baseVersion))
+			return
+		}
 	}
 	if len(versions) == 0 {
 		conflict, conflictErr := r.folderConflict(req.Context(), name)
@@ -568,7 +615,7 @@ func (r *registry) validateSkillReferences(ctx context.Context, agentJSON []byte
 			return &skillValidationError{status: http.StatusUnprocessableEntity, text: fmt.Sprintf("agent.json: skill %q must include a pinned version such as @v1", reference)}
 		}
 		name, version := reference[:at], reference[at+1:]
-		if !validName(name) {
+		if !r.validName(name) {
 			return &skillValidationError{status: http.StatusUnprocessableEntity, text: fmt.Sprintf("agent.json: skill %q has an invalid name", reference)}
 		}
 		if _, valid := versionNumber(version); !valid {
@@ -608,7 +655,7 @@ func (r *registry) validateSkillReferences(ctx context.Context, agentJSON []byte
 }
 
 func (r *registry) validatePolicyReferences(ctx context.Context, prompt string) error {
-	tokens, err := parsePolicyTokens(prompt)
+	tokens, err := r.parsePolicyTokens(prompt)
 	if err != nil {
 		return &policyValidationError{status: http.StatusUnprocessableEntity, text: err.Error()}
 	}
@@ -809,7 +856,7 @@ func (r *registry) names(ctx context.Context) ([]string, error) {
 		if entry && path != "" {
 			names = append(names, path)
 		}
-		if depth == maxDepth {
+		if depth == r.maxNameDepth {
 			return nil
 		}
 		for _, d := range l.Directories {
@@ -820,7 +867,7 @@ func (r *registry) names(ctx context.Context) ([]string, error) {
 			if path != "" {
 				child = path + "/" + d
 			}
-			if validName(child) {
+			if r.validName(child) {
 				if err := walk(child, depth+1); err != nil {
 					return err
 				}
@@ -1042,7 +1089,7 @@ func (r *registry) seedDir(ctx context.Context, dir, name string) error {
 		if name != "" {
 			child = name + "/" + c.Name()
 		}
-		if validName(child) {
+		if r.validName(child) {
 			if err := r.seedDir(ctx, filepath.Join(dir, c.Name()), child); err != nil {
 				return err
 			}

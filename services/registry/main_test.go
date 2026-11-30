@@ -96,7 +96,7 @@ func newTestRegistry(t *testing.T, seed string) (*httptest.Server, *fakeBlobstor
 	blobs := newFakeBlobstore()
 	blobSrv := httptest.NewServer(blobs)
 	t.Cleanup(blobSrv.Close)
-	reg := &registry{prefix: "agents", files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: http.DefaultClient}, logger: slog.New(slog.DiscardHandler)}
+	reg := &registry{registryLimits: testRegistryLimits(t), prefix: "agents", files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: http.DefaultClient}, logger: slog.New(slog.DiscardHandler)}
 	if seed != "" {
 		if err := reg.seedWithRetry(t.Context(), seed, time.Second); err != nil {
 			t.Fatal(err)
@@ -115,7 +115,8 @@ func newTestRegistryWithPolicies(t *testing.T, policies http.Handler) (*httptest
 	t.Cleanup(blobSrv.Close)
 	t.Cleanup(policySrv.Close)
 	reg := &registry{
-		prefix: "agents", files: []string{"systemprompt.md", "agent.json"},
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents", files: []string{"systemprompt.md", "agent.json"},
 		blobs:       blobClient{base: blobSrv.URL, client: http.DefaultClient},
 		policiesURL: policySrv.URL, http: policySrv.Client(), logger: slog.New(slog.DiscardHandler),
 	}
@@ -130,7 +131,8 @@ func newTestSkillRegistry(t *testing.T, seed string) (*httptest.Server, *fakeBlo
 	blobSrv := httptest.NewServer(blobs)
 	t.Cleanup(blobSrv.Close)
 	reg := &registry{
-		prefix: "skills", files: []string{"SKILL.md"}, openFiles: true,
+		registryLimits: testRegistryLimits(t),
+		prefix:         "skills", files: []string{"SKILL.md"}, openFiles: true,
 		blobs: blobClient{base: blobSrv.URL, client: http.DefaultClient}, logger: slog.New(slog.DiscardHandler),
 	}
 	if seed != "" {
@@ -603,7 +605,7 @@ func TestSkillRegistryValidatesPathsTextAndFrontMatter(t *testing.T) {
 	if len(blobs.data) != 0 {
 		t.Fatalf("invalid skill wrote files: %v", blobs.data)
 	}
-	reg := registry{prefix: "skills", files: []string{"SKILL.md"}, openFiles: true}
+	reg := registry{registryLimits: testRegistryLimits(t), prefix: "skills", files: []string{"SKILL.md"}, openFiles: true}
 	invalidUTF8 := json.RawMessage(append([]byte{'"'}, append([]byte{0xff}, '"')...))
 	if _, err := reg.encodeFiles(map[string]json.RawMessage{"SKILL.md": invalidUTF8}); err == nil || !strings.Contains(err.Error(), `file "SKILL.md" must be UTF-8 text`) {
 		t.Fatalf("invalid UTF-8 error = %v", err)
@@ -631,7 +633,7 @@ func TestIncompleteSkillIsInvisibleAndItsFilesAreRemovedOnRetry(t *testing.T) {
 
 func TestSkillCanExceedTheFixedRegistryBodyLimit(t *testing.T) {
 	srv, blobs := newTestSkillRegistry(t, "")
-	large := strings.Repeat("a", maxBodyBytes)
+	large := strings.Repeat("a", int(testRegistryLimits(t).maxBodyBytes))
 	body, err := json.Marshal(map[string]any{"files": map[string]string{
 		"SKILL.md": "---\nname: git\ndescription: Git procedures\n---\n", "large.txt": large,
 	}})
@@ -682,7 +684,8 @@ func TestAgentSkillReferencesArePinnedUniqueAndExist(t *testing.T) {
 	blobSrv := httptest.NewServer(blobs)
 	t.Cleanup(blobSrv.Close)
 	reg := &registry{
-		prefix: "agents", files: []string{"systemprompt.md", "agent.json"},
+		registryLimits: testRegistryLimits(t),
+		prefix:         "agents", files: []string{"systemprompt.md", "agent.json"},
 		blobs: blobClient{base: blobSrv.URL, client: http.DefaultClient}, policiesURL: skills.URL,
 		skillsURL: skills.URL, http: skills.Client(), logger: slog.New(slog.DiscardHandler),
 	}
@@ -710,4 +713,69 @@ func TestAgentSkillReferencesArePinnedUniqueAndExist(t *testing.T) {
 			t.Errorf("%s accepted: %d %s", name, code, response)
 		}
 	}
+}
+
+func TestVersionPreconditionsForAgentsAndSkills(t *testing.T) {
+	srv, _ := newTestRegistry(t, "")
+	agentBody := `{"files":{"systemprompt.md":"v1 prompt","agent.json":{"unpack_inputs":true}}}`
+	agentV2 := `{"files":{"systemprompt.md":"v2 prompt","agent.json":{"unpack_inputs":false}}}`
+
+	// Invalid query parameters are refused with 400.
+	for _, query := range []string{"?create=maybe", "?create=true&base_version=v1", "?base_version=latest", "?base_version=v0", "?base_version=1"} {
+		if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer"+query, agentBody, nil); code != http.StatusBadRequest {
+			t.Fatalf("query %s = %d %s", query, code, response)
+		}
+	}
+
+	// Update on missing entry fails with 404.
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer?base_version=v1", agentBody, nil); code != http.StatusNotFound {
+		t.Fatalf("update missing = %d %s", code, response)
+	}
+
+	// Create succeeds with v1, second create fails with 409.
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer?create=true", agentBody, nil); code != http.StatusCreated || !strings.Contains(response, `"version":"v1"`) {
+		t.Fatalf("create = %d %s", code, response)
+	}
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer?create=true", agentV2, nil); code != http.StatusConflict {
+		t.Fatalf("duplicate create = %d %s", code, response)
+	}
+
+	// Update with matching base_version stores v2 and preserves v1.
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer?base_version=v1", agentV2, nil); code != http.StatusCreated || !strings.Contains(response, `"version":"v2"`) {
+		t.Fatalf("update v1->v2 = %d %s", code, response)
+	}
+	// Stale base_version fails with 409.
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer?base_version=v1", agentV2, nil); code != http.StatusConflict {
+		t.Fatalf("stale update = %d %s", code, response)
+	}
+	// v1 was preserved untouched.
+	if code, response := call(t, http.MethodGet, srv.URL+"/agents/reviewer/v1", "", nil); code != http.StatusOK || !strings.Contains(response, "v1 prompt") {
+		t.Fatalf("v1 preserved = %d %s", code, response)
+	}
+
+	// Same preconditions work on skill registry (open-files mode).
+	skillSrv, _ := newTestSkillRegistry(t, "")
+	skillV1 := `{"files":{"SKILL.md":"---\nname: lint\ndescription: Lint rules\n---\n# v1\n"}}`
+	skillV2 := `{"files":{"SKILL.md":"---\nname: lint\ndescription: Lint rules\n---\n# v2\n","rules.md":"check"}}`
+	if code, response := call(t, http.MethodPost, skillSrv.URL+"/skills/lint?create=true", skillV1, nil); code != http.StatusCreated || !strings.Contains(response, `"version":"v1"`) {
+		t.Fatalf("create skill = %d %s", code, response)
+	}
+	if code, response := call(t, http.MethodPost, skillSrv.URL+"/skills/lint?create=true", skillV2, nil); code != http.StatusConflict {
+		t.Fatalf("duplicate skill = %d %s", code, response)
+	}
+	if code, response := call(t, http.MethodPost, skillSrv.URL+"/skills/lint?base_version=v1", skillV2, nil); code != http.StatusCreated || !strings.Contains(response, `"version":"v2"`) {
+		t.Fatalf("update skill = %d %s", code, response)
+	}
+	if code, response := call(t, http.MethodPost, skillSrv.URL+"/skills/lint?base_version=v1", skillV2, nil); code != http.StatusConflict {
+		t.Fatalf("stale skill update = %d %s", code, response)
+	}
+}
+
+func testRegistryLimits(t *testing.T) registryLimits {
+	t.Helper()
+	l, err := loadRegistryConfig("../../infra/kubernetes/base/registries/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }

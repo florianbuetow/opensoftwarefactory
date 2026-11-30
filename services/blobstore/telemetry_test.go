@@ -28,7 +28,7 @@ func TestHTTPSpansContinueIncomingTraceOnSuccessAndError(t *testing.T) {
 		_ = provider.Shutdown(context.Background())
 	})
 
-	handler, err := newHandler(t.TempDir(), slog.New(slog.DiscardHandler))
+	handler, err := newHandler(t.TempDir(), slog.New(slog.DiscardHandler), testBlobLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
