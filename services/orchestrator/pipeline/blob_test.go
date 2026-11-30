@@ -28,12 +28,12 @@ func TestNewHTTPStoreAndConnectorsFromEnv(t *testing.T) {
 	}
 
 	t.Setenv("CONNECTORS_URL", "")
-	if c := NewHTTPConnectorsFromEnv(nil); c.BaseURL != "http://connectors:8080" || c.Client != http.DefaultClient {
+	if c := NewHTTPConnectorsFromEnv(nil, 123); c.BaseURL != "http://connectors:8080" || c.Client != http.DefaultClient || c.MaxBodyBytes != 123 {
 		t.Fatalf("default connectors = %+v", c)
 	}
 	t.Setenv("CONNECTORS_URL", "http://conn:9090/")
 	customClient := &http.Client{}
-	if c := NewHTTPConnectorsFromEnv(customClient); c.BaseURL != "http://conn:9090" || c.Client != customClient {
+	if c := NewHTTPConnectorsFromEnv(customClient, 456); c.BaseURL != "http://conn:9090" || c.Client != customClient || c.MaxBodyBytes != 456 {
 		t.Fatalf("custom connectors = %+v", c)
 	}
 

@@ -18,8 +18,11 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
-// podRun is the run ID of the dev pod tests; a work branch gets its first eight characters.
-const podRun = "0b7e3c1e-1111-4a4a-9b9b-123456789abc"
+// podRun is the trace ID used in the dev pod tests.
+const (
+	podRun    = "0b7e3c1e-1111-4a4a-9b9b-123456789abc"
+	podBranch = "agent/payment-date-" + podRun
+)
 
 // Values the tests of this package share.
 const (
@@ -239,7 +242,7 @@ func podEnv(t *testing.T, definitions ...Definition) (*testsuite.TestWorkflowEnv
 	env.RegisterActivityWithOptions(agents.process, activity.RegisterOptions{Name: DefaultActivity})
 	ctx := context.Background()
 	_ = store.Put(ctx, "runs/"+podRun+"/input", []byte("task"), Meta{})
-	_ = store.Put(ctx, "runs/"+podRun+"/metadata.json", []byte(`{"run_id":"`+podRun+`"}`), Meta{})
+	_ = store.Put(ctx, "runs/"+podRun+"/metadata.json", []byte(`{"trace_id":"`+podRun+`"}`), Meta{})
 	return env, store, connectors, agents
 }
 
@@ -249,14 +252,14 @@ func agentStep(id string, deps ...string) Step {
 
 func podStep() Step {
 	return Step{
-		ID: "pod", Service: DevPodService, Repository: "claims-build", SourceBranch: "main", WorkBranch: "agent/payment-date-{run}",
+		ID: "pod", Service: DevPodService, Repository: "claims-build", SourceBranch: "main", WorkBranch: "agent/payment-date-{trace_id}",
 		Protected: []string{"tests/**", "verify.sh"},
 		Rules:     []Rule{{Tool: "write_file", Path: "src/panel/**", Matches: "rejection ?reason", Message: "Blocked by CL-7: fix it."}},
 	}
 }
 
 func runPod(env *testsuite.TestWorkflowEnvironment, def *Definition) {
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: podRun, Definition: *def, Inputs: runInput("runs/" + podRun + "/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: podRun, Definition: *def, Inputs: runInput("runs/" + podRun + "/input")}))
 }
 
 // metadataOf reads the status and error the run recorded in its metadata.
@@ -290,9 +293,9 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 	if len(connectors.created) != 1 {
 		t.Fatalf("created %+v", connectors.created)
 	}
-	// The body of POST /api/devpods: the run placeholder is the first eight characters of the run ID.
+	// The body of POST /api/devpods: the branch placeholder is the full trace ID.
 	body, _ := json.Marshal(connectors.created[0])
-	want := `{"repository":"claims-build","source_branch":"main","work_branch":"agent/payment-date-0b7e3c1e","run":"` + podRun + `",` +
+	want := `{"repository":"claims-build","source_branch":"main","work_branch":"` + podBranch + `","run":"` + podRun + `",` +
 		`"protected":["tests/**","verify.sh"],"rules":[{"tool":"write_file","path":"src/panel/**","matches":"rejection ?reason","message":"Blocked by CL-7: fix it."}]}`
 	if string(body) != want {
 		t.Errorf("create request\n got %s\nwant %s", body, want)
@@ -306,7 +309,7 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 	if err := json.Unmarshal([]byte(store.text("runs/"+podRun+"/pod")), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out != (DevPodOutput{Pod: testPod, Repository: "claims-build", SourceBranch: "main", WorkBranch: "agent/payment-date-0b7e3c1e", StartCommit: "abc123"}) {
+	if out != (DevPodOutput{Pod: testPod, Repository: "claims-build", SourceBranch: "main", WorkBranch: podBranch, StartCommit: "abc123"}) {
 		t.Errorf("pod output %+v", out)
 	}
 	if !strings.Contains(store.text("runs/"+podRun+"/pod"), `"start_commit": "abc123"`) || !strings.Contains(store.text("runs/"+podRun+"/pod"), `"reused": false`) {
@@ -332,7 +335,7 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 		t.Errorf("stop output %s", store.text("runs/"+podRun+"/stop"))
 	}
 	status, _, pod := metadataOf(t, store)
-	if status != RunCompleted || pod == nil || *pod != (DevPod{ID: testPod, Repository: "claims-build", SourceBranch: "main", WorkBranch: "agent/payment-date-0b7e3c1e"}) {
+	if status != RunCompleted || pod == nil || *pod != (DevPod{ID: testPod, Repository: "claims-build", SourceBranch: "main", WorkBranch: podBranch}) {
 		t.Errorf("metadata status %q pod %+v", status, pod)
 	}
 	var res Result
@@ -354,7 +357,9 @@ func TestCommandStepFailsTheRunOnANonZeroExitCodeUnlessItAllowsFailure(t *testin
 
 	env, store, connectors, agents := podEnv(t)
 	connectors.exec["./verify.sh"] = failing
-	runPod(env, def(false))
+	limits := testOperationalLimits()
+	limits.DefaultCommandTimeout = 17 * time.Second
+	env.ExecuteWorkflow(Pipeline, &Input{TraceID: podRun, Definition: *def(false), Inputs: runInput("runs/" + podRun + "/input"), Limits: limits})
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `step "baseline" failed`) || !strings.Contains(err.Error(), `command "./verify.sh" ended with exit code 3`) {
 		t.Fatalf("error %v", err)
@@ -362,13 +367,14 @@ func TestCommandStepFailsTheRunOnANonZeroExitCodeUnlessItAllowsFailure(t *testin
 	if len(agents.runsOf("code")) != 0 {
 		t.Error("the step after a failed command ran")
 	}
-	// The output document is stored although the step failed, and the default time limit is two minutes.
+	// The output document is stored although the step failed, and the command uses the
+	// non-default time limit captured in the workflow input.
 	var out CommandOutput
 	_ = json.Unmarshal([]byte(store.text("runs/"+podRun+"/baseline")), &out)
 	if out != (CommandOutput{Command: "./verify.sh", ExitCode: 3, Stdout: "1 test failed", Stderr: "boom"}) {
 		t.Errorf("command output %+v", out)
 	}
-	if connectors.called("exec pod-1 ./verify.sh 120") != 1 || connectors.called("release pod-1 "+podRun) != 1 {
+	if connectors.called("exec pod-1 ./verify.sh 17") != 1 || connectors.called("release pod-1 "+podRun) != 1 {
 		t.Errorf("calls %v", connectors.calls)
 	}
 	if status, failure, _ := metadataOf(t, store); status != RunFailed || !strings.Contains(failure, "exit code 3") {
@@ -574,11 +580,11 @@ func TestPublishRequestsWaitForAPersonBeforeTheRunGoesOn(t *testing.T) {
 			return
 		}
 		g := state.Gates[0]
-		if g.Step != "deliver.publish-1" || g.Question != "Publish branch agent/payment-date-0b7e3c1e of claims-build?" ||
+		if g.Step != "deliver.publish-1" || g.Question != "Publish branch "+podBranch+" of claims-build?" ||
 			g.Artifact != "runs/"+podRun+"/deliver.publish-1" || show(g.Inputs) != "deliver=runs/"+podRun+"/deliver#1" || g.OnReject != "" {
 			t.Errorf("first decision %+v", g)
 		}
-		if g.Publish == nil || *g.Publish != (PublishInfo{Step: "deliver", Pod: testPod, N: 1, Kind: PublishPush, Repository: "claims-build", Branch: "agent/payment-date-0b7e3c1e"}) {
+		if g.Publish == nil || *g.Publish != (PublishInfo{Step: "deliver", Pod: testPod, N: 1, Kind: PublishPush, Repository: "claims-build", Branch: podBranch}) {
 			t.Errorf("first request %+v", g.Publish)
 		}
 		if len(agents.runsOf("after")) != 0 {
@@ -589,7 +595,7 @@ func TestPublishRequestsWaitForAPersonBeforeTheRunGoesOn(t *testing.T) {
 	env.RegisterDelayedCallback(func() {
 		state := pendingState(t, env)
 		if len(state.Gates) != 1 || state.Gates[0].Step != "deliver.publish-2" ||
-			state.Gates[0].Question != "Publish branch agent/payment-date-0b7e3c1e of claims-build and open the pull request 'Add payment date'?" ||
+			state.Gates[0].Question != "Publish branch "+podBranch+" of claims-build and open the pull request 'Add payment date'?" ||
 			state.Gates[0].Publish.Body != "Shows the date." {
 			t.Errorf("second decision %+v", state.Gates)
 		}
@@ -939,7 +945,7 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		"no repository":       {def(change(pod, func(s *Step) { s.Repository = "" })), "needs the repository"},
 		"no source branch":    {def(change(pod, func(s *Step) { s.SourceBranch = "" })), "needs a source_branch"},
 		"no work branch":      {def(change(pod, func(s *Step) { s.WorkBranch = "" })), "needs a work_branch"},
-		"bad placeholder":     {def(change(pod, func(s *Step) { s.WorkBranch = "agent/{id}" })), "needs a work_branch"},
+		"bad placeholder":     {def(change(pod, func(s *Step) { s.WorkBranch = "agent/{run}" })), "needs a work_branch"},
 		"work equals source":  {def(change(pod, func(s *Step) { s.WorkBranch = "main" })), "must differ from the source_branch"},
 		"bad pod name":        {def(change(pod, func(s *Step) { s.Name = "my pod" })), "name"},
 		"pod with agent":      {def(change(pod, func(s *Step) { s.Agent = "coder@v1" })), "takes only repository"},
@@ -991,18 +997,23 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 			`the merge step "collect" lies between them or collects a step that runs again`,
 		},
 	} {
-		if err := Validate(tc.def); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := ValidateWithLimits(tc.def, new(testOperationalLimits())); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error %v", name, err)
 		}
 	}
 }
 
 func TestWorkBranchName(t *testing.T) {
-	if got := WorkBranchName("agent/payment-date-{run}", podRun); got != "agent/payment-date-0b7e3c1e" {
-		t.Errorf("long run id: %s", got)
+	for _, traceID := range []string{"019ab123-0001-7000-8000-000000000001", "019ab123-0001-7000-8000-000000000002"} {
+		if got := WorkBranchName("agent/{trace_id}", traceID); got != "agent/"+traceID {
+			t.Errorf("branch for %s = %s", traceID, got)
+		}
 	}
-	if got := WorkBranchName("agent/{run}/{run}", "t1"); got != "agent/t1/t1" {
-		t.Errorf("short run id: %s", got)
+	if got := WorkBranchName("agent/payment-date-{trace_id}", podRun); got != podBranch {
+		t.Errorf("full trace ID: %s", got)
+	}
+	if got := WorkBranchName("agent/{trace_id}/{trace_id}", "t1"); got != "agent/t1/t1" {
+		t.Errorf("short trace ID: %s", got)
 	}
 }
 
@@ -1025,7 +1036,7 @@ func TestHTTPConnectorsSendTheRequestsOfTheContract(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := HTTPConnectors{BaseURL: srv.URL, Client: srv.Client()}
+	c := HTTPConnectors{BaseURL: srv.URL, Client: srv.Client(), MaxBodyBytes: 1 << 20}
 	ctx := context.Background()
 	created, err := c.CreatePod(ctx, &CreatePod{Repository: "claims-build", SourceBranch: "main", WorkBranch: "agent/x", Name: "x", Run: "r1"})
 	if err != nil || created != (CreatedPod{ID: testPod, Reused: true, StartCommit: "abc"}) {

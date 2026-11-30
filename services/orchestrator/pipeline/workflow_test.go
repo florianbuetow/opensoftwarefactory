@@ -16,6 +16,29 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
+func testOperationalLimits() OperationalLimits {
+	return OperationalLimits{
+		MaxTurns: 40, MaxDepth: 8, MaxRejections: 5, TurnTimeout: 15 * time.Minute,
+		MaxNudges: 3, DefaultCapacity: 16, DefaultInputTimeout: 300,
+		DefaultCommandTimeout: 2 * time.Minute, MaxCommandTimeout: 10 * time.Minute, MaxGroupLabel: 80,
+	}
+}
+
+func testInput(in *Input) *Input {
+	in.Limits = testOperationalLimits()
+	return in
+}
+
+func TestOperationalLimitsNamesTheMissingConfigurationKey(t *testing.T) {
+	limits := testOperationalLimits()
+	limits.MaxNudges = 0
+	if err := limits.Validate(); err == nil || !strings.Contains(err.Error(), "pipeline.max_nudges") {
+		t.Fatalf("missing max_nudges error = %v", err)
+	}
+}
+
+const triageAgentRef = "triage@v1"
+
 // runInput is the input of a top-level run.
 func runInput(artifact string) []Item {
 	return []Item{{Source: InputSource, Artifact: artifact, Round: 1}}
@@ -58,7 +81,7 @@ func TestPipelineHandsOutputsToDependents(t *testing.T) {
 	env.RegisterActivityWithOptions(record, activity.RegisterOptions{Name: DefaultActivity})
 	env.RegisterActivityWithOptions(record, activity.RegisterOptions{Name: "Merge"})
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t1", Definition: diamond(), Inputs: runInput("runs/t1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t1", Definition: diamond(), Inputs: runInput("runs/t1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +128,7 @@ func TestPipelineStopsOnStepFailure(t *testing.T) {
 		return StepResult{}, nil
 	}, activity.RegisterOptions{Name: "Merge"})
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t2", Definition: diamond(), Inputs: runInput("runs/t2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t2", Definition: diamond(), Inputs: runInput("runs/t2/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `step "left" failed`) {
 		t.Fatalf("error %v", err)
@@ -121,7 +144,7 @@ func TestPipelineRejectsInvalidDefinition(t *testing.T) {
 	var s testsuite.WorkflowTestSuite
 	env := s.NewTestWorkflowEnvironment()
 	env.RegisterActivity(&Activities{Store: memStore{}})
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t3", Definition: Definition{Name: "empty"}})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t3", Definition: Definition{Name: "empty"}}))
 	var appErr *temporal.ApplicationError
 	if err := env.GetWorkflowError(); !errors.As(err, &appErr) || appErr.Type() != "InvalidDefinition" {
 		t.Fatalf("error %v", err)
@@ -141,7 +164,7 @@ func TestAgentStepsCarryThePinnedAgent(t *testing.T) {
 		return StepResult{Artifact: req.OutputArtifact}, nil
 	}, activity.RegisterOptions{Name: DefaultActivity})
 	def := Definition{Name: "w", Steps: []Step{{ID: "intake", Service: AgentService, Agent: "intake@v2"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t4", Definition: def, Inputs: runInput("runs/t4/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t4", Definition: def, Inputs: runInput("runs/t4/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +189,7 @@ func TestMissingSkillVersionStopsTheStepWithoutRetry(t *testing.T) {
 	}, activity.RegisterOptions{Name: DefaultActivity})
 
 	def := Definition{Name: "w", Steps: []Step{{ID: "code", Service: AgentService, Agent: "coder@v1"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "missing-skill", Definition: def, Inputs: runInput("runs/missing-skill/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "missing-skill", Definition: def, Inputs: runInput("runs/missing-skill/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), "the skill registry does not know git@v9") {
 		t.Fatalf("error %v", err)
@@ -220,7 +243,7 @@ func TestGateWaitsForADecisionAndStoresIt(t *testing.T) {
 		env.SignalWorkflow(DecisionSignal, Decision{Step: "approve", Decision: Approved, Comment: "fine", DecidedBy: testUser})
 	}, time.Second)
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t5", Definition: gated(), Inputs: runInput("runs/t5/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t5", Definition: gated(), Inputs: runInput("runs/t5/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +287,7 @@ func TestRejectedGateFailsTheRunAfterRecordingIt(t *testing.T) {
 		env.SignalWorkflow(DecisionSignal, Decision{Step: "approve", Decision: Rejected, Comment: "redo", DecidedBy: testUser})
 	}, time.Second)
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t6", Definition: gated(), Inputs: runInput("runs/t6/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t6", Definition: gated(), Inputs: runInput("runs/t6/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `step "approve" rejected by flo: redo`) {
 		t.Fatalf("error %v", err)
@@ -280,7 +303,7 @@ func TestRejectedGateFailsTheRunAfterRecordingIt(t *testing.T) {
 func interactive() Definition {
 	return Definition{Name: "talk", Steps: []Step{
 		{ID: "draft", Service: "draft"},
-		{ID: "chat", Service: InteractiveService, Agent: "triage@v1", Agents: []string{"plain@v2", "triage@v1"}, DependsOn: []string{"draft"}},
+		{ID: "chat", Service: InteractiveService, Agent: triageAgentRef, Agents: []string{"plain@v2", triageAgentRef}, DependsOn: []string{"draft"}},
 		{ID: "publish", Service: "publish", DependsOn: []string{"chat"}},
 	}}
 }
@@ -309,7 +332,7 @@ func TestInteractiveStepWaitsForACompletionAndHandsOnTheChosenFile(t *testing.T)
 		session + "/files/result.md": []byte("# Result"),
 	}
 	env.RegisterActivity(&Activities{Store: store, LoadAgentSettings: func(_ context.Context, ref string) (AgentExecutionSettings, error) {
-		if ref == "triage@v1" {
+		if ref == triageAgentRef {
 			return AgentExecutionSettings{Skills: map[string]string{"triage": "v2"}, SkillScriptTimeoutSeconds: 45}, nil
 		}
 		return AgentExecutionSettings{}, nil
@@ -329,11 +352,11 @@ func TestInteractiveStepWaitsForACompletionAndHandsOnTheChosenFile(t *testing.T)
 			return
 		}
 		p := state.Sessions[0]
-		if p.Step != chatStep || p.Agent != "triage@v1" || strings.Join(p.Agents, ",") != "triage@v1,plain@v2" ||
+		if p.Step != chatStep || p.Agent != triageAgentRef || strings.Join(p.Agents, ",") != "triage@v1,plain@v2" ||
 			show(p.Inputs) != "draft=runs/t11/draft#1" || p.Artifact != sessionArtifact || p.Session != session {
 			t.Errorf("session %+v", p)
 		}
-		if p.Skills["triage"] != "v2" || p.SkillScriptTimeoutSeconds != 45 || p.AgentSettings["triage@v1"].Skills["triage"] != "v2" {
+		if p.Skills["triage"] != "v2" || p.SkillScriptTimeoutSeconds != 45 || p.AgentSettings[triageAgentRef].Skills["triage"] != "v2" {
 			t.Errorf("session settings %+v", p)
 		}
 		if string(store[session+"/files/input-draft.json"]) != `{"title":"draft"}` {
@@ -362,7 +385,7 @@ func TestInteractiveStepWaitsForACompletionAndHandsOnTheChosenFile(t *testing.T)
 		env.SignalWorkflow(CompleteSignal, Completion{Step: "chat", File: "result.md", CompletedBy: testUser})
 	}, time.Minute)
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t11", Definition: interactive(), Inputs: runInput("runs/t11/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t11", Definition: interactive(), Inputs: runInput("runs/t11/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +432,7 @@ func TestTerminalChatFailureStopsTheWaitingInteractiveStep(t *testing.T) {
 		env.SignalWorkflow(SessionFailureSignal, SessionFailure{Step: "chat", Type: "SkillScriptNeedsDevPod", Error: "The workflow needs a devpod step before this step to run a skill script."})
 	}, time.Second)
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "chat-failure", Definition: interactive(), Inputs: runInput("runs/chat-failure/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "chat-failure", Definition: interactive(), Inputs: runInput("runs/chat-failure/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `step "chat" failed: The workflow needs a devpod step`) {
 		t.Fatalf("error %v", err)
@@ -419,7 +442,8 @@ func TestTerminalChatFailureStopsTheWaitingInteractiveStep(t *testing.T) {
 	}
 	var metadata map[string]any
 	_ = json.Unmarshal(store["runs/chat-failure/metadata.json"], &metadata)
-	if metadata["status"] != RunFailed || !strings.Contains(fmt.Sprint(metadata["error"]), `step "chat" failed`) {
+	if metadata["status"] != RunFailed || !strings.Contains(fmt.Sprint(metadata["error"]), `step "chat" failed`) ||
+		metadata["failed_step"] != "chat" || metadata["failed_agent"] != triageAgentRef {
 		t.Fatalf("metadata %s", store["runs/chat-failure/metadata.json"])
 	}
 }
@@ -451,7 +475,7 @@ func TestInteractiveStepTakesTheFirstOfTwoCompletions(t *testing.T) {
 		env.SignalWorkflow(CompleteSignal, Completion{Step: "chat", File: "second.md", CompletedBy: "ada"})
 	}, 2*time.Second)
 
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t12", Definition: interactive(), Inputs: runInput("runs/t12/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t12", Definition: interactive(), Inputs: runInput("runs/t12/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +553,7 @@ func TestRouteStartsTheNamedWorkflowAsAChild(t *testing.T) {
 		{ID: "triage", Service: "triage"},
 		{ID: "route", Service: RouteService, DependsOn: []string{"triage"}},
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t7", Definition: def, Inputs: runInput("runs/t7/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t7", Definition: def, Inputs: runInput("runs/t7/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +581,7 @@ func TestRouteRejectsUnknownWorkflow(t *testing.T) {
 		{ID: "triage", Service: "triage"},
 		{ID: "route", Service: RouteService, DependsOn: []string{"triage"}},
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t8", Definition: def, Inputs: runInput("runs/t8/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t8", Definition: def, Inputs: runInput("runs/t8/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), "not a configured workflow") {
 		t.Fatalf("error %v", err)
@@ -634,8 +658,8 @@ func TestValidate(t *testing.T) {
 		"after route":    {Name: "w", Steps: []Step{{ID: "a", Service: "s"}, {ID: "r", Service: RouteService, DependsOn: []string{"a"}}, {ID: "z", Service: "s", DependsOn: []string{"r"}}}},
 		"chat no agent":  {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agents: []string{"plain@v1"}}}},
 		"chat bad agent": {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: "triage"}}},
-		"chat bad list":  {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: "triage@v1", Agents: []string{"plain@v1", "plain"}}}},
-		"chat timeout":   {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: "triage@v1", Timeout: "soon"}}},
+		"chat bad list":  {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: triageAgentRef, Agents: []string{"plain@v1", "plain"}}}},
+		"chat timeout":   {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: triageAgentRef, Timeout: "soon"}}},
 	}
 	for name, d := range cases {
 		if Validate(&d) == nil {
@@ -647,7 +671,7 @@ func TestValidate(t *testing.T) {
 		"gated":   gated(),
 		"chat":    interactive(),
 		"chat-1":  {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: "folder/triage@v1", Timeout: "30s"}}},
-		"chat-rt": {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: "triage@v1"}, {ID: "r", Service: RouteService, DependsOn: []string{"c"}}}},
+		"chat-rt": {Name: "w", Steps: []Step{{ID: "c", Service: InteractiveService, Agent: triageAgentRef}, {ID: "r", Service: RouteService, DependsOn: []string{"c"}}}},
 		"agent":   {Name: "w", Steps: []Step{{ID: "a", Service: AgentService, Agent: "intake@v12"}}},
 		"route":   {Name: "w", Steps: []Step{{ID: "a", Service: "s"}, {ID: "r", Service: RouteService, DependsOn: []string{"a"}}}},
 	} {
@@ -725,7 +749,7 @@ func TestStepTimeoutDefaults(t *testing.T) {
 		{Step{ID: "b", Service: "build"}, 10 * time.Minute},
 		{Step{ID: "c", Service: "agent", Timeout: "30s"}, 30 * time.Second},
 	} {
-		got, err := c.step.StartToClose()
+		got, err := c.step.StartToCloseWithLimits(new(testOperationalLimits()))
 		if err != nil || got != c.want {
 			t.Errorf("%s: got %v, %v; want %v", c.step.ID, got, err, c.want)
 		}
@@ -749,7 +773,7 @@ func TestNamesMayHaveWordsInCapitals(t *testing.T) {
 
 func TestValidateReservesSessionFolderNamesForInteractiveSteps(t *testing.T) {
 	for _, id := range []string{"files", "chats", "Files"} {
-		d := Definition{Name: "w", Steps: []Step{{ID: id, Service: InteractiveService, Agent: "triage@v1"}}}
+		d := Definition{Name: "w", Steps: []Step{{ID: id, Service: InteractiveService, Agent: triageAgentRef}}}
 		if err := Validate(&d); err == nil {
 			t.Errorf("interactive step id %q must be refused", id)
 		}
@@ -757,5 +781,34 @@ func TestValidateReservesSessionFolderNamesForInteractiveSteps(t *testing.T) {
 	// Other kinds of step may still use the names.
 	if err := Validate(&Definition{Name: "w", Steps: []Step{{ID: "files", Service: GateService}}}); err != nil {
 		t.Errorf("a gate step named files must stay valid: %v", err)
+	}
+}
+
+func TestFailureDetailsNamesTeamMemberAndPinnedAgent(t *testing.T) {
+	definition := Definition{Steps: []Step{{
+		ID: "review", Service: TeamService, Agent: "lead@v1", Agents: []string{"echo@v3"},
+	}}}
+	step, agent, member := failureDetails(&definition,
+		`step "review" failed: turn of team member "echo" failed: model unavailable`)
+	if step != "review" || agent != "echo@v3" || member != "echo" {
+		t.Fatalf("failure details = step %q agent %q member %q", step, agent, member)
+	}
+}
+
+func TestFailureDetailsKeepsProvenOwningStepForNestedFailure(t *testing.T) {
+	definition := Definition{Steps: []Step{{ID: "build", Service: WorkflowService, Workflow: "child@v2"}}}
+	step, agent, member := failureDetails(&definition,
+		`step "build" failed: child workflow: step "review" failed: tool unavailable`)
+	if step != "build" || agent != "" || member != "" {
+		t.Fatalf("failure details = step %q agent %q member %q", step, agent, member)
+	}
+}
+
+func TestFailureDetailsDoesNotBlameLeadForTeamWideFailure(t *testing.T) {
+	definition := Definition{Steps: []Step{{ID: "review", Service: TeamService, Agent: "lead@v1"}}}
+	step, agent, member := failureDetails(&definition,
+		`step "review" failed: team "review" used its budget without finishing`)
+	if step != "review" || agent != "" || member != "" {
+		t.Fatalf("failure details = step %q agent %q member %q", step, agent, member)
 	}
 }

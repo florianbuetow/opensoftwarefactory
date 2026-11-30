@@ -40,13 +40,38 @@ func main() {
 }
 
 func run() error {
+	configPath := flag.String("config", "/config/config.yaml", "service configuration file")
 	seedDir := flag.String("seed", "", "directory of workflow configurations to add when their names are missing")
 	addr := flag.String("addr", ":8080", "listen address")
 	flag.Parse()
+	serviceConfig, err := loadServiceConfig(*configPath)
+	if err != nil {
+		return fmt.Errorf("loading service configuration: %w", err)
+	}
+	settings, err := serviceConfig.settings()
+	if err != nil {
+		return fmt.Errorf("loading service settings: %w", err)
+	}
+	limits := pipeline.OperationalLimits{
+		MaxTurns:              settings.Pipeline.DefaultMaxTurns,
+		MaxDepth:              settings.Pipeline.MaxDepth,
+		MaxRejections:         settings.Pipeline.DefaultMaxRejections,
+		TurnTimeout:           settings.Pipeline.DefaultTurnTimeout,
+		MaxNudges:             settings.Pipeline.MaxNudges,
+		DefaultCapacity:       settings.Pipeline.DefaultCapacity,
+		DefaultInputTimeout:   settings.Pipeline.DefaultInputTimeout,
+		DefaultCommandTimeout: settings.Pipeline.DefaultCommandTimeout,
+		MaxCommandTimeout:     settings.Pipeline.MaxCommandTimeout,
+		MaxGroupLabel:         settings.Pipeline.MaxGroupLabel,
+	}
+	err = limits.Validate()
+	if err != nil {
+		return fmt.Errorf("loading pipeline settings: %w", err)
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	blobs := pipeline.NewHTTPStoreFromEnv()
 	blobs.Client = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	workflows, err := openWorkflowStoreWithRetry(context.Background(), blobs, logger, time.Minute)
+	workflows, err := openWorkflowStoreWithRetry(context.Background(), blobs, &limits, logger, time.Minute)
 	if err != nil {
 		return fmt.Errorf("loading workflows: %w", err)
 	}
@@ -88,7 +113,7 @@ func run() error {
 	w.RegisterWorkflowWithOptions(pipeline.Recalculation, workflow.RegisterOptions{Name: pipeline.RecalculationWorkflowName})
 	agents := newAgentRegistry(blobs.Client)
 	sqldbURL := strings.TrimRight(envString("SQLDB_URL", ""), "/")
-	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, EvaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), SQLDBURL: sqldbURL, HTTPClient: blobs.Client, LoadDefinitions: func() ([]pipeline.Definition, error) {
+	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, EvaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), SQLDBURL: sqldbURL, HTTPClient: blobs.Client, MaxBodyBytes: settings.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
 		cfg, snapshotErr := workflows.snapshot()
 		return cfg.Workflows, snapshotErr
 	}, DescribeAgent: agentDescriber(agents, logger), LoadAgentSettings: func(ctx context.Context, ref string) (pipeline.AgentExecutionSettings, error) {
@@ -101,7 +126,7 @@ func run() error {
 			return pipeline.AgentExecutionSettings{}, settingsErr
 		}
 		return pipeline.AgentExecutionSettings{Skills: settings.Skills, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds}, nil
-	}, Connectors: pipeline.NewHTTPConnectorsFromEnv(blobs.Client)})
+	}, Connectors: pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.MaxBodyBytes)})
 	err = w.Start()
 	if err != nil {
 		return err
@@ -111,11 +136,13 @@ func run() error {
 	s := &server{
 		workflows: workflows, blobs: blobs, runner: temporalRunner{c}, agents: agents.settings, logger: logger,
 		agentURL: strings.TrimRight(envString("AGENT_URL", "http://agent:8080"), "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
+		maxBodyBytes: settings.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
+		recalculationBatchSize: settings.RecalculationBatchSize, limits: limits,
 	}
 	httpServer := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(s.routes(), "orchestrator.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: envString("EVALUATION_URL", "http://evaluation:8080")}
+	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), maxBodyBytes: settings.MaxBodyBytes}
 	s.events = events
 	go events.run(ctx)
 	result := make(chan error, 1)

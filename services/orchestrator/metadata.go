@@ -14,9 +14,6 @@ import (
 
 import "opensoftwarefactory/orchestrator/pipeline"
 
-// metadataSchemaVersion is the schema_version of metadata.json.
-const metadataSchemaVersion = 1
-
 // WorkflowVersion names one version of a workflow.
 type WorkflowVersion struct {
 	Name    string `json:"name"`
@@ -40,17 +37,16 @@ type agentError struct {
 	Error string `json:"error"`
 }
 
-// RunMetadata is stored as runs/<run id>/metadata.json when a run starts. The pipeline adds
+// RunMetadata is stored as runs/<trace id>/metadata.json when a run starts. The pipeline adds
 // finished, status, and error when the run ends.
 type RunMetadata struct {
-	RunID              string          `json:"run_id"`
-	ExecutionID        string          `json:"execution_id,omitempty"`
-	ParentExecutionID  string          `json:"parent_execution_id,omitempty"`
-	DistributedTraceID string          `json:"distributed_trace_id,omitempty"`
-	Workflow           WorkflowVersion `json:"workflow"`
-	Started            string          `json:"started"`
-	StartedBy          string          `json:"started_by"`
-	InputArtifact      string          `json:"input_artifact"`
+	TraceID           string          `json:"trace_id"`
+	ExecutionID       string          `json:"execution_id,omitempty"`
+	ParentExecutionID string          `json:"parent_execution_id,omitempty"`
+	Workflow          WorkflowVersion `json:"workflow"`
+	Started           string          `json:"started"`
+	StartedBy         string          `json:"started_by"`
+	InputArtifact     string          `json:"input_artifact"`
 	// Agents maps an agent reference to its AgentSettings, or to an agentError.
 	Agents map[string]any `json:"agents"`
 	// DevPod is the run's dev pod. The pipeline adds it when a devpod step created the pod.
@@ -64,7 +60,7 @@ type RunMetadata struct {
 // The workflow a route step starts is chosen during the run and is not listed.
 func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Definition, record *RunRecord) RunMetadata {
 	meta := RunMetadata{
-		SchemaVersion: metadataSchemaVersion, RunID: record.TraceID, ExecutionID: record.ExecutionID, ParentExecutionID: record.ParentExecutionID, DistributedTraceID: record.DistributedTraceID,
+		SchemaVersion: s.metadataSchemaVersion, TraceID: record.TraceID, ExecutionID: record.ExecutionID, ParentExecutionID: record.ParentExecutionID,
 		Workflow:  WorkflowVersion{Name: def.Name, Version: pipeline.DefinitionVersion(def)},
 		Workflows: []WorkflowVersion{}, Started: record.Started.Format(time.RFC3339), StartedBy: record.StartedBy,
 		InputArtifact: record.InputArtifact, Agents: map[string]any{},
@@ -244,11 +240,14 @@ func (s *server) storedStatus(ctx context.Context, trace string) (RunStatus, boo
 		return RunStatus{}, false
 	}
 	var meta struct {
-		Started  time.Time       `json:"started"`
-		Finished time.Time       `json:"finished"`
-		Status   string          `json:"status"`
-		Error    string          `json:"error"`
-		Workflow WorkflowVersion `json:"workflow"`
+		Started          time.Time       `json:"started"`
+		Finished         time.Time       `json:"finished"`
+		Status           string          `json:"status"`
+		Error            string          `json:"error"`
+		FailedStep       string          `json:"failed_step"`
+		FailedAgent      string          `json:"failed_agent"`
+		FailedTeamMember string          `json:"failed_team_member"`
+		Workflow         WorkflowVersion `json:"workflow"`
 	}
 	if json.Unmarshal(data, &meta) != nil {
 		return RunStatus{}, false
@@ -258,9 +257,13 @@ func (s *server) storedStatus(ctx context.Context, trace string) (RunStatus, boo
 	if !ok {
 		return RunStatus{}, false
 	}
-	st := RunStatus{TraceID: trace, Workflow: meta.Workflow.Name, Started: meta.Started, Finished: meta.Finished, Status: status, Error: meta.Error}
-	if !meta.Started.IsZero() && !meta.Finished.IsZero() {
-		st.DurationMS, st.DurationKnown = meta.Finished.Sub(meta.Started).Milliseconds(), true
+	st := RunStatus{
+		TraceID: trace, Workflow: meta.Workflow.Name, Started: meta.Started, Finished: meta.Finished, Status: status, Error: meta.Error,
+		FailedStep: meta.FailedStep, FailedAgent: meta.FailedAgent, FailedTeamMember: meta.FailedTeamMember,
+	}
+	st.DurationKnown = !meta.Started.IsZero() && !meta.Finished.IsZero()
+	if st.DurationKnown {
+		st.DurationMS = meta.Finished.Sub(meta.Started).Milliseconds()
 	}
 	return st, true
 }

@@ -31,7 +31,7 @@ func TestManualStartReturnsAcceptedIdentityAndLeavesRecoveryObligation(t *testin
 	workflows := storeWorkflows(t, sampleConfig)
 	store := &acceptedFlakyStore{memStore: newMemStore()}
 	runner := &fakeRunner{}
-	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler)}
+	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
 	req := httptest.NewRequest(http.MethodPost, "/api/workflows/sample/runs", strings.NewReader("hello"))
 	req.SetPathValue("name", sampleWorkflow)
 	rec := httptest.NewRecorder()

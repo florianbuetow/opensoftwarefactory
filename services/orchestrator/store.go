@@ -36,6 +36,7 @@ type workflowBlobs interface {
 type workflowStore struct {
 	blobs  workflowBlobs
 	config Config
+	limits pipeline.OperationalLimits
 	mu     sync.Mutex
 }
 
@@ -45,23 +46,29 @@ func workflowID(name string, version int) string {
 }
 
 // openWorkflowStore reads every workflow version from the blobstore.
-func openWorkflowStore(ctx context.Context, blobs workflowBlobs) (*workflowStore, error) {
-	s := &workflowStore{blobs: blobs}
+func openWorkflowStore(ctx context.Context, blobs workflowBlobs, limits *pipeline.OperationalLimits) (*workflowStore, error) {
+	if limits == nil {
+		return nil, fmt.Errorf("operational limits are required")
+	}
+	if err := limits.Validate(); err != nil {
+		return nil, err
+	}
+	s := &workflowStore{blobs: blobs, limits: *limits}
 	if err := s.walk(ctx, ""); err != nil {
 		return nil, err
 	}
 	pipeline.PinReferences(s.config.Workflows)
-	if err := s.config.validate(); err != nil {
+	if err := s.config.validate(limits); err != nil {
 		return nil, fmt.Errorf("stored workflows: %w", err)
 	}
 	return s, nil
 }
 
 // openWorkflowStoreWithRetry waits up to wait for the blobstore to answer.
-func openWorkflowStoreWithRetry(ctx context.Context, blobs workflowBlobs, logger *slog.Logger, wait time.Duration) (*workflowStore, error) {
+func openWorkflowStoreWithRetry(ctx context.Context, blobs workflowBlobs, limits *pipeline.OperationalLimits, logger *slog.Logger, wait time.Duration) (*workflowStore, error) {
 	deadline := time.Now().Add(wait)
 	for {
-		s, err := openWorkflowStore(ctx, blobs)
+		s, err := openWorkflowStore(ctx, blobs, limits)
 		if err == nil || time.Now().After(deadline) {
 			return s, err
 		}
@@ -132,6 +139,10 @@ func (s *workflowStore) update(ctx context.Context, edit func(c *Config) error) 
 		return err
 	}
 	err = edit(&next)
+	if err != nil {
+		return err
+	}
+	err = next.validate(&s.limits)
 	if err != nil {
 		return err
 	}

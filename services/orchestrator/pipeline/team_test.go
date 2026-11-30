@@ -183,7 +183,7 @@ func TestTeamRunsAgentAndWorkflowMembersUntilTheLeadFinishes(t *testing.T) {
 		}
 	}, time.Second)
 	def := Definition{Name: "solo", Steps: []Step{teamStep()}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t1", Definition: def, Inputs: runInput("runs/t1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t1", Definition: def, Inputs: runInput("runs/t1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestTeamFailsWhenItStalls(t *testing.T) {
 	})
 	_ = store.Put(context.Background(), "runs/t2/input", []byte("task"), Meta{})
 	def := Definition{Name: "solo", Steps: []Step{{ID: "build", Service: TeamService, Agent: "lead@v1", Agents: []string{"coder@v1"}}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t2", Definition: def, Inputs: runInput("runs/t2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t2", Definition: def, Inputs: runInput("runs/t2/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `team "build" stalled`) || !strings.Contains(err.Error(), `lead agent "lead" has not finished`) {
 		t.Fatalf("error %v", err)
@@ -263,7 +263,7 @@ func TestTeamFailsWhenItExceedsItsTurnBudget(t *testing.T) {
 	})
 	_ = store.Put(context.Background(), "runs/t3/input", []byte("task"), Meta{})
 	def := Definition{Name: "solo", Steps: []Step{{ID: "build", Service: TeamService, Agent: "lead@v1", MaxTurns: 3}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t3", Definition: def, Inputs: runInput("runs/t3/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t3", Definition: def, Inputs: runInput("runs/t3/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `team "build" used its budget of 3 turns`) {
 		t.Fatalf("error %v", err)
@@ -279,7 +279,7 @@ func TestTeamFailsWithTheErrorOfAFailedTurn(t *testing.T) {
 	})
 	_ = store.Put(context.Background(), "runs/t4/input", []byte("task"), Meta{})
 	def := Definition{Name: "solo", Steps: []Step{{ID: "build", Service: TeamService, Agent: "lead@v1"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t4", Definition: def, Inputs: runInput("runs/t4/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t4", Definition: def, Inputs: runInput("runs/t4/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `turn of team member "lead" failed`) || !strings.Contains(err.Error(), "model unavailable") {
 		t.Fatalf("error %v", err)
@@ -313,7 +313,7 @@ func TestGateOnRejectSendsTheReasonBackToTheTeamAndReopens(t *testing.T) {
 		}
 		env.SignalWorkflow(DecisionSignal, Decision{Step: "review", Decision: Approved, DecidedBy: testUser})
 	}, 2*time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t5", Definition: reviewed(), Inputs: runInput("runs/t5/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t5", Definition: reviewed(), Inputs: runInput("runs/t5/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -349,12 +349,12 @@ func TestGateOnRejectSendsTheReasonBackToTheTeamAndReopens(t *testing.T) {
 func TestGateOnRejectFailsTheRunWithTheRejectionBeyondItsLimit(t *testing.T) {
 	env, store, _ := teamEnv(t, []Definition{echoWorkflow}, cooperative)
 	_ = store.Put(context.Background(), "runs/t6/input", []byte("task"), Meta{})
-	for round := 1; round <= DefaultMaxRejections+1; round++ {
+	for round := 1; round <= testOperationalLimits().MaxRejections+1; round++ {
 		env.RegisterDelayedCallback(func() {
 			env.SignalWorkflow(DecisionSignal, Decision{Step: "review", Decision: Rejected, Comment: fmt.Sprintf("no %d", round), DecidedBy: testUser})
 		}, time.Duration(round)*time.Second)
 	}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t6", Definition: reviewed(), Inputs: runInput("runs/t6/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t6", Definition: reviewed(), Inputs: runInput("runs/t6/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `step "review" rejected 6 times, last by flo: no 6`) {
 		t.Fatalf("error %v", err)
@@ -391,7 +391,7 @@ func TestWorkflowStepRunsTheNamedWorkflowAndHandsOnItsFinalOutput(t *testing.T) 
 			t.Error(err)
 		}
 	}, time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t7", Definition: outer, Inputs: runInput("runs/t7/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t7", Definition: outer, Inputs: runInput("runs/t7/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestWorkflowStepRunsTheNamedWorkflowAndHandsOnItsFinalOutput(t *testing.T) 
 func TestNestingDeeperThanEightLevelsFailsTheRun(t *testing.T) {
 	env, _, _ := teamEnv(t, nil, cooperative)
 	def := Definition{Name: "deep", Steps: []Step{{ID: "say", Service: "echo"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t8", Definition: def, Inputs: runInput("runs/t8/input"), Depth: MaxDepth + 1})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t8", Definition: def, Inputs: runInput("runs/t8/input"), Depth: testOperationalLimits().MaxDepth + 1}))
 	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), "nested deeper than 8 levels") {
 		t.Fatalf("error %v", err)
 	}
@@ -421,7 +421,7 @@ func TestWorkflowStepFailsForAnUnknownWorkflow(t *testing.T) {
 	env, store, _ := teamEnv(t, nil, cooperative)
 	_ = store.Put(context.Background(), "runs/t9/input", []byte("hello"), Meta{})
 	def := Definition{Name: "outer", Steps: []Step{{ID: "nested", Service: WorkflowService, Workflow: "gone"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t9", Definition: def, Inputs: runInput("runs/t9/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t9", Definition: def, Inputs: runInput("runs/t9/input")}))
 	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), `workflow "gone" is not a configured workflow`) {
 		t.Fatalf("error %v", err)
 	}
@@ -533,7 +533,7 @@ func TestTeamNudgesALeadThatNeitherActsNorFinishes(t *testing.T) {
 	ctx := context.Background()
 	_ = store.Put(ctx, "runs/t10/input", []byte("task"), Meta{})
 	def := Definition{Name: "solo", Steps: []Step{{ID: "build", Service: TeamService, Agent: "lead@v1"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t10", Definition: def, Inputs: runInput("runs/t10/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t10", Definition: def, Inputs: runInput("runs/t10/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +553,7 @@ func TestTeamStallsAfterThreeNudges(t *testing.T) {
 	ctx := context.Background()
 	_ = store.Put(ctx, "runs/t11/input", []byte("task"), Meta{})
 	def := Definition{Name: "solo", Steps: []Step{{ID: "build", Service: TeamService, Agent: "lead@v1"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t11", Definition: def, Inputs: runInput("runs/t11/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t11", Definition: def, Inputs: runInput("runs/t11/input")}))
 	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), `team "build" stalled`) {
 		t.Fatalf("error %v", err)
 	}
@@ -604,7 +604,7 @@ func TestRejectionMakesDependentTeamsWorkAgain(t *testing.T) {
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(DecisionSignal, Decision{Step: "review", Decision: Approved, DecidedBy: testUser})
 	}, 2*time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t12", Definition: def, Inputs: runInput("runs/t12/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t12", Definition: def, Inputs: runInput("runs/t12/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +707,7 @@ func TestRejectionRerunsDependentsThatAreStillInFlight(t *testing.T) {
 			t.Error(err)
 		}
 	}, time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t13", Definition: def, Inputs: runInput("runs/t13/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t13", Definition: def, Inputs: runInput("runs/t13/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +764,7 @@ func TestWorkflowMemberRunsOfALaterRoundKeepThoseOfAnEarlierOne(t *testing.T) {
 		{ID: "build", Service: TeamService, Agent: "lead@v1", Workflows: []string{"echo"}},
 		{ID: "review", Service: GateService, DependsOn: []string{"build"}, OnReject: "build"},
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t14", Definition: def, Inputs: runInput("runs/t14/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t14", Definition: def, Inputs: runInput("runs/t14/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -795,7 +795,7 @@ func TestRouteChildCountsTowardTheNestingDepth(t *testing.T) {
 		{ID: "triage", Service: "triage"},
 		{ID: "route", Service: RouteService, DependsOn: []string{"triage"}},
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "t15", Definition: def, Inputs: runInput("runs/t15/input"), Depth: MaxDepth})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t15", Definition: def, Inputs: runInput("runs/t15/input"), Depth: testOperationalLimits().MaxDepth}))
 	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), `workflow "small-fix" is nested deeper than 8 levels`) {
 		t.Fatalf("error %v", err)
 	}

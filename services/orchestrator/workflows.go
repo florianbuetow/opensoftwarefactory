@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,7 +49,7 @@ func (s *server) change(edit func(c *Config) error) error {
 		if err := edit(c); err != nil {
 			return err
 		}
-		if err := c.validate(); err != nil {
+		if err := c.validate(&s.limits); err != nil {
 			return &statusError{status: http.StatusUnprocessableEntity, err: err}
 		}
 		return nil
@@ -81,7 +82,11 @@ func (s *server) getWorkflows(w http.ResponseWriter, _ *http.Request) {
 	for i := range newest {
 		views = append(views, c.view(&newest[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"workflows": views})
+	writeJSON(w, http.StatusOK, map[string]any{"workflows": views, "editor_defaults": map[string]any{
+		"max_group_label": s.limits.MaxGroupLabel, "max_turns": s.limits.MaxTurns, "max_rejections": s.limits.MaxRejections,
+		"turn_timeout": s.limits.TurnTimeout.String(), "capacity": s.limits.DefaultCapacity, "input_timeout": s.limits.DefaultInputTimeout,
+		"command_timeout": s.limits.DefaultCommandTimeout.String(), "max_command_timeout": s.limits.MaxCommandTimeout.String(),
+	}})
 }
 
 // getWorkflowVersion returns one stored version of a workflow.
@@ -115,7 +120,7 @@ func (s *server) patchWorkflowDescription(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Description *string `json:"description"`
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	d.DisallowUnknownFields()
 	if err = d.Decode(&body); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
@@ -154,13 +159,41 @@ func (s *server) patchWorkflowDescription(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, stored)
 }
 
+func parseWorkflowVersionPreconditions(q url.Values) (createOnly bool, baseVersion int, err error) {
+	if raw := q.Get("create"); raw != "" {
+		switch raw {
+		case "true":
+			createOnly = true
+		case "false":
+		default:
+			return false, 0, errors.New("create must be true or false")
+		}
+	}
+	if raw := q.Get("base_version"); raw != "" {
+		if createOnly {
+			return false, 0, errors.New("create and base_version cannot be used together")
+		}
+		v, convErr := strconv.Atoi(raw)
+		if convErr != nil || v < 1 {
+			return false, 0, errors.New("base_version must be a positive integer")
+		}
+		baseVersion = v
+	}
+	return createOnly, baseVersion, nil
+}
+
 // postWorkflowVersion stores the body as the next version of the workflow in the path. The
 // orchestrator sets the name, version, time, and creator; the body's values are ignored.
 func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
+	createOnly, baseVersion, err := parseWorkflowVersionPreconditions(r.URL.Query())
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, err)
+		return
+	}
 	var body workflowView
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&body); err != nil {
+	if err = d.Decode(&body); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -173,10 +206,29 @@ func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 	def.Created = time.Now().UTC().Format(time.RFC3339)
 	def.CreatedBy = strings.TrimSpace(r.Header.Get("X-Creator"))
 	var stored workflowView
-	err := s.change(func(c *Config) error {
-		def.Version = 1
-		if newest, ok := c.find(def.Name, 0); ok {
+	err = s.change(func(c *Config) error {
+		newest, exists := c.find(def.Name, 0)
+		switch {
+		case createOnly:
+			for _, other := range c.Workflows {
+				if strings.EqualFold(other.Name, def.Name) {
+					return refuse(http.StatusConflict, "workflow %q already exists", other.Name)
+				}
+			}
+			def.Version = 1
+		case baseVersion > 0:
+			if !exists {
+				return refuse(http.StatusNotFound, "unknown workflow %q", def.Name)
+			}
+			if newest.Version != baseVersion {
+				return refuse(http.StatusConflict, "workflow %q is at version %d, not %d", def.Name, newest.Version, baseVersion)
+			}
 			def.Version = newest.Version + 1
+		default:
+			def.Version = 1
+			if exists {
+				def.Version = newest.Version + 1
+			}
 		}
 		c.Workflows = append(c.Workflows, def)
 		// A reference without a version names the newest version at the time of saving.
@@ -198,7 +250,7 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&body); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
@@ -213,7 +265,7 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 		// The stored versions are valid, so this checks the new name.
 		candidate.Name = renamed
-		if err := pipeline.Validate(&candidate); err != nil {
+		if err := pipeline.ValidateWithLimits(&candidate, &s.workflows.limits); err != nil {
 			return &statusError{status: http.StatusUnprocessableEntity, err: err}
 		}
 		for _, other := range c.Workflows {

@@ -44,11 +44,10 @@ var workflowEventNamespace = uuid.MustParse("17972ed2-7116-5c0a-8834-73ccf87a15a
 type WorkflowEvent struct {
 	ID                string    `json:"id"`
 	Type              string    `json:"type"`
-	RunID             string    `json:"run_id"`
+	TraceID           string    `json:"trace_id"`
 	ExecutionID       string    `json:"execution_id"`
 	ParentExecutionID string    `json:"parent_execution_id,omitempty"`
 	Workflow          string    `json:"workflow"`
-	TraceID           string    `json:"trace_id,omitempty"`
 	OccurredAt        time.Time `json:"occurred_at"`
 	Status            string    `json:"status"`
 	SchemaVersion     int       `json:"schema_version"`
@@ -63,7 +62,7 @@ type workflowEventPublication struct {
 type knownOpenExecution struct {
 	WorkflowID      string    `json:"workflow_id"`
 	ExecutionID     string    `json:"execution_id"`
-	RunID           string    `json:"run_id"`
+	TraceID         string    `json:"trace_id"`
 	AcceptedAt      time.Time `json:"accepted_at"`
 	Workflow        string    `json:"workflow"`
 	WorkflowVersion int       `json:"workflow_version"`
@@ -86,6 +85,7 @@ type eventService struct {
 	http          *http.Client
 	evaluationURL string
 	health        eventHealth
+	maxBodyBytes  int64
 	interval      time.Duration
 	mu            sync.RWMutex
 }
@@ -239,7 +239,7 @@ func (s *eventService) recoverRunStarts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		err = s.acceptExecution(ctx, &knownOpenExecution{WorkflowID: obligation.Run.TraceID, ExecutionID: exec.GetRunId(), RunID: obligation.Run.TraceID, Workflow: obligation.Run.Workflow, WorkflowVersion: obligation.Run.WorkflowVersion, AcceptedAt: obligation.Run.Started})
+		err = s.acceptExecution(ctx, &knownOpenExecution{WorkflowID: obligation.Run.TraceID, ExecutionID: exec.GetRunId(), TraceID: obligation.Run.TraceID, Workflow: obligation.Run.Workflow, WorkflowVersion: obligation.Run.WorkflowVersion, AcceptedAt: obligation.Run.Started})
 		if err != nil {
 			return err
 		}
@@ -336,7 +336,7 @@ func (s *eventService) persistExecution(ctx context.Context, info *workflowpb.Wo
 	for i := range events {
 		event := &events[i]
 		if rootBlockedEligible(event) {
-			data, readErr := s.store.Get(ctx, pipeline.ArtifactID(pipeline.RunPrefix(event.RunID), pipeline.MetadataFile))
+			data, readErr := s.store.Get(ctx, pipeline.ArtifactID(pipeline.RunPrefix(event.TraceID), pipeline.MetadataFile))
 			if readErr != nil {
 				return fmt.Errorf("terminal outcome evidence for %s is unavailable: %w", event.ExecutionID, readErr)
 			}
@@ -379,9 +379,9 @@ func (s *eventService) persistExecutionIdentity(ctx context.Context, info *workf
 	prefix := ""
 	_ = converter.GetDefaultDataConverter().FromPayload(info.GetMemo().GetFields()["artifact_prefix"], &prefix)
 	if prefix == "" {
-		prefix = pipeline.RunPrefix(event.RunID)
+		prefix = pipeline.RunPrefix(event.TraceID)
 	}
-	record := map[string]any{"schema_version": 1, "execution_id": event.ExecutionID, "run_id": event.RunID, "workflow": event.Workflow, "workflow_version": event.WorkflowVersion, "artifact_prefix": prefix, "started_at": event.OccurredAt.Format(time.RFC3339Nano), "status": "running"}
+	record := map[string]any{"schema_version": 1, "execution_id": event.ExecutionID, "trace_id": event.TraceID, "workflow": event.Workflow, "workflow_version": event.WorkflowVersion, "artifact_prefix": prefix, "started_at": event.OccurredAt.Format(time.RFC3339Nano), "status": "running"}
 	if event.ParentExecutionID != "" {
 		record["parent_execution_id"] = event.ParentExecutionID
 	}
@@ -416,8 +416,8 @@ func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) []WorkflowEvent 
 		parent = p.GetRunId()
 	}
 	base := WorkflowEvent{
-		SchemaVersion: 1, RunID: traceID, ExecutionID: exec.GetRunId(), ParentExecutionID: parent,
-		Workflow: workflowName, WorkflowVersion: version, TraceID: traceID,
+		SchemaVersion: 1, TraceID: traceID, ExecutionID: exec.GetRunId(), ParentExecutionID: parent,
+		Workflow: workflowName, WorkflowVersion: version,
 	}
 	started := base
 	started.Type = "workflow.started"
@@ -486,7 +486,7 @@ func executionMeasurementForInfo(info *workflowpb.WorkflowExecutionInfo) (map[st
 	if duration < 0 {
 		duration = 0
 	}
-	measurement := map[string]any{"schema_version": 1, "id": event.ExecutionID, "kind": "execution", "run_id": event.RunID, "execution_id": event.ExecutionID, "workflow": event.Workflow, "workflow_version": event.WorkflowVersion, "trace_id": event.TraceID, "occurred_at": end.Format(time.RFC3339Nano), "duration_ms": duration, "status": "reported", "missing": []string{}}
+	measurement := map[string]any{"schema_version": 1, "id": event.ExecutionID, "kind": "execution", "trace_id": event.TraceID, "execution_id": event.ExecutionID, "workflow": event.Workflow, "workflow_version": event.WorkflowVersion, "occurred_at": end.Format(time.RFC3339Nano), "duration_ms": duration, "status": "reported", "missing": []string{}}
 	if event.ParentExecutionID != "" {
 		measurement["parent_execution_id"] = event.ParentExecutionID
 	}
@@ -535,7 +535,7 @@ func (s *eventService) deliverMeasurements(ctx context.Context) error {
 		req.Header.Set("If-None-Match", "*")
 		resp, err := client.Do(req)
 		if err != nil {
-			matched, verifyErr := verifyStoredMeasurement(ctx, client, base, measurementID, delivery.Measurement)
+			matched, verifyErr := verifyStoredMeasurement(ctx, client, base, measurementID, delivery.Measurement, s.maxBodyBytes)
 			if verifyErr == nil && matched {
 				if completeErr := s.completeMeasurementDelivery(ctx, id, measurementID); completeErr != nil {
 					return completeErr
@@ -544,12 +544,12 @@ func (s *eventService) deliverMeasurements(ctx context.Context) error {
 			}
 			return err
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, s.maxBodyBytes))
 		if closeErr := resp.Body.Close(); closeErr != nil {
 			return closeErr
 		}
 		if resp.StatusCode == http.StatusPreconditionFailed {
-			matched, verifyErr := verifyStoredMeasurement(ctx, client, base, measurementID, delivery.Measurement)
+			matched, verifyErr := verifyStoredMeasurement(ctx, client, base, measurementID, delivery.Measurement, s.maxBodyBytes)
 			if verifyErr != nil {
 				return verifyErr
 			}
@@ -575,7 +575,7 @@ func (s *eventService) completeMeasurementDelivery(ctx context.Context, pendingI
 	return s.store.Delete(ctx, pendingID)
 }
 
-func verifyStoredMeasurement(ctx context.Context, client *http.Client, base, id string, expected map[string]any) (matched bool, err error) {
+func verifyStoredMeasurement(ctx context.Context, client *http.Client, base, id string, expected map[string]any, maxBodyBytes int64) (matched bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/measurements/"+url.PathEscape(id), http.NoBody)
 	if err != nil {
 		return false, err
@@ -588,7 +588,7 @@ func verifyStoredMeasurement(ctx context.Context, client *http.Client, base, id 
 	if resp.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
 		return false, err
 	}

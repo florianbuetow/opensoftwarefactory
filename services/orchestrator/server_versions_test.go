@@ -50,7 +50,7 @@ func serverWith(t *testing.T, config string, agents func(context.Context, string
 	t.Helper()
 	workflows := storeWorkflows(t, config)
 	runner, store := &fakeRunner{}, newMemStore()
-	s := &server{workflows: workflows, blobs: store, runner: runner, agents: agents, logger: slog.New(slog.DiscardHandler)}
+	s := &server{workflows: workflows, blobs: store, runner: runner, agents: agents, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv, runner, store, workflows
@@ -215,7 +215,7 @@ const nestedConfig = `workflows:
 `
 
 func TestLoadTreatsUnversionedWorkflowsAsV1AndPinsReferences(t *testing.T) {
-	c, err := parseConfig([]byte(nestedConfig))
+	c, err := parseConfig([]byte(nestedConfig), new(testOperationalLimits()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestLoadTreatsUnversionedWorkflowsAsV1AndPinsReferences(t *testing.T) {
 		t.Fatalf("references %q %q", top.Steps[1].Workflow, mid.Steps[0].Workflows[0])
 	}
 	// A bare reference names the newest version at the time of loading.
-	bare, err := parseConfig([]byte(strings.Replace(nestedConfig, "workflows: [leaf@v1]", "workflows: [leaf]", 1)))
+	bare, err := parseConfig([]byte(strings.Replace(nestedConfig, "workflows: [leaf@v1]", "workflows: [leaf]", 1)), new(testOperationalLimits()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestLoadTreatsUnversionedWorkflowsAsV1AndPinsReferences(t *testing.T) {
 	if !strings.Contains(string(file), `"workflow": "mid@v1"`) || strings.Count(string(file), "\"version\": 1\n") != 4 || strings.Count(string(file), "\"version\": 2\n") != 2 {
 		t.Fatalf("stored objects:\n%s", file)
 	}
-	if _, err = parseConfig([]byte("workflows:\n  - name: a\n    steps: [{id: a, service: s}]\n  - name: a\n    steps: [{id: a, service: s}]\n")); err == nil || !strings.Contains(err.Error(), "duplicate") {
+	if _, err = parseConfig([]byte("workflows:\n  - name: a\n    steps: [{id: a, service: s}]\n  - name: a\n    steps: [{id: a, service: s}]\n"), new(testOperationalLimits())); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Errorf("the same version twice: %v", err)
 	}
 }
@@ -422,7 +422,7 @@ func TestStartRunWritesMetadata(t *testing.T) {
 	}
 	id := "runs/" + out.TraceID + "/metadata.json"
 	var meta struct {
-		RunID         string          `json:"run_id"`
+		TraceID       string          `json:"trace_id"`
 		Workflow      WorkflowVersion `json:"workflow"`
 		Started       string          `json:"started"`
 		StartedBy     string          `json:"started_by"`
@@ -436,7 +436,7 @@ func TestStartRunWritesMetadata(t *testing.T) {
 	if err := json.Unmarshal(store.data[id], &meta); err != nil {
 		t.Fatalf("%v: %s", err, store.data[id])
 	}
-	if meta.SchemaVersion != 1 || meta.RunID != out.TraceID || meta.Workflow != (WorkflowVersion{"top", 1}) || meta.StartedBy != testUser || meta.InputArtifact != "runs/"+out.TraceID+"/input" {
+	if meta.SchemaVersion != 1 || meta.TraceID != out.TraceID || meta.Workflow != (WorkflowVersion{"top", 1}) || meta.StartedBy != testUser || meta.InputArtifact != "runs/"+out.TraceID+"/input" {
 		t.Fatalf("metadata %s", store.data[id])
 	}
 	if _, err := time.Parse(time.RFC3339, meta.Started); err != nil || meta.Finished != nil || meta.Status != nil {
@@ -471,12 +471,12 @@ func TestStartRunWritesMetadata(t *testing.T) {
 
 	// The pipeline's activity completes the same object at the end of the run.
 	a := &pipeline.Activities{Store: store}
-	if err := a.FinishRun(context.Background(), pipeline.FinishRunRequest{TraceID: out.TraceID, Metadata: id, Status: pipeline.RunFailed, Error: `step "ask" failed`}); err != nil {
+	if err := a.FinishRun(context.Background(), &pipeline.FinishRunRequest{TraceID: out.TraceID, Metadata: id, Status: pipeline.RunFailed, Error: `step "ask" failed`}); err != nil {
 		t.Fatal(err)
 	}
 	var done map[string]any
 	_ = json.Unmarshal(store.data[id], &done)
-	if done["status"] != "failed" || done["error"] != `step "ask" failed` || done["started"] != meta.Started || done["run_id"] != out.TraceID {
+	if done["status"] != "failed" || done["error"] != `step "ask" failed` || done["started"] != meta.Started || done["trace_id"] != out.TraceID {
 		t.Fatalf("finished metadata %s", store.data[id])
 	}
 	finished, ok := done["finished"].(string)
@@ -569,12 +569,13 @@ func TestStoredStatusAnswersAFinishedRunWithoutHistory(t *testing.T) {
 		blobs := newMemStore()
 		s := &server{blobs: blobs}
 		trace := "11111111-1111-4111-8111-111111111111"
-		meta := `{"workflow":{"name":"demo","version":2},"started":"2026-01-01T00:00:00Z","finished":"2026-01-01T00:00:05Z","status":"` + stored + `","error":"boom"}`
+		meta := `{"workflow":{"name":"demo","version":2},"started":"2026-01-01T00:00:00Z","finished":"2026-01-01T00:00:05Z","status":"` + stored + `","error":"boom","failed_step":"review","failed_agent":"critic@v2","failed_team_member":"critic"}`
 		if err := blobs.Put(context.Background(), "runs/"+trace+"/metadata.json", []byte(meta), pipeline.Meta{}); err != nil {
 			t.Fatal(err)
 		}
 		st, ok := s.storedStatus(context.Background(), trace)
-		if !ok || st.Status != want || st.Workflow != "demo" || st.DurationMS != 5000 || !st.DurationKnown || st.Error != "boom" {
+		if !ok || st.Status != want || st.Workflow != "demo" || st.DurationMS != 5000 || !st.DurationKnown || st.Error != "boom" ||
+			st.FailedStep != "review" || st.FailedAgent != "critic@v2" || st.FailedTeamMember != "critic" {
 			t.Errorf("%s: got %+v %v", stored, st, ok)
 		}
 	}
@@ -586,5 +587,56 @@ func TestStoredStatusAnswersAFinishedRunWithoutHistory(t *testing.T) {
 	}
 	if _, ok := s.storedStatus(context.Background(), "missing"); ok {
 		t.Error("a run without metadata gives no status")
+	}
+}
+
+func TestWorkflowVersionPreconditions(t *testing.T) {
+	srv, _, _, _ := newTestServer(t)
+	v1Body := `{"description":"first","steps":[{"id":"plan","service":"agent","agent":"intake@v1"}]}`
+	v2Body := `{"description":"second","steps":[{"id":"plan","service":"agent","agent":"intake@v2"}]}`
+	invalidBody := `{"steps":[{"id":"plan","service":"agent","agent":"intake"}]}`
+
+	// Invalid query parameters are refused with 400.
+	for _, query := range []string{"?create=maybe", "?create=true&base_version=1", "?base_version=0", "?base_version=-1", "?base_version=v1"} {
+		if code, _ := call(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions"+query, v1Body); code != http.StatusBadRequest {
+			t.Fatalf("query %s = %d", query, code)
+		}
+	}
+
+	// Update on missing workflow fails with 404.
+	if code, _ := call(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions?base_version=1", v1Body); code != http.StatusNotFound {
+		t.Fatalf("update missing = %d", code)
+	}
+
+	// Create succeeds with version 1; duplicate (exact or case-insensitive) fails with 409.
+	var created workflowView
+	if code := send(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions?create=true", testUser, v1Body, &created); code != http.StatusCreated || created.Version != 1 {
+		t.Fatalf("create = %d %+v", code, created)
+	}
+	if code, _ := call(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions?create=true", v2Body); code != http.StatusConflict {
+		t.Fatalf("duplicate create = %d", code)
+	}
+	if code, _ := call(t, http.MethodPost, srv.URL+"/api/workflows/DEMO/versions?create=true", v2Body); code != http.StatusConflict {
+		t.Fatalf("case-insensitive duplicate create = %d", code)
+	}
+
+	// Invalid definition fails with 422 and leaves version at 1.
+	if code, _ := call(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions?base_version=1", invalidBody); code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid update = %d", code)
+	}
+
+	// Update with matching base_version stores version 2 and preserves version 1.
+	var updated workflowView
+	if code := send(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions?base_version=1", testUser, v2Body, &updated); code != http.StatusCreated || updated.Version != 2 {
+		t.Fatalf("update 1->2 = %d %+v", code, updated)
+	}
+	// Stale base_version fails with 409.
+	if code, _ := call(t, http.MethodPost, srv.URL+"/api/workflows/demo/versions?base_version=1", v2Body); code != http.StatusConflict {
+		t.Fatalf("stale update = %d", code)
+	}
+	// Version 1 was preserved untouched.
+	var v1 workflowView
+	if code := send(t, http.MethodGet, srv.URL+"/api/workflows/demo/versions/1", "", "", &v1); code != http.StatusOK || v1.Description != "first" || v1.Steps[0].Agent != "intake@v1" {
+		t.Fatalf("v1 preserved = %d %+v", code, v1)
 	}
 }

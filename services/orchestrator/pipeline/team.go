@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+	"go.yaml.in/yaml/v3"
 )
 
 // Services of nested work.
@@ -22,6 +24,143 @@ const (
 	// sending each other messages until the lead finishes the team.
 	TeamService = "team"
 )
+
+// OperationalLimits are captured in workflow inputs so a run retains the
+// service settings that applied when it started.
+type OperationalLimits struct {
+	MaxTurns              int           `json:"max_turns"`
+	MaxDepth              int           `json:"max_depth"`
+	MaxRejections         int           `json:"max_rejections"`
+	TurnTimeout           time.Duration `json:"turn_timeout"`
+	MaxNudges             int           `json:"max_nudges"`
+	DefaultCapacity       int           `json:"default_capacity"`
+	DefaultInputTimeout   int           `json:"default_input_timeout"`
+	DefaultCommandTimeout time.Duration `json:"default_command_timeout"`
+	MaxCommandTimeout     time.Duration `json:"max_command_timeout"`
+	MaxGroupLabel         int           `json:"max_group_label"`
+}
+
+type historicalOperationalLimits struct {
+	DefaultMaxTurns       *int    `yaml:"default_max_turns"`
+	MaxDepth              *int    `yaml:"max_depth"`
+	DefaultMaxRejections  *int    `yaml:"default_max_rejections"`
+	DefaultTurnTimeout    *string `yaml:"default_turn_timeout"`
+	MaxNudges             *int    `yaml:"max_nudges"`
+	DefaultCapacity       *int    `yaml:"default_capacity"`
+	DefaultInputTimeout   *int    `yaml:"default_input_timeout"`
+	DefaultCommandTimeout *string `yaml:"default_command_timeout"`
+	MaxCommandTimeout     *string `yaml:"max_command_timeout"`
+	MaxGroupLabel         *int    `yaml:"max_group_label"`
+}
+
+// ParseOperationalLimitsYAML reads the pipeline section used by tools outside the service
+// process. Every getter rejects a missing key before returning the immutable snapshot.
+func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
+	var stored historicalOperationalLimits
+	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&stored); err != nil {
+		return OperationalLimits{}, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return OperationalLimits{}, errors.New("pipeline configuration must contain one YAML document")
+	}
+	positive := func(key string, value *int) (int, error) {
+		if value == nil {
+			return 0, fmt.Errorf("pipeline.%s is required", key)
+		}
+		if *value <= 0 {
+			return 0, fmt.Errorf("pipeline.%s must be greater than zero", key)
+		}
+		return *value, nil
+	}
+	duration := func(key string, value *string) (time.Duration, error) {
+		if value == nil {
+			return 0, fmt.Errorf("pipeline.%s is required", key)
+		}
+		parsed, err := time.ParseDuration(*value)
+		if err != nil || parsed <= 0 {
+			return 0, fmt.Errorf("pipeline.%s must be a positive duration", key)
+		}
+		return parsed, nil
+	}
+	var limits OperationalLimits
+	var err error
+	if limits.MaxTurns, err = positive("default_max_turns", stored.DefaultMaxTurns); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.MaxDepth, err = positive("max_depth", stored.MaxDepth); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.MaxRejections, err = positive("default_max_rejections", stored.DefaultMaxRejections); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.TurnTimeout, err = duration("default_turn_timeout", stored.DefaultTurnTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.MaxNudges, err = positive("max_nudges", stored.MaxNudges); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.DefaultCapacity, err = positive("default_capacity", stored.DefaultCapacity); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.DefaultInputTimeout, err = positive("default_input_timeout", stored.DefaultInputTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.DefaultCommandTimeout, err = duration("default_command_timeout", stored.DefaultCommandTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.MaxCommandTimeout, err = duration("max_command_timeout", stored.MaxCommandTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.MaxGroupLabel, err = positive("max_group_label", stored.MaxGroupLabel); err != nil {
+		return OperationalLimits{}, err
+	}
+	if err := limits.Validate(); err != nil {
+		return OperationalLimits{}, err
+	}
+	return limits, nil
+}
+
+func operationalLimitsForWorkflow(limits *OperationalLimits) (OperationalLimits, error) {
+	if limits == nil {
+		return OperationalLimits{}, errors.New("operational limits are required")
+	}
+	if err := limits.Validate(); err != nil {
+		return OperationalLimits{}, err
+	}
+	return *limits, nil
+}
+
+// Validate rejects an incomplete operational snapshot. Each error names the YAML key that
+// supplies the value, so a bad deployment fails with the setting an operator must repair.
+func (l *OperationalLimits) Validate() error {
+	values := []struct {
+		key   string
+		value int64
+	}{
+		{"pipeline.default_max_turns", int64(l.MaxTurns)},
+		{"pipeline.max_depth", int64(l.MaxDepth)},
+		{"pipeline.default_max_rejections", int64(l.MaxRejections)},
+		{"pipeline.default_turn_timeout", int64(l.TurnTimeout)},
+		{"pipeline.max_nudges", int64(l.MaxNudges)},
+		{"pipeline.default_capacity", int64(l.DefaultCapacity)},
+		{"pipeline.default_input_timeout", int64(l.DefaultInputTimeout)},
+		{"pipeline.default_command_timeout", int64(l.DefaultCommandTimeout)},
+		{"pipeline.max_command_timeout", int64(l.MaxCommandTimeout)},
+		{"pipeline.max_group_label", int64(l.MaxGroupLabel)},
+	}
+	for _, setting := range values {
+		if setting.value <= 0 {
+			return fmt.Errorf("%s is required and must be greater than zero", setting.key)
+		}
+	}
+	if l.DefaultCommandTimeout > l.MaxCommandTimeout {
+		return errors.New("pipeline.default_command_timeout must not exceed pipeline.max_command_timeout")
+	}
+	return nil
+}
 
 // TeamWorkflowName is the registered Temporal workflow type of the team loop.
 const TeamWorkflowName = "Team"
@@ -39,22 +178,9 @@ const (
 	ResolveWorkflowActivity = "ResolveWorkflow"
 )
 
-const (
-	// DefaultMaxTurns is the turn budget of a team step that sets none.
-	DefaultMaxTurns = 40
-	// MaxDepth is the deepest nesting of workflow steps and workflow team members a run may reach.
-	MaxDepth = 8
-	// DefaultMaxRejections is the number of rejections a gate with on_reject sends back when
-	// it sets no max_rejections; a rejection beyond it fails the run.
-	DefaultMaxRejections = 5
-	// WorkflowSender is the reserved member name under which the orchestrator posts the task
-	// and gate rejections to the lead.
-	WorkflowSender = "workflow"
-	// defaultTurnTimeout bounds one team turn unless the step sets a timeout.
-	defaultTurnTimeout = 15 * time.Minute
-	// maxNudges is the number of reminders a team run posts to a lead that neither acts nor finishes.
-	maxNudges = 3
-)
+// WorkflowSender is the reserved member name under which the orchestrator posts the task
+// and gate rejections to the lead.
+const WorkflowSender = "workflow"
 
 // NudgeText is posted to the lead when nobody is working and the team is not finished.
 const NudgeText = "No member is working and you have not finished. Check the workspace files and your channels, " +
@@ -195,11 +321,12 @@ type TeamInput struct {
 	Run       string         `json:"run,omitempty"`
 	Rejection *TeamRejection `json:"rejection,omitempty"`
 	// DevPod is the run's dev pod, nil when the team works without one.
-	DevPod               *DevPod      `json:"dev_pod,omitempty"`
-	Intake               *IntakeInput `json:"intake,omitempty"`
-	Step                 Step         `json:"step"`
-	Depth                int          `json:"depth,omitempty"`
-	ResolveAgentSettings bool         `json:"resolve_agent_settings,omitempty"`
+	DevPod               *DevPod           `json:"dev_pod,omitempty"`
+	Intake               *IntakeInput      `json:"intake,omitempty"`
+	Step                 Step              `json:"step"`
+	Depth                int               `json:"depth,omitempty"`
+	ResolveAgentSettings bool              `json:"resolve_agent_settings,omitempty"`
+	Limits               OperationalLimits `json:"limits,omitempty"`
 }
 
 // TeamTurnRequest is the input of the agent service's TeamTurn activity. DevPod is the ID of
@@ -351,6 +478,7 @@ type nestedRun struct {
 	Inputs               []Item
 	Depth                int
 	ResolveAgentSettings bool
+	Limits               OperationalLimits
 }
 
 // NestedResult is the result of a nested workflow: the artifacts of its steps and the
@@ -368,9 +496,14 @@ type NestedResult struct {
 func startNested(ctx, ownCtx workflow.Context, run *nestedRun) workflow.Future {
 	future, setter := workflow.NewFuture(ctx)
 	workflow.Go(ctx, func(ctx workflow.Context) {
-		if run.Depth > MaxDepth {
+		limits, limitsErr := operationalLimitsForWorkflow(&run.Limits)
+		if limitsErr != nil {
+			setter.Set(nil, temporal.NewNonRetryableApplicationError(limitsErr.Error(), "InvalidOperationalLimits", nil))
+			return
+		}
+		if run.Depth > limits.MaxDepth {
 			setter.Set(nil, temporal.NewNonRetryableApplicationError(
-				fmt.Sprintf("workflow %q is nested deeper than %d levels", run.Name, MaxDepth), "NestingTooDeep", nil,
+				fmt.Sprintf("workflow %q is nested deeper than %d levels", run.Name, limits.MaxDepth), "NestingTooDeep", nil,
 			))
 			return
 		}
@@ -397,6 +530,7 @@ func startNested(ctx, ownCtx workflow.Context, run *nestedRun) workflow.Future {
 			DevPod:               run.DevPod,
 			Intake:               run.Intake,
 			ResolveAgentSettings: run.ResolveAgentSettings,
+			Limits:               run.Limits,
 		}).Get(ctx, &child); err != nil {
 			setter.Set(nil, err)
 			return
@@ -421,14 +555,18 @@ func startNested(ctx, ownCtx workflow.Context, run *nestedRun) workflow.Future {
 // Agent members take their turn in the agent service; a workflow member's turn runs the
 // named workflow as a child run with the unread text as input and posts its output as reply.
 func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
+	limits, err := operationalLimitsForWorkflow(&in.Limits)
+	if err != nil {
+		return StepResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidOperationalLimits", nil)
+	}
 	ownCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           TaskQueue,
 		StartToCloseTimeout: time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 	})
-	turnTimeout := defaultTurnTimeout
+	turnTimeout := limits.TurnTimeout
 	if in.Step.Timeout != "" {
-		d, err := in.Step.StartToClose()
+		d, err := in.Step.StartToCloseWithLimits(&limits)
 		if err != nil {
 			return StepResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDefinition", nil)
 		}
@@ -441,7 +579,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 	})
 	maxTurns := in.Step.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = DefaultMaxTurns
+		maxTurns = limits.MaxTurns
 	}
 	members := map[string]TeamMember{}
 	for _, m := range in.Step.TeamMembers() {
@@ -524,7 +662,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 			if len(running) == 0 {
 				// Nobody is working and the lead has not finished: remind the lead a few times
 				// before giving up, since a model sometimes ends a turn without acting.
-				if nudges < maxNudges {
+				if nudges < limits.MaxNudges {
 					nudges++
 					nudge := PostTeamMessageRequest{TraceID: in.TraceID, Team: in.Team, Channel: LeadChannelID(lead), From: WorkflowSender, Text: NudgeText, Repeat: true}
 					if err := workflow.ExecuteActivity(ownCtx, PostTeamMessageActivity, nudge).Get(ctx, nil); err != nil {
@@ -577,6 +715,7 @@ func startMemberRun(ctx, ownCtx workflow.Context, in *TeamInput, member TeamMemb
 			DevPod:               in.DevPod,
 			Intake:               in.Intake,
 			ResolveAgentSettings: in.ResolveAgentSettings,
+			Limits:               in.Limits,
 		}).Get(ctx, &nested); err != nil {
 			setter.Set(nil, err)
 			return

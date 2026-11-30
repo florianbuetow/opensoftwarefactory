@@ -21,6 +21,14 @@ var workflowNamePattern = regexp.MustCompile(`^` + workflowNameExpr + `$`)
 // versionSegment is a path segment the blobstore uses for a version, as in workflows/<name>/v2.
 var versionSegment = regexp.MustCompile(`^v\d+$`)
 
+type visitState uint8
+
+const (
+	visitUnseen visitState = iota
+	visitActive
+	visitDone
+)
+
 // ValidWorkflowName reports whether name is a valid workflow name. No segment may look like
 // a version, since the blobstore keeps the versions of a workflow under workflows/<name>/v<N>.
 func ValidWorkflowName(name string) bool {
@@ -44,13 +52,29 @@ var agentRefPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(/[
 // depend on an interactive step, as on a gate: its output artifact is the
 // session file the person chose.
 func Validate(d *Definition) error {
+	return validate(d, nil)
+}
+
+// ValidateWithLimits checks a definition against the service's complete operational settings.
+// Stored and newly edited workflows use this form so command limits cannot diverge from YAML.
+func ValidateWithLimits(d *Definition, limits *OperationalLimits) error {
+	if limits == nil {
+		return fmt.Errorf("operational limits are required")
+	}
+	if err := limits.Validate(); err != nil {
+		return err
+	}
+	return validate(d, limits)
+}
+
+func validate(d *Definition, limits *OperationalLimits) error {
 	if !ValidWorkflowName(d.Name) {
 		return fmt.Errorf("workflow name %q must be letters, digits, and dashes, in up to three groups separated by /", d.Name)
 	}
 	if len(d.Steps) == 0 {
 		return fmt.Errorf("workflow %q needs at least one step", d.Name)
 	}
-	if err := validateGroups(d); err != nil {
+	if err := validateGroups(d, valueOrZero(limits).MaxGroupLabel); err != nil {
 		return err
 	}
 	steps := map[string]*Step{}
@@ -69,7 +93,7 @@ func Validate(d *Definition) error {
 		if s.MaxAttempts < 0 {
 			return fmt.Errorf("workflow %q: step %q max_attempts must not be negative", d.Name, s.ID)
 		}
-		if _, err := s.StartToClose(); err != nil {
+		if _, err := s.StartToCloseWithLimits(new(valueOrZero(limits))); err != nil {
 			return fmt.Errorf("workflow %q: %w", d.Name, err)
 		}
 		switch s.Service {
@@ -115,8 +139,10 @@ func Validate(d *Definition) error {
 			if strings.TrimSpace(s.Command) == "" {
 				return fmt.Errorf("workflow %q: command step %q needs the command it runs", d.Name, s.ID)
 			}
-			if timeout, _ := s.StartToClose(); timeout > MaxCommandTimeout {
-				return fmt.Errorf("workflow %q: command step %q timeout must not be longer than %s", d.Name, s.ID, MaxCommandTimeout)
+			if limits != nil {
+				if timeout, _ := s.StartToCloseWithLimits(limits); timeout > limits.MaxCommandTimeout {
+					return fmt.Errorf("workflow %q: command step %q timeout must not be longer than %s", d.Name, s.ID, limits.MaxCommandTimeout)
+				}
 			}
 		}
 		if s.Service != DevPodService && (s.Repository != "" || s.SourceBranch != "" || s.WorkBranch != "" || s.Name != "" || len(s.Protected) > 0 || len(s.Rules) > 0) {
@@ -155,26 +181,23 @@ func Validate(d *Definition) error {
 			}
 		}
 	}
-	const (
-		visiting = 1
-		visited  = 2
-	)
-	state := map[string]int{}
+	state := map[string]visitState{}
 	var visit func(id string) error
 	visit = func(id string) error {
 		switch state[id] {
-		case visiting:
+		case visitUnseen:
+		case visitActive:
 			return fmt.Errorf("workflow %q: dependency cycle through step %q", d.Name, id)
-		case visited:
+		case visitDone:
 			return nil
 		}
-		state[id] = visiting
+		state[id] = visitActive
 		for _, dep := range steps[id].DependsOn {
 			if err := visit(dep); err != nil {
 				return err
 			}
 		}
-		state[id] = visited
+		state[id] = visitDone
 		return nil
 	}
 	for i := range d.Steps {
@@ -263,6 +286,13 @@ func Validate(d *Definition) error {
 	return nil
 }
 
+func valueOrZero(limits *OperationalLimits) OperationalLimits {
+	if limits == nil {
+		return OperationalLimits{}
+	}
+	return *limits
+}
+
 // takesRejections reports whether a gate may send its rejections back to the step.
 func (s *Step) takesRejections() bool {
 	switch s.Service {
@@ -306,9 +336,9 @@ var (
 )
 
 // validateGroups checks the labelled parts of a graph: each has a one-line label of at
-// most MaxGroupLabel characters and names at least one node, every one a node of the
+// most the configured number of characters and names at least one node, every one a node of the
 // workflow and named once. A node may be in several groups.
-func validateGroups(d *Definition) error {
+func validateGroups(d *Definition, maxLabel int) error {
 	ids := map[string]bool{}
 	for i := range d.Steps {
 		ids[d.Steps[i].ID] = true
@@ -316,8 +346,8 @@ func validateGroups(d *Definition) error {
 	for i := range d.Groups {
 		b := &d.Groups[i]
 		label := strings.TrimSpace(b.Label)
-		if label == "" || label != b.Label || strings.ContainsAny(label, "\r\n\t") || len([]rune(label)) > MaxGroupLabel {
-			return fmt.Errorf("workflow %q: group %d needs a label of one line and at most %d characters, without spaces around it", d.Name, i+1, MaxGroupLabel)
+		if label == "" || label != b.Label || strings.ContainsAny(label, "\r\n\t") || maxLabel > 0 && len([]rune(label)) > maxLabel {
+			return fmt.Errorf("workflow %q: group %d needs a label of one line and at most %d characters, without spaces around it", d.Name, i+1, maxLabel)
 		}
 		if len(b.Nodes) == 0 {
 			return fmt.Errorf("workflow %q: group %q needs at least one node", d.Name, b.Label)
@@ -345,8 +375,8 @@ func validateDevPod(workflow string, s *Step) error {
 	if !branchPattern.MatchString(s.SourceBranch) {
 		return fmt.Errorf("workflow %q: devpod step %q needs a source_branch such as main", workflow, s.ID)
 	}
-	if !branchPattern.MatchString(strings.ReplaceAll(s.WorkBranch, RunPlaceholder, "run")) {
-		return fmt.Errorf("workflow %q: devpod step %q needs a work_branch such as agent/change-%s", workflow, s.ID, RunPlaceholder)
+	if !branchPattern.MatchString(WorkBranchName(s.WorkBranch, "00000000-0000-7000-8000-000000000000")) {
+		return fmt.Errorf("workflow %q: devpod step %q needs a work_branch such as agent/change-%s", workflow, s.ID, TraceIDPlaceholder)
 	}
 	if s.WorkBranch == s.SourceBranch {
 		return fmt.Errorf("workflow %q: devpod step %q: the work_branch must differ from the source_branch %q", workflow, s.ID, s.SourceBranch)
@@ -496,17 +526,14 @@ func nestedWorkflows(d *Definition) [][2]string {
 // has exactly one final step, whose artifact is its output, and no version reaches itself
 // through workflow steps or team workflow members. A bare reference names the newest version.
 func ValidateSet(definitions []Definition) error {
-	const (
-		visiting = 1
-		visited  = 2
-	)
-	state := map[string]int{}
+	state := map[string]visitState{}
 	var path []string
 	var visit func(d *Definition) error
 	visit = func(d *Definition) error {
 		key := WorkflowRef(d.Name, DefinitionVersion(d))
 		switch state[key] {
-		case visiting:
+		case visitUnseen:
+		case visitActive:
 			start := 0
 			for i, n := range path {
 				if n == key {
@@ -515,10 +542,10 @@ func ValidateSet(definitions []Definition) error {
 			}
 			cycle := append(append([]string{}, path[start:]...), key)
 			return fmt.Errorf("workflow %q reaches itself through nested workflows: %s", d.Name, strings.Join(cycle, " -> "))
-		case visited:
+		case visitDone:
 			return nil
 		}
-		state[key] = visiting
+		state[key] = visitActive
 		path = append(path, key)
 		for _, ref := range nestedWorkflows(d) {
 			nested, ok := FindDefinition(definitions, ref[1])
@@ -534,7 +561,7 @@ func ValidateSet(definitions []Definition) error {
 			}
 		}
 		path = path[:len(path)-1]
-		state[key] = visited
+		state[key] = visitDone
 		return nil
 	}
 	newest := Newest(definitions)

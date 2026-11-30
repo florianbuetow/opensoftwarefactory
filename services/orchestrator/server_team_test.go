@@ -73,7 +73,7 @@ func TestLoadRefusesUnversionedWorkflowsThatReachEachOther(t *testing.T) {
     steps: [{id: n, service: workflow, workflow: b}]
   - name: b
     steps: [{id: n, service: workflow, workflow: a}]
-`))
+`), new(testOperationalLimits()))
 	if err == nil || !strings.Contains(err.Error(), "a@v1 -> b@v1 -> a@v1") {
 		t.Fatalf("error %v", err)
 	}

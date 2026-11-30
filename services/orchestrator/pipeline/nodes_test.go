@@ -92,7 +92,7 @@ func TestMergeForwardsItsSourcesInDependsOnOrder(t *testing.T) {
 		{ID: "collect", Service: MergeService, DependsOn: []string{"slow", "fast"}},
 		work("compare", "collect"),
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m1", Definition: def, Inputs: runInput("runs/m1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m1", Definition: def, Inputs: runInput("runs/m1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestMergeForwardsItsSourcesInDependsOnOrder(t *testing.T) {
 	if err := json.Unmarshal(nodeStates(t, env)["collect"], &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Kind != MergeService || strings.Join(state.Sources, ",") != "slow,fast" || state.Capacity != DefaultCapacity || state.InputTimeout != DefaultInputTimeout ||
+	if state.Kind != MergeService || strings.Join(state.Sources, ",") != "slow,fast" || state.Capacity != testOperationalLimits().DefaultCapacity || state.InputTimeout != testOperationalLimits().DefaultInputTimeout ||
 		state.Forwarded != 1 || len(state.Waiting) != 0 || state.Expires != nil || len(state.Releases) != 1 ||
 		show(state.Releases[0].Items) != "slow=runs/m1/slow#1 fast=runs/m1/fast#1" {
 		t.Fatalf("state %+v", state)
@@ -128,7 +128,7 @@ func TestMergeKeepsARepeatedSourceInTheNextEntryAndTimesOut(t *testing.T) {
 		{ID: "collect", Service: MergeService, DependsOn: []string{"part", "whole"}, InputTimeout: 5},
 		work("compare", "collect"),
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m2", Definition: def, Inputs: runInput("runs/m2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m2", Definition: def, Inputs: runInput("runs/m2/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `merge "collect" timed out: no result from "whole"`) {
 		t.Fatalf("error %v", err)
@@ -170,7 +170,7 @@ func TestMergeTimesOutWhenASourceNeverDelivers(t *testing.T) {
 			t.Errorf("state %+v", state)
 		}
 	}, 10*time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m3", Definition: def, Inputs: runInput("runs/m3/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m3", Definition: def, Inputs: runInput("runs/m3/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `merge "collect" timed out: no result from "approve"`) {
 		t.Fatalf("error %v", err)
@@ -186,7 +186,7 @@ func TestMergeFailsTheRunWhenItsQueueIsFull(t *testing.T) {
 		{ID: "hold", Service: GateService},
 		{ID: "collect", Service: MergeService, DependsOn: []string{"part", "hold"}, Capacity: 2},
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m4", Definition: def, Inputs: runInput("runs/m4/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m4", Definition: def, Inputs: runInput("runs/m4/input")}))
 	err := env.GetWorkflowError()
 	if err == nil || !strings.Contains(err.Error(), `merge "collect" is full: capacity 2`) {
 		t.Fatalf("error %v", err)
@@ -205,7 +205,7 @@ func TestMergeWithOneSourceForwardsEveryResultAtOnce(t *testing.T) {
 		{ID: "collect", Service: MergeService, DependsOn: []string{"part"}},
 		work("after", "collect"),
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m5", Definition: def, Inputs: runInput("runs/m5/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m5", Definition: def, Inputs: runInput("runs/m5/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestBatchReleasesAFullBatchAndASmallerOneWhenItsTimeoutPasses(t *testing.T)
 		{ID: "gather", Service: BatchService, DependsOn: []string{"a", "b", "c"}, Size: 2, InputTimeout: 20},
 		work("summarise", "gather"),
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "b1", Definition: def, Inputs: runInput("runs/b1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "b1", Definition: def, Inputs: runInput("runs/b1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestBatchShowsItsCollectedItemsWhileItWaits(t *testing.T) {
 			t.Errorf("state %+v", state)
 		}
 	}, 30*time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "b2", Definition: def, Inputs: runInput("runs/b2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "b2", Definition: def, Inputs: runInput("runs/b2/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestBatchTakesARepeatedSource(t *testing.T) {
 		{ID: "gather", Service: BatchService, DependsOn: []string{"part"}, Size: 2, InputTimeout: 10},
 		work("summarise", "gather"),
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "b3", Definition: def, Inputs: runInput("runs/b3/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "b3", Definition: def, Inputs: runInput("runs/b3/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestItemsStayFlatThroughChainedNodes(t *testing.T) {
 		{ID: "again", Service: MergeService, DependsOn: []string{"gather"}},
 		work("report", "again"),
 	}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "c1", Definition: def, Inputs: runInput("runs/c1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "c1", Definition: def, Inputs: runInput("runs/c1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestGateAndNestedWorkflowAfterANodeReceiveTheWholeList(t *testing.T) {
 		}
 		env.SignalWorkflow(DecisionSignal, Decision{Step: "approve", Decision: Approved, DecidedBy: testUser})
 	}, time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "n1", Definition: def, Inputs: runInput("runs/n1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "n1", Definition: def, Inputs: runInput("runs/n1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestTeamAndItsGateAfterANodeWorkWithinOnePass(t *testing.T) {
 		}
 		env.SignalWorkflow(DecisionSignal, Decision{Step: "review", Decision: Approved, DecidedBy: testUser})
 	}, 2*time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "n2", Definition: def, Inputs: runInput("runs/n2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "n2", Definition: def, Inputs: runInput("runs/n2/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}

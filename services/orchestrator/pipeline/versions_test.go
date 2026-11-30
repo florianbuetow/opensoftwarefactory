@@ -100,7 +100,7 @@ func TestWorkflowStepRunsThePinnedVersion(t *testing.T) {
 		env, store, _ := teamEnv(t, defs, cooperative)
 		_ = store.Put(context.Background(), "runs/p1/input", []byte("hello"), Meta{})
 		outer := Definition{Name: "outer", Steps: []Step{{ID: "nested", Service: WorkflowService, Workflow: ref}}}
-		env.ExecuteWorkflow(Pipeline, &Input{TraceID: "p1", Definition: outer, Inputs: runInput("runs/p1/input")})
+		env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "p1", Definition: outer, Inputs: runInput("runs/p1/input")}))
 		if err := env.GetWorkflowError(); err != nil {
 			t.Fatalf("%s: %v", ref, err)
 		}
@@ -113,7 +113,7 @@ func TestWorkflowStepRunsThePinnedVersion(t *testing.T) {
 	env, store, _ := teamEnv(t, defs, cooperative)
 	_ = store.Put(context.Background(), "runs/p2/input", []byte("hello"), Meta{})
 	outer := Definition{Name: "outer", Steps: []Step{{ID: "nested", Service: WorkflowService, Workflow: "inner@v3"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "p2", Definition: outer, Inputs: runInput("runs/p2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "p2", Definition: outer, Inputs: runInput("runs/p2/input")}))
 	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), `workflow "inner@v3" is not a configured workflow`) {
 		t.Fatalf("error %v", err)
 	}
@@ -131,7 +131,7 @@ func TestTeamWorkflowMemberRunsThePinnedVersionUnderItsPlainName(t *testing.T) {
 	if err := Validate(&def); err != nil {
 		t.Fatal(err)
 	}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "p3", Definition: def, Inputs: runInput("runs/p3/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "p3", Definition: def, Inputs: runInput("runs/p3/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestResolveRouteAcceptsANameOrAPinnedVersion(t *testing.T) {
 
 // startedMetadata is what the server writes when a run starts. The max_turns number does
 // not fit a float64, so it shows whether FinishRun keeps the other fields exactly.
-const startedMetadata = `{"schema_version":1,"run_id":"RUN","workflow":{"name":"w","version":2},"agents":{"a@v1":{"max_turns":9007199254740993}}}`
+const startedMetadata = `{"schema_version":1,"trace_id":"RUN","workflow":{"name":"w","version":2},"agents":{"a@v1":{"max_turns":9007199254740993}}}`
 
 func finishedMetadata(t *testing.T, data []byte) map[string]any {
 	t.Helper()
@@ -248,7 +248,7 @@ func TestTopLevelRunCompletesItsMetadata(t *testing.T) {
 	_ = store.Put(ctx, "runs/m1/input", []byte("hello"), Meta{})
 	_ = store.Put(ctx, "runs/m1/metadata.json", []byte(startedMetadata), Meta{})
 	def := Definition{Name: "w", Steps: []Step{{ID: "say", Service: "echo"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m1", Definition: def, Inputs: runInput("runs/m1/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m1", Definition: def, Inputs: runInput("runs/m1/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestFailedRunRecordsStatusAndError(t *testing.T) {
 	_ = store.Put(ctx, "runs/m2/metadata.json", []byte(startedMetadata), Meta{})
 	// The input artifact is missing, so the step fails.
 	def := Definition{Name: "w", Steps: []Step{{ID: "say", Service: "echo"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m2", Definition: def, Inputs: runInput("runs/m2/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m2", Definition: def, Inputs: runInput("runs/m2/input")}))
 	if err := env.GetWorkflowError(); err == nil {
 		t.Fatal("the run did not fail")
 	}
@@ -280,7 +280,7 @@ func TestCancelledRunRecordsCancelled(t *testing.T) {
 	_ = store.Put(ctx, "runs/m3/metadata.json", []byte(startedMetadata), Meta{})
 	def := Definition{Name: "w", Steps: []Step{{ID: "ask", Service: GateService}}}
 	env.RegisterDelayedCallback(env.CancelWorkflow, time.Second)
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m3", Definition: def, Inputs: runInput("runs/m3/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m3", Definition: def, Inputs: runInput("runs/m3/input")}))
 	if err := env.GetWorkflowError(); err == nil {
 		t.Fatal("the run did not end with an error")
 	}
@@ -298,7 +298,7 @@ func TestNestedRunDoesNotFinishTheMetadata(t *testing.T) {
 	// A nested run stores its artifacts under the step, where no metadata belongs.
 	_ = store.Put(ctx, "runs/m4/nested/metadata.json", []byte(startedMetadata), Meta{})
 	outer := Definition{Name: "outer", Steps: []Step{{ID: "nested", Service: WorkflowService, Workflow: "inner@v1"}}}
-	env.ExecuteWorkflow(Pipeline, &Input{TraceID: "m4", Definition: outer, Inputs: runInput("runs/m4/input")})
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "m4", Definition: outer, Inputs: runInput("runs/m4/input")}))
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -315,15 +315,20 @@ func TestFinishRunKeepsTheFirstResult(t *testing.T) {
 	store := memStore{"runs/m5/metadata.json": []byte(startedMetadata)}
 	a := &Activities{Store: store}
 	ctx := context.Background()
-	req := FinishRunRequest{TraceID: "m5", Metadata: "runs/m5/metadata.json", Status: RunFailed, Error: "boom"}
-	if err := a.FinishRun(ctx, req); err != nil {
+	req := FinishRunRequest{
+		TraceID: "m5", Metadata: "runs/m5/metadata.json", Status: RunFailed, Error: "boom",
+		FailedStep: "build/review", FailedAgent: "reviewer@v2", FailedTeamMember: "critic",
+	}
+	if err := a.FinishRun(ctx, &req); err != nil {
 		t.Fatal(err)
 	}
 	first := string(store["runs/m5/metadata.json"])
-	if err := a.FinishRun(ctx, FinishRunRequest{TraceID: "m5", Metadata: "runs/m5/metadata.json", Status: RunCompleted}); err != nil {
+	if err := a.FinishRun(ctx, &FinishRunRequest{TraceID: "m5", Metadata: "runs/m5/metadata.json", Status: RunCompleted}); err != nil {
 		t.Fatal(err)
 	}
-	if string(store["runs/m5/metadata.json"]) != first || !strings.Contains(first, `"status": "failed"`) || !strings.Contains(first, `"error": "boom"`) {
+	if string(store["runs/m5/metadata.json"]) != first || !strings.Contains(first, `"status": "failed"`) || !strings.Contains(first, `"error": "boom"`) ||
+		!strings.Contains(first, `"failed_step": "build/review"`) || !strings.Contains(first, `"failed_agent": "reviewer@v2"`) ||
+		!strings.Contains(first, `"failed_team_member": "critic"`) {
 		t.Fatalf("metadata %s", first)
 	}
 }

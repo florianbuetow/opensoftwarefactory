@@ -99,7 +99,7 @@ func (p *recordingPublisher) Publish(_ context.Context, subject string, payload 
 func TestPendingPublicationCompletesIndependentlyOfVisibilityScan(t *testing.T) {
 	store := &eventMemoryStore{data: map[string][]byte{}}
 	publisher := &recordingPublisher{}
-	event := WorkflowEvent{SchemaVersion: 1, ID: workflowEventID("execution", "workflow.finished"), Type: "workflow.finished", RunID: "run", ExecutionID: "execution", Workflow: "group/build", WorkflowVersion: 2, OccurredAt: time.Now().UTC(), Status: "completed"}
+	event := WorkflowEvent{SchemaVersion: 1, ID: workflowEventID("execution", "workflow.finished"), Type: "workflow.finished", TraceID: "run", ExecutionID: "execution", Workflow: "group/build", WorkflowVersion: 2, OccurredAt: time.Now().UTC(), Status: "completed"}
 	pending := workflowEventPrefix + "/" + event.ID + ".json"
 	store.data[pending] = mustJSON(workflowEventPublication{Event: event})
 	service := &eventService{store: store, js: publisher}
@@ -168,7 +168,7 @@ func TestKnownOpenCompletionCreatesTerminalEventAndDurationObligation(t *testing
 	store := &eventMemoryStore{data: map[string][]byte{}}
 	store.data["runs/business-run/metadata.json"] = []byte(`{"status":"completed"}`)
 	openID := workflowOpenPrefix + "/execution.json"
-	store.data[openID] = mustJSON(knownOpenExecution{WorkflowID: "business-run", ExecutionID: "execution", RunID: "business-run", Workflow: "group/build", WorkflowVersion: 2})
+	store.data[openID] = mustJSON(knownOpenExecution{WorkflowID: "business-run", ExecutionID: "execution", TraceID: "business-run", Workflow: "group/build", WorkflowVersion: 2})
 	service := &eventService{store: store, temporal: eventTemporalFake{info: info}}
 	if err := service.reconcileKnownOpen(context.Background()); err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ type eventRoundTrip func(*http.Request) (*http.Response, error)
 func (f eventRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestExecutionMeasurementCreateVerifiesMatchingConflict(t *testing.T) {
-	measurement := map[string]any{"schema_version": 1, "id": "execution", "kind": "execution", "run_id": "run", "execution_id": "execution", "occurred_at": "2026-11-21T20:51:55.729223Z", "duration_ms": int64(10), "status": "reported", "missing": []string{}}
+	measurement := map[string]any{"schema_version": 1, "id": "execution", "kind": "execution", "trace_id": "run", "execution_id": "execution", "occurred_at": "2026-11-21T20:51:55.729223Z", "duration_ms": int64(10), "status": "reported", "missing": []string{}}
 	canonical := map[string]any{}
 	for key, value := range measurement {
 		canonical[key] = value
@@ -211,7 +211,7 @@ func TestExecutionMeasurementCreateVerifiesMatchingConflict(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(string(mustJSON(canonical)))), Header: make(http.Header)}, nil
 	})}
-	service := &eventService{store: store, http: client, evaluationURL: "http://evaluation"}
+	service := &eventService{store: store, http: client, evaluationURL: "http://evaluation", maxBodyBytes: testMaxBodyBytes}
 	if err := service.deliverMeasurements(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestExecutionMeasurementVerificationRejectsDifferentTimestamp(t *testing.T)
 	client := &http.Client{Transport: eventRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Status: "OK", Body: io.NopCloser(strings.NewReader(string(mustJSON(actual)))), Header: make(http.Header)}, nil
 	})}
-	matched, err := verifyStoredMeasurement(context.Background(), client, "http://evaluation", "execution", expected)
+	matched, err := verifyStoredMeasurement(context.Background(), client, "http://evaluation", "execution", expected, testMaxBodyBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

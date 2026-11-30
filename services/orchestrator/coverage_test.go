@@ -102,6 +102,7 @@ type fakeIntakeRecalcRunner struct {
 	recalcErr    error
 	intakeExecID string
 	recalcID     string
+	recalcInput  pipeline.RecalculationInput
 	intakeReused bool
 }
 
@@ -109,7 +110,8 @@ func (r *fakeIntakeRecalcRunner) StartIntake(context.Context, *pipeline.Input, s
 	return r.intakeExecID, r.intakeReused, r.intakeErr
 }
 
-func (r *fakeIntakeRecalcRunner) StartRecalculation(context.Context, *pipeline.RecalculationInput) (string, error) {
+func (r *fakeIntakeRecalcRunner) StartRecalculation(_ context.Context, in *pipeline.RecalculationInput) (string, error) {
+	r.recalcInput = *in
 	return r.recalcID, r.recalcErr
 }
 
@@ -328,7 +330,7 @@ func TestDeliverMeasurementsAndPublishPendingBranches(t *testing.T) {
 	client := &http.Client{Transport: eventRoundTrip(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusCreated, Status: "201 Created", Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
-	svc := &eventService{store: store, http: client, evaluationURL: "http://evaluation"}
+	svc := &eventService{store: store, http: client, evaluationURL: "http://evaluation", maxBodyBytes: testMaxBodyBytes}
 	if err := svc.deliverMeasurements(context.Background()); err != nil {
 		t.Fatalf("deliverMeasurements: %v", err)
 	}
@@ -361,13 +363,13 @@ func TestDeliverMeasurementsAndPublishPendingBranches(t *testing.T) {
 	client404 := &http.Client{Transport: eventRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusNotFound, Status: "404 Not Found", Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
-	if matched, err := verifyStoredMeasurement(context.Background(), client404, "http://eval", "m1", measurement); err != nil || matched {
+	if matched, err := verifyStoredMeasurement(context.Background(), client404, "http://eval", "m1", measurement, testMaxBodyBytes); err != nil || matched {
 		t.Fatalf("404 verify = (%v, %v)", matched, err)
 	}
 	client500 := &http.Client{Transport: eventRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusInternalServerError, Status: "500", Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
-	if _, err := verifyStoredMeasurement(context.Background(), client500, "http://eval", "m1", measurement); err == nil {
+	if _, err := verifyStoredMeasurement(context.Background(), client500, "http://eval", "m1", measurement, testMaxBodyBytes); err == nil {
 		t.Fatal("expected 500 verify error")
 	}
 	if ok, err := equivalentVisibilityTimestamp(123, "2026-11-21T20:51:55Z"); err != nil || ok {
@@ -410,12 +412,15 @@ func TestStartIntakeRunAndRecalculationAndEventStatus(t *testing.T) {
 	ws := storeWorkflows(t, "workflows:\n  - name: group/score\n    steps:\n      - id: s\n        service: svc\n")
 	blobs := newMemStore()
 	s := &server{
-		workflows: ws,
-		blobs:     blobs,
-		runner:    &fakeRunner{},
-		logger:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		workflows:              ws,
+		blobs:                  blobs,
+		runner:                 &fakeRunner{},
+		logger:                 slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		maxBodyBytes:           testMaxBodyBytes,
+		metadataSchemaVersion:  testMetadataSchemaVersion,
+		recalculationBatchSize: 7,
+		limits:                 testOperationalLimits(),
 	}
-
 	// workflowEventStatus with nil events -> 503.
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/workflow-events/status", http.NoBody))
@@ -453,7 +458,6 @@ func TestStartIntakeRunAndRecalculationAndEventStatus(t *testing.T) {
 			t.Fatalf("intake body=%s status=%d want=%d (%s)", tc.body, rec.Code, tc.status, rec.Body.String())
 		}
 	}
-
 	// Attach intakeStarter + recalculationStarter runner.
 	runner := &fakeIntakeRecalcRunner{fakeRunner: &fakeRunner{}, intakeExecID: "exec-99", recalcID: "measurement-recalculation/r1"}
 	s.runner = runner
@@ -495,6 +499,9 @@ func TestStartIntakeRunAndRecalculationAndEventStatus(t *testing.T) {
 			t.Fatalf("recalc body=%s status=%d want=%d (%s)", tc.body, rec.Code, tc.status, rec.Body.String())
 		}
 	}
+	if runner.recalcInput.Limit != 7 {
+		t.Fatalf("captured recalculation batch size = %d", runner.recalcInput.Limit)
+	}
 
 	runner.recalcErr = errors.New("recalc down")
 	rec = httptest.NewRecorder()
@@ -518,11 +525,11 @@ func TestStartIntakeRunAndRecalculationAndEventStatus(t *testing.T) {
 	if err := closeAfter(errors.New("a"), errCloser{err: errors.New("b")}); err == nil {
 		t.Fatal("expected joined error from closeAfter")
 	}
-	if _, err := openWorkflowStoreWithRetry(context.Background(), ws.blobs, s.logger, 0); err != nil {
+	if _, err := openWorkflowStoreWithRetry(context.Background(), ws.blobs, new(testOperationalLimits()), s.logger, 0); err != nil {
 		t.Fatalf("openWorkflowStoreWithRetry: %v", err)
 	}
 	badBlobs := &failingStore{eventMemoryStore: &eventMemoryStore{data: map[string][]byte{}}, listErr: errors.New("down")}
-	if _, err := openWorkflowStoreWithRetry(context.Background(), badBlobs, s.logger, 0); err == nil {
+	if _, err := openWorkflowStoreWithRetry(context.Background(), badBlobs, new(testOperationalLimits()), s.logger, 0); err == nil {
 		t.Fatal("expected openWorkflowStoreWithRetry error")
 	}
 }

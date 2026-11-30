@@ -12,15 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 )
 
 import "opensoftwarefactory/orchestrator/pipeline"
-
-const maxBodyBytes = 64 << 20
 
 // RunStatus describes one pipeline run. Nodes is the state of its merge and batch steps: a
 // pipeline.MergeState or pipeline.BatchState per step ID. It is left out for a run without
@@ -30,33 +24,35 @@ const maxBodyBytes = 64 << 20
 // the runs of every step that ran again after a rejection; the results of the earlier runs
 // are stored as <step>.round-<n>.
 type RunStatus struct {
-	TraceID       string            `json:"trace_id"`
-	Workflow      string            `json:"workflow,omitempty"`
-	Started       time.Time         `json:"started,omitempty"`
-	Finished      time.Time         `json:"finished,omitempty"`
-	Status        string            `json:"status"`
-	Artifacts     map[string]string `json:"artifacts,omitempty"`
-	Error         string            `json:"error,omitempty"`
-	DevPod        *pipeline.DevPod  `json:"dev_pod,omitempty"`
-	PullRequest   string            `json:"pull_request,omitempty"`
-	Rounds        map[string]int    `json:"rounds,omitempty"`
-	Nodes         json.RawMessage   `json:"nodes,omitempty"`
-	DurationMS    int64             `json:"duration_ms,omitempty"`
-	DurationKnown bool              `json:"duration_known"`
+	TraceID          string            `json:"trace_id"`
+	Workflow         string            `json:"workflow,omitempty"`
+	Started          time.Time         `json:"started,omitempty"`
+	Finished         time.Time         `json:"finished,omitempty"`
+	Status           string            `json:"status"`
+	Artifacts        map[string]string `json:"artifacts,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	FailedStep       string            `json:"failed_step,omitempty"`
+	FailedAgent      string            `json:"failed_agent,omitempty"`
+	FailedTeamMember string            `json:"failed_team_member,omitempty"`
+	DevPod           *pipeline.DevPod  `json:"dev_pod,omitempty"`
+	PullRequest      string            `json:"pull_request,omitempty"`
+	Rounds           map[string]int    `json:"rounds,omitempty"`
+	Nodes            json.RawMessage   `json:"nodes,omitempty"`
+	DurationMS       int64             `json:"duration_ms,omitempty"`
+	DurationKnown    bool              `json:"duration_known"`
 }
 
 // RunRecord is stored as runs/<trace>/run.json when a run starts.
 type RunRecord struct {
-	TraceID            string    `json:"trace_id"`
-	ExecutionID        string    `json:"execution_id,omitempty"`
-	ParentExecutionID  string    `json:"parent_execution_id,omitempty"`
-	DistributedTraceID string    `json:"distributed_trace_id,omitempty"`
-	Workflow           string    `json:"workflow"`
-	Started            time.Time `json:"started"`
-	StartedBy          string    `json:"started_by"`
-	InputArtifact      string    `json:"input_artifact"`
-	Source             string    `json:"source,omitempty"`
-	WorkflowVersion    int       `json:"workflow_version"`
+	TraceID           string    `json:"trace_id"`
+	ExecutionID       string    `json:"execution_id,omitempty"`
+	ParentExecutionID string    `json:"parent_execution_id,omitempty"`
+	Workflow          string    `json:"workflow"`
+	Started           time.Time `json:"started"`
+	StartedBy         string    `json:"started_by"`
+	InputArtifact     string    `json:"input_artifact"`
+	Source            string    `json:"source,omitempty"`
+	WorkflowVersion   int       `json:"workflow_version"`
 }
 
 type runStartObligation struct {
@@ -146,12 +142,16 @@ type server struct {
 	blobs     pipeline.Store
 	runner    Runner
 	// agents reads the settings of a pinned agent for the run metadata. It may be nil.
-	agents     func(ctx context.Context, ref string) (AgentSettings, error)
-	logger     *slog.Logger
-	events     *eventService
-	httpClient *http.Client
-	agentURL   string
-	sqldbURL   string
+	agents                 func(ctx context.Context, ref string) (AgentSettings, error)
+	logger                 *slog.Logger
+	events                 *eventService
+	httpClient             *http.Client
+	agentURL               string
+	sqldbURL               string
+	maxBodyBytes           int64
+	metadataSchemaVersion  int
+	recalculationBatchSize int
+	limits                 pipeline.OperationalLimits
 }
 
 func (s *server) routes() http.Handler {
@@ -221,7 +221,7 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, errors.New("unknown workflow"))
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
@@ -246,80 +246,76 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	span := trace.SpanFromContext(r.Context())
-	span.SetAttributes(attribute.String("factory.run_id", traceID), attribute.String("factory.workflow", def.Name))
-	distributedTraceID := ""
-	if sc := span.SpanContext(); sc.IsValid() {
-		distributedTraceID = sc.TraceID().String()
-	}
+	runCtx, span := startRunSpan(r.Context(), "orchestrator.start_run", traceID, def.Name)
+	defer span.End()
 	prefix := pipeline.RunPrefix(traceID)
 	input := pipeline.ArtifactID(prefix, pipeline.InputSource)
 	startedBy := strings.TrimSpace(r.Header.Get("X-Creator"))
 	if startedBy == "" {
 		startedBy = "orchestrator"
 	}
-	if err = s.blobs.Put(r.Context(), input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+	if err = s.blobs.Put(runCtx, input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
 	// The run record lets the UI name runs by workflow and time instead of trace ID.
 	run := RunRecord{
 		TraceID: traceID, Workflow: def.Name, WorkflowVersion: def.Version, Started: time.Now().UTC(), StartedBy: startedBy,
-		InputArtifact: input, Source: r.URL.Query().Get("input"), DistributedTraceID: distributedTraceID,
+		InputArtifact: input, Source: r.URL.Query().Get("input"),
 	}
 	record, _ := json.MarshalIndent(run, "", "  ")
-	if err = s.blobs.Put(r.Context(), pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+	if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
 	// The metadata records what produces the run, so the run can be evaluated later.
-	runMeta := s.runMetadata(r.Context(), c, &def, &run)
+	runMeta := s.runMetadata(runCtx, c, &def, &run)
 	metadata, _ := json.MarshalIndent(runMeta, "", "  ")
-	if err = s.blobs.Put(r.Context(), pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+	if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
 	runInputs := []pipeline.Item{{Source: pipeline.InputSource, Artifact: input, Round: 1}}
 	obligationID := runStartObligationPrefix + "/" + traceID + ".json"
 	obligationData, _ := json.MarshalIndent(runStartObligation{Run: run, Metadata: runMeta}, "", "  ")
-	if err = s.blobs.Put(r.Context(), obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
+	if err = s.blobs.Put(runCtx, obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
 		s.fail(w, http.StatusBadGateway, fmt.Errorf("persisting run acceptance obligation: %w", err))
 		return
 	}
-	runInput := &pipeline.Input{TraceID: traceID, Definition: def, Inputs: runInputs, Prefix: prefix}
+	runInput := &pipeline.Input{TraceID: traceID, Definition: def, Inputs: runInputs, Prefix: prefix, Limits: s.limits}
 	if starter, ok := s.runner.(executionStarter); ok {
-		run.ExecutionID, err = starter.StartExecution(r.Context(), runInput)
+		run.ExecutionID, err = starter.StartExecution(runCtx, runInput)
 	} else {
-		err = s.runner.Start(r.Context(), runInput)
+		err = s.runner.Start(runCtx, runInput)
 	}
 	if err != nil {
 		if remover, ok := s.blobs.(interface {
 			Delete(context.Context, string) error
 		}); ok {
-			_ = remover.Delete(r.Context(), obligationID)
+			_ = remover.Delete(runCtx, obligationID)
 		}
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
-	s.syncRunStart(r.Context(), &run)
+	s.syncRunStart(runCtx, &run)
 	if run.ExecutionID != "" {
 		finalized := true
 		eventObligated := s.events == nil
 		if s.events != nil {
-			if eventErr := s.events.acceptExecution(r.Context(), &knownOpenExecution{WorkflowID: traceID, ExecutionID: run.ExecutionID, RunID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), AcceptedAt: run.Started}); eventErr != nil {
+			if eventErr := s.events.acceptExecution(runCtx, &knownOpenExecution{WorkflowID: traceID, ExecutionID: run.ExecutionID, TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), AcceptedAt: run.Started}); eventErr != nil {
 				s.logger.Warn("persisting workflow event obligation failed", "trace_id", traceID, "execution_id", run.ExecutionID, "error", eventErr)
 			} else {
 				eventObligated = true
 			}
 		}
 		record, _ = json.MarshalIndent(run, "", "  ")
-		if err = s.blobs.Put(r.Context(), pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+		if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
 			s.logger.Warn("accepted run metadata deferred to recovery", "trace_id", traceID, "execution_id", run.ExecutionID, "error", err)
 			finalized = false
 		}
 		runMeta.ExecutionID = run.ExecutionID
 		metadata, _ = json.MarshalIndent(runMeta, "", "  ")
-		if err = s.blobs.Put(r.Context(), pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+		if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
 			s.logger.Warn("accepted run metadata deferred to recovery", "trace_id", traceID, "execution_id", run.ExecutionID, "error", err)
 			finalized = false
 		}
@@ -327,14 +323,14 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 			if remover, ok := s.blobs.(interface {
 				Delete(context.Context, string) error
 			}); ok {
-				_ = remover.Delete(r.Context(), obligationID)
+				_ = remover.Delete(runCtx, obligationID)
 			}
 		}
 	} else {
 		if remover, ok := s.blobs.(interface {
 			Delete(context.Context, string) error
 		}); ok {
-			_ = remover.Delete(r.Context(), obligationID)
+			_ = remover.Delete(runCtx, obligationID)
 		}
 	}
 	s.logger.Info("run started", "workflow", def.Name, "version", def.Version, "trace_id", traceID)
@@ -343,8 +339,8 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) getRun(w http.ResponseWriter, r *http.Request) {
 	trace := r.PathValue("trace")
-	if uuid.Validate(trace) != nil {
-		s.fail(w, http.StatusBadRequest, errors.New("trace id must be a UUID"))
+	if !isTraceID(trace) {
+		s.fail(w, http.StatusBadRequest, errors.New("trace id must be 32 lowercase hex characters"))
 		return
 	}
 	st, err := s.runner.Status(r.Context(), trace)
@@ -372,10 +368,16 @@ func (s *server) addPod(ctx context.Context, st *RunStatus) {
 	prefix := pipeline.RunPrefix(st.TraceID)
 	if data, err := s.blobs.Get(ctx, pipeline.ArtifactID(prefix, pipeline.MetadataFile)); err == nil {
 		var meta struct {
-			DevPod *pipeline.DevPod `json:"dev_pod"`
+			DevPod       *pipeline.DevPod `json:"dev_pod"`
+			FailedStep   string           `json:"failed_step"`
+			FailedAgent  string           `json:"failed_agent"`
+			FailedMember string           `json:"failed_team_member"`
 		}
-		if json.Unmarshal(data, &meta) == nil && meta.DevPod != nil && meta.DevPod.ID != "" {
-			st.DevPod = meta.DevPod
+		if json.Unmarshal(data, &meta) == nil {
+			if meta.DevPod != nil && meta.DevPod.ID != "" {
+				st.DevPod = meta.DevPod
+			}
+			st.FailedStep, st.FailedAgent, st.FailedTeamMember = meta.FailedStep, meta.FailedAgent, meta.FailedMember
 		}
 	}
 	record := pipeline.ArtifactID(prefix, pipeline.PullRequestFile)
@@ -388,8 +390,8 @@ func (s *server) addPod(ctx context.Context, st *RunStatus) {
 // artifact under runs/<trace>/.
 func (s *server) deleteRun(w http.ResponseWriter, r *http.Request) {
 	trace := r.PathValue("trace")
-	if uuid.Validate(trace) != nil {
-		s.fail(w, http.StatusBadRequest, errors.New("trace id must be a UUID"))
+	if !isTraceID(trace) {
+		s.fail(w, http.StatusBadRequest, errors.New("trace id must be 32 lowercase hex characters"))
 		return
 	}
 	if err := s.runner.Remove(r.Context(), trace); err != nil && !errors.Is(err, errRunNotFound) {
@@ -455,7 +457,7 @@ func (s *server) getDecisions(w http.ResponseWriter, r *http.Request) {
 // postDecision delivers a person's decision to a waiting gate step.
 func (s *server) postDecision(w http.ResponseWriter, r *http.Request) {
 	var req DecisionRequest
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&req); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
@@ -526,7 +528,7 @@ func (s *server) getSessions(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 	var req SessionChatRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes)).Decode(&req); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -605,7 +607,7 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 			s.logger.Error("closing the answer of the agent service failed", "error", closeErr)
 		}
 	}()
-	responseBody, err := io.ReadAll(http.MaxBytesReader(w, response.Body, maxBodyBytes))
+	responseBody, err := io.ReadAll(http.MaxBytesReader(w, response.Body, s.maxBodyBytes))
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, errors.New("the agent service returned an unreadable answer"))
 		return
@@ -643,7 +645,7 @@ func (s *server) getTeams(w http.ResponseWriter, r *http.Request) {
 // postSessionComplete ends a waiting interactive step with one of its session files as output.
 func (s *server) postSessionComplete(w http.ResponseWriter, r *http.Request) {
 	var req CompleteRequest
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&req); err != nil {
 		s.fail(w, http.StatusBadRequest, err)

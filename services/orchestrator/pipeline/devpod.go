@@ -38,12 +38,8 @@ const (
 )
 
 const (
-	// DefaultCommandTimeout bounds a command step that sets no timeout.
-	DefaultCommandTimeout = 2 * time.Minute
-	// MaxCommandTimeout is the longest a command may run in a dev pod.
-	MaxCommandTimeout = 10 * time.Minute
-	// RunPlaceholder in a work branch stands for the first eight characters of the run ID.
-	RunPlaceholder = "{run}"
+	// TraceIDPlaceholder in a work branch stands for the full trace ID.
+	TraceIDPlaceholder = "{trace_id}"
 	// PullRequestFile is the name of the pull request record the connector service stores
 	// under the run prefix.
 	PullRequestFile = "pull-request.json"
@@ -160,16 +156,17 @@ func (e *ConnectorError) Error() string {
 
 // HTTPConnectors is the client for the connector service's HTTP API.
 type HTTPConnectors struct {
-	Client  *http.Client
-	BaseURL string
+	Client       *http.Client
+	BaseURL      string
+	MaxBodyBytes int64
 }
 
 // NewHTTPConnectorsFromEnv uses CONNECTORS_URL, defaulting to the in-cluster connector service.
-func NewHTTPConnectorsFromEnv(client *http.Client) HTTPConnectors {
+func NewHTTPConnectorsFromEnv(client *http.Client, maxBodyBytes int64) HTTPConnectors {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return HTTPConnectors{BaseURL: strings.TrimRight(env("CONNECTORS_URL", "http://connectors:8080"), "/"), Client: client}
+	return HTTPConnectors{BaseURL: strings.TrimRight(env("CONNECTORS_URL", "http://connectors:8080"), "/"), Client: client, MaxBodyBytes: maxBodyBytes}
 }
 
 // call sends one request. A body is sent as JSON; a successful answer is decoded into out
@@ -195,7 +192,10 @@ func (c HTTPConnectors) call(ctx context.Context, method, path string, body, out
 		return fmt.Errorf("the connector service is not reachable: %w", err)
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if c.MaxBodyBytes <= 0 {
+		return errors.New("http.max_body_bytes is required and must be greater than zero")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, c.MaxBodyBytes))
 	if err != nil {
 		return err
 	}
@@ -266,21 +266,17 @@ func (c HTTPConnectors) DecidePublish(ctx context.Context, pod string, n int, d 
 	return c.call(ctx, http.MethodPost, podPath(pod, fmt.Sprintf("/publish-requests/%d/decision", n)), d, nil)
 }
 
-// WorkBranchName fills the run placeholder of a work branch with the first eight characters
-// of the run ID.
-func WorkBranchName(template, run string) string {
-	if len(run) > 8 {
-		run = run[:8]
-	}
-	return strings.ReplaceAll(template, RunPlaceholder, run)
+// WorkBranchName fills the branch placeholder of a work branch with the full trace ID.
+func WorkBranchName(template, traceID string) string {
+	return strings.ReplaceAll(template, TraceIDPlaceholder, traceID)
 }
 
-// CommandTimeout is the time a command step lets its command run.
-func (s *Step) CommandTimeout() time.Duration {
+// CommandTimeoutWithLimits is the time a command step lets its command run.
+func (s *Step) CommandTimeoutWithLimits(limits *OperationalLimits) time.Duration {
 	if d, err := time.ParseDuration(s.Timeout); err == nil && d > 0 {
 		return d
 	}
-	return DefaultCommandTimeout
+	return limits.DefaultCommandTimeout
 }
 
 // connectors returns the connector service, or an error that is not retried when the

@@ -12,8 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
+	"time"
 )
 
 import "opensoftwarefactory/orchestrator/pipeline"
@@ -200,11 +199,12 @@ func (m *memStore) List(_ context.Context, prefix string) (dirs, objects []strin
 // workflow store on it.
 func storeWorkflows(t *testing.T, config string) *workflowStore {
 	t.Helper()
-	c, err := parseConfig([]byte(config))
+	limits := testOperationalLimits()
+	c, err := parseConfig([]byte(config), &limits)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &workflowStore{blobs: newMemStore(), config: Config{Workflows: []pipeline.Definition{}}}
+	s := &workflowStore{blobs: newMemStore(), config: Config{Workflows: []pipeline.Definition{}}, limits: limits}
 	if err = s.update(context.Background(), func(next *Config) error { *next = c; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func storeWorkflows(t *testing.T, config string) *workflowStore {
 // storedConfig reads the workflows back from the blobstore, as the orchestrator does when it
 // starts.
 func storedConfig(s *workflowStore) (Config, error) {
-	reopened, err := openWorkflowStore(context.Background(), s.blobs)
+	reopened, err := openWorkflowStore(context.Background(), s.blobs, &s.limits)
 	if err != nil {
 		return Config{}, err
 	}
@@ -241,11 +241,31 @@ func workflowObjects(s *workflowStore) ([]byte, error) {
 	return out, nil
 }
 
+const (
+	testMaxBodyBytes          = 64 << 20
+	testMetadataSchemaVersion = 1
+)
+
+func testOperationalLimits() pipeline.OperationalLimits {
+	return pipeline.OperationalLimits{
+		MaxTurns:              40,
+		MaxDepth:              8,
+		MaxRejections:         5,
+		TurnTimeout:           15 * time.Minute,
+		MaxNudges:             3,
+		DefaultCapacity:       16,
+		DefaultInputTimeout:   300,
+		DefaultCommandTimeout: 2 * time.Minute,
+		MaxCommandTimeout:     10 * time.Minute,
+		MaxGroupLabel:         80,
+	}
+}
+
 func newTestServer(t *testing.T) (*httptest.Server, *fakeRunner, *memStore, *workflowStore) {
 	t.Helper()
 	workflows := storeWorkflows(t, sampleConfig)
 	runner, store := &fakeRunner{}, newMemStore()
-	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler)}
+	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv, runner, store, workflows
@@ -282,12 +302,15 @@ func TestStartRunAssignsTraceIDAndStoresInput(t *testing.T) {
 	}
 	var out map[string]string
 	_ = json.Unmarshal([]byte(body), &out)
-	if uuid.Validate(out["trace_id"]) != nil {
+	if !isTraceID(out["trace_id"]) {
 		t.Fatalf("trace id %q", out["trace_id"])
 	}
 	in := runner.started[0]
 	if len(runner.started) != 1 || in.TraceID != out["trace_id"] || in.Definition.Name != sampleWorkflow || in.Prefix != "runs/"+in.TraceID {
 		t.Fatalf("started %+v", runner.started)
+	}
+	if in.Limits != testOperationalLimits() {
+		t.Fatalf("started limits = %+v", in.Limits)
 	}
 	if string(store.data[in.Inputs[0].Artifact]) != "hello" {
 		t.Fatalf("input not stored: %v", store.data)
@@ -305,7 +328,11 @@ func TestStartRunAssignsTraceIDAndStoresInput(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, "Completed") {
 		t.Fatalf("status %d %s", code, body)
 	}
-	if code, _ = call(t, http.MethodGet, srv.URL+"/api/runs/"+uuid.NewString(), ""); code != http.StatusNotFound {
+	unknownTrace, err := newRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ = call(t, http.MethodGet, srv.URL+"/api/runs/"+unknownTrace, ""); code != http.StatusNotFound {
 		t.Fatalf("unknown run %d", code)
 	}
 	if code, _ = call(t, http.MethodPost, srv.URL+"/api/workflows/missing/runs", "x"); code != http.StatusNotFound {
@@ -458,6 +485,25 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+func TestConfiguredRequestBodyLimit(t *testing.T) {
+	workflows := storeWorkflows(t, sampleConfig)
+	s := &server{
+		workflows:             workflows,
+		blobs:                 workflows.blobs,
+		runner:                &fakeRunner{},
+		logger:                slog.New(slog.DiscardHandler),
+		maxBodyBytes:          8,
+		metadataSchemaVersion: testMetadataSchemaVersion,
+		limits:                testOperationalLimits(),
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/workflows/large/versions", strings.NewReader(strings.Repeat(" ", 9)))
+	s.routes().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "request body too large") {
+		t.Fatalf("oversized request = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *testing.T) {
 	var received []SessionChatRequest
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -472,6 +518,8 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 		case "ordinary failure":
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = w.Write([]byte(`{"error":"bad input","type":"InvalidAgent"}`))
+		case "oversized answer":
+			_, _ = w.Write([]byte(`{"reply":"` + strings.Repeat("x", 1024) + `"}`))
 		default:
 			_, _ = w.Write([]byte(`{"reply":"done"}`))
 		}
@@ -484,7 +532,7 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 		Step: chatStep, Pass: 2, Agent: "triage@v1", Agents: []string{"triage@v1", "plain@v2"}, Session: "user-sessions/trace-1/chat.pass-2", DevPod: "pod-1",
 		AgentSettings: map[string]pipeline.AgentExecutionSettings{"plain@v2": {Skills: map[string]string{"git": "v3"}, SkillScriptTimeoutSeconds: 300}},
 	}}}
-	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), agentURL: agent.URL, httpClient: http.DefaultClient}
+	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), agentURL: agent.URL, httpClient: http.DefaultClient, maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 
@@ -495,13 +543,18 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 	if code, body := post("hello"); code != http.StatusOK || strings.TrimSpace(body) != `{"reply":"done"}` {
 		t.Fatalf("success %d %s", code, body)
 	}
+	s.maxBodyBytes = 512
+	if code, _ := post("oversized answer"); code != http.StatusBadGateway {
+		t.Fatalf("oversized agent answer status %d", code)
+	}
+	s.maxBodyBytes = testMaxBodyBytes
 	got := received[0]
 	if got.TraceID != "trace-1" || got.StepID != chatStep || got.Session != "user-sessions/trace-1/chat.pass-2" || got.DevPod != "pod-1" || got.Skills["git"] != "v3" || len(got.Skills) != 1 || got.SkillScriptTimeoutSeconds != 300 {
 		t.Fatalf("agent request %+v", got)
 	}
 	runner.sessions[0].AgentSettings = nil
-	if code, _ := post("legacy session"); code != http.StatusOK || received[1].Skills != nil || received[1].SkillScriptTimeoutSeconds != 0 {
-		t.Fatalf("legacy session status %d request %+v", code, received[1])
+	if code, _ := post("legacy session"); code != http.StatusOK || received[2].Skills != nil || received[2].SkillScriptTimeoutSeconds != 0 {
+		t.Fatalf("legacy session status %d request %+v", code, received[2])
 	}
 	if code, _ := post("ordinary failure"); code != http.StatusUnprocessableEntity || len(runner.failedSessions) != 0 {
 		t.Fatalf("ordinary failure status %d signals %+v", code, runner.failedSessions)
@@ -513,7 +566,7 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 		t.Fatalf("workflow failure %+v", failed)
 	}
 	badAgent := `{"workflow_id":"workflow-1","step_id":"chat","session":"user-sessions/trace-1/chat.pass-2","tab":"x","agent":"other@v1","message":"hello","created_by":"ada"}`
-	if code, _ := call(t, http.MethodPost, srv.URL+"/api/sessions/chat", badAgent); code != http.StatusUnprocessableEntity || len(received) != 4 {
+	if code, _ := call(t, http.MethodPost, srv.URL+"/api/sessions/chat", badAgent); code != http.StatusUnprocessableEntity || len(received) != 5 {
 		t.Fatalf("unknown agent status %d calls %d", code, len(received))
 	}
 }
@@ -544,10 +597,10 @@ func TestInteractiveStepRoundTripsThroughTheConfiguration(t *testing.T) {
 }
 
 func TestConfigRejectsUnknownFields(t *testing.T) {
-	if _, err := parseConfig([]byte("workflows: []\nextra: 1\n")); err == nil {
+	if _, err := parseConfig([]byte("workflows: []\nextra: 1\n"), new(testOperationalLimits())); err == nil {
 		t.Fatal("accepted unknown field")
 	}
-	if c, err := parseConfig([]byte("")); err != nil || len(c.Workflows) != 0 {
+	if c, err := parseConfig([]byte(""), new(testOperationalLimits())); err != nil || len(c.Workflows) != 0 {
 		t.Fatalf("empty config: %v", err)
 	}
 }
@@ -622,8 +675,8 @@ func TestStartRunWritesRunRecord(t *testing.T) {
 
 func TestDeleteRunRemovesHistoryAndArtifacts(t *testing.T) {
 	srv, runner, store, _ := newTestServer(t)
-	trace := "5a13a94f-78a1-4b72-be78-88278806b594"
-	other := "9e8bd793-9647-4d2d-8d2d-2d75fe44d000"
+	trace := "5a13a94f78a14b72be7888278806b594"
+	other := "9e8bd79396474d2d8d2d2d75fe44d000"
 	for _, id := range []string{"runs/" + trace + "/input", "runs/" + trace + "/intake", "runs/" + trace + "/route/fix"} {
 		_ = store.Put(context.Background(), id, []byte("x"), pipeline.Meta{TraceID: trace})
 	}

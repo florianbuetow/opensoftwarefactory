@@ -49,7 +49,7 @@ type RecalculationBatchResult struct {
 // deterministic evaluation batch endpoint; progress is durable in Temporal and evaluation.
 func Recalculation(ctx workflow.Context, in *RecalculationInput) error {
 	if in.Limit <= 0 {
-		in.Limit = 100
+		return temporal.NewNonRetryableApplicationError("recalculation.batch_size is required and must be greater than zero", "InvalidRecalculationConfig", nil)
 	}
 	activityCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue: TaskQueue, StartToCloseTimeout: time.Minute,
@@ -101,7 +101,7 @@ func (a *Activities) RecalculationBatch(ctx context.Context, in *RecalculationIn
 		return RecalculationBatchResult{}, err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, a.MaxBodyBytes))
 	if err != nil {
 		return RecalculationBatchResult{}, err
 	}

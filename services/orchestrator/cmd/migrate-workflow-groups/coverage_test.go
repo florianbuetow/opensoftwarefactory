@@ -5,6 +5,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +19,17 @@ func TestMigrateErrors(t *testing.T) {
 	}
 	if _, err := migrate([]byte("workflows:\n  - name: bad\n    steps: []\n")); err == nil {
 		t.Fatal("expected validation error for empty steps")
+	}
+}
+
+func TestLoadOperationalLimitsRequiresEveryPipelineKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte("pipeline:\n  default_max_turns: 4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadOperationalLimits(path)
+	if err == nil || !strings.Contains(err.Error(), "pipeline.max_depth") {
+		t.Fatalf("missing max_depth error = %v", err)
 	}
 }
 

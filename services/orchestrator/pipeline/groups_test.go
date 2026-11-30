@@ -19,7 +19,7 @@ func TestValidateGroups(t *testing.T) {
 		"overlapping": base(Group{Label: "Specification refinement", Nodes: []string{"a", "b"}}, Group{Label: "Review", Nodes: []string{"b", "c"}}),
 		"same label":  base(Group{Label: "Review", Nodes: []string{"a"}}, Group{Label: "Review", Nodes: []string{"c"}}),
 	} {
-		if err := Validate(d); err != nil {
+		if err := ValidateWithLimits(d, new(testOperationalLimits())); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -30,12 +30,12 @@ func TestValidateGroups(t *testing.T) {
 		"no label":      {"needs a label", Group{Nodes: []string{"a"}}},
 		"padded label":  {"needs a label", Group{Label: " Review", Nodes: []string{"a"}}},
 		"two lines":     {"needs a label", Group{Label: "Input\ntriage", Nodes: []string{"a"}}},
-		"long label":    {"at most 80 characters", Group{Label: strings.Repeat("x", MaxGroupLabel+1), Nodes: []string{"a"}}},
+		"long label":    {"at most 80 characters", Group{Label: strings.Repeat("x", testOperationalLimits().MaxGroupLabel+1), Nodes: []string{"a"}}},
 		"no nodes":      {`group "Review" needs at least one node`, Group{Label: "Review"}},
 		"unknown node":  {`names the unknown node "z"`, Group{Label: "Review", Nodes: []string{"a", "z"}}},
 		"repeated node": {`names the node "a" twice`, Group{Label: "Review", Nodes: []string{"a", "a"}}},
 	} {
-		if err := Validate(base(tc.group)); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := ValidateWithLimits(base(tc.group), new(testOperationalLimits())); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, tc.want)
 		}
 	}

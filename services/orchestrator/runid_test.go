@@ -21,8 +21,11 @@ import (
 
 import "opensoftwarefactory/orchestrator/pipeline"
 
-// isVersion7 tells whether id is a version 7 UUID.
+// isVersion7 tells whether id is a canonical 32-lowercase-hex version 7 UUID.
 func isVersion7(id string) bool {
+	if !isTraceID(id) {
+		return false
+	}
 	parsed, err := uuid.Parse(id)
 	return err == nil && parsed.Version() == 7
 }
@@ -135,8 +138,13 @@ func newIntakeTestServer(t *testing.T, receipts bool) (*httptest.Server, *intake
 	store := newMemStore()
 	runner := &intakeTemporalFake{fakeRunner: &fakeRunner{}, store: store, known: map[string]string{}, receipts: receipts}
 	s := &server{
-		workflows: storeWorkflows(t, "workflows:\n  - name: group/score\n    steps:\n      - id: s\n        service: svc\n"),
-		blobs:     store, runner: runner, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		workflows:             storeWorkflows(t, "workflows:\n  - name: group/score\n    steps:\n      - id: s\n        service: svc\n"),
+		blobs:                 store,
+		runner:                runner,
+		logger:                slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		maxBodyBytes:          testMaxBodyBytes,
+		metadataSchemaVersion: testMetadataSchemaVersion,
+		limits:                testOperationalLimits(),
 	}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
@@ -244,15 +252,15 @@ func TestIntakeClaimWithoutARunIsStartedUnderTheClaimedID(t *testing.T) {
 		t.Fatalf("started=%d claims=%d", len(runner.started), claims(store))
 	}
 	var claim intakeClaim
-	if err := json.Unmarshal(store.data[intakeClaimID("b1", "e1")], &claim); err != nil || !isVersion7(claim.RunID) {
+	if err := json.Unmarshal(store.data[intakeClaimID("b1", "e1")], &claim); err != nil || !isVersion7(claim.TraceID) {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
 	runner.startErr = nil
 	status, retried := startIntake(t, srv, intakeBody("e1", `{"a":1}`))
-	if status != http.StatusAccepted || retried.Reused || retried.TraceID != claim.RunID {
-		t.Fatalf("retry = %d %+v, claimed %s", status, retried, claim.RunID)
+	if status != http.StatusAccepted || retried.Reused || retried.TraceID != claim.TraceID {
+		t.Fatalf("retry = %d %+v, claimed %s", status, retried, claim.TraceID)
 	}
-	if !reflect.DeepEqual(runner.started, []string{claim.RunID}) || claims(store) != 1 {
+	if !reflect.DeepEqual(runner.started, []string{claim.TraceID}) || claims(store) != 1 {
 		t.Fatalf("the retry must start the claimed run once: started=%v claims=%d", runner.started, claims(store))
 	}
 }
@@ -261,8 +269,13 @@ func TestIntakeNeedsACreateOnlyStore(t *testing.T) {
 	// A store without a create-only write cannot hold a claim: the start is refused.
 	plain := struct{ pipeline.Store }{newMemStore()}
 	s := &server{
-		workflows: storeWorkflows(t, "workflows:\n  - name: group/score\n    steps:\n      - id: s\n        service: svc\n"),
-		blobs:     plain, runner: &intakeTemporalFake{fakeRunner: &fakeRunner{}, known: map[string]string{}}, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		workflows:             storeWorkflows(t, "workflows:\n  - name: group/score\n    steps:\n      - id: s\n        service: svc\n"),
+		blobs:                 plain,
+		runner:                &intakeTemporalFake{fakeRunner: &fakeRunner{}, known: map[string]string{}},
+		logger:                slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		maxBodyBytes:          testMaxBodyBytes,
+		metadataSchemaVersion: testMetadataSchemaVersion,
+		limits:                testOperationalLimits(),
 	}
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/intake/runs", strings.NewReader(intakeBody("e1", `{"a":1}`))))
@@ -273,7 +286,7 @@ func TestIntakeNeedsACreateOnlyStore(t *testing.T) {
 
 func TestInvalidIntakeClaimFailsTheStart(t *testing.T) {
 	srv, runner, store := newIntakeTestServer(t, true)
-	store.data[intakeClaimID("b1", "e1")] = []byte(`{"schema_version":1,"run_id":"not-a-uuid","binding_id":"b1","event_id":"e1","acceptance_hash":"x"}`)
+	store.data[intakeClaimID("b1", "e1")] = []byte(`{"schema_version":1,"trace_id":"not-a-uuid","binding_id":"b1","event_id":"e1","acceptance_hash":"x"}`)
 	if status, _ := startIntake(t, srv, intakeBody("e1", `{"a":1}`)); status != http.StatusServiceUnavailable || len(runner.started) != 0 {
 		t.Fatalf("invalid claim = %d, started=%d", status, len(runner.started))
 	}

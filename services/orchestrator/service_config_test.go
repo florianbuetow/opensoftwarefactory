@@ -1,0 +1,95 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoadServiceConfig(t *testing.T) {
+	config, err := loadServiceConfig("../../infra/kubernetes/base/orchestrator/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := config.settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.MetadataSchemaVersion != 1 || settings.MaxBodyBytes != 64<<20 {
+		t.Fatalf("service settings = %+v", settings)
+	}
+	if settings.Pipeline.DefaultMaxTurns != 40 || settings.Pipeline.MaxDepth != 8 || settings.Pipeline.DefaultMaxRejections != 5 || settings.Pipeline.DefaultTurnTimeout != 15*time.Minute || settings.Pipeline.MaxNudges != 3 {
+		t.Fatalf("pipeline control settings = %+v", settings.Pipeline)
+	}
+	if settings.Pipeline.DefaultCapacity != 16 || settings.Pipeline.DefaultInputTimeout != 300 || settings.Pipeline.DefaultCommandTimeout != 2*time.Minute || settings.Pipeline.MaxCommandTimeout != 10*time.Minute || settings.Pipeline.MaxGroupLabel != 80 {
+		t.Fatalf("pipeline execution settings = %+v", settings.Pipeline)
+	}
+	if settings.RecalculationBatchSize != 100 {
+		t.Fatalf("recalculation batch size = %d", settings.RecalculationBatchSize)
+	}
+}
+
+func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
+	config, err := loadServiceConfig("../../infra/kubernetes/base/orchestrator/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroInt, zeroInt64, empty := 0, int64(0), ""
+	tests := []struct {
+		name    string
+		missing func(serviceConfig) serviceConfig
+		invalid func(serviceConfig) serviceConfig
+		get     func(serviceConfig) error
+		path    string
+	}{
+		{"metadata schema", func(c serviceConfig) serviceConfig { c.Metadata.SchemaVersion = nil; return c }, func(c serviceConfig) serviceConfig { c.Metadata.SchemaVersion = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.metadataSchemaVersion(); return err }, "metadata.schema_version"},
+		{"body limit", func(c serviceConfig) serviceConfig { c.HTTP.MaxBodyBytes = nil; return c }, func(c serviceConfig) serviceConfig { c.HTTP.MaxBodyBytes = &zeroInt64; return c }, func(c serviceConfig) error { _, err := c.maxBodyBytes(); return err }, "http.max_body_bytes"},
+		{"turn limit", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxTurns = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxTurns = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultMaxTurns(); return err }, "pipeline.default_max_turns"},
+		{"depth limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxDepth = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxDepth = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxDepth(); return err }, "pipeline.max_depth"},
+		{"rejection limit", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxRejections = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxRejections = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultMaxRejections(); return err }, "pipeline.default_max_rejections"},
+		{"turn timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultTurnTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultTurnTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.defaultTurnTimeout(); return err }, "pipeline.default_turn_timeout"},
+		{"nudge limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxNudges = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxNudges = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxNudges(); return err }, "pipeline.max_nudges"},
+		{"capacity", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCapacity = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCapacity = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultCapacity(); return err }, "pipeline.default_capacity"},
+		{"input timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultInputTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultInputTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultInputTimeout(); return err }, "pipeline.default_input_timeout"},
+		{"command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCommandTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.defaultCommandTimeout(); return err }, "pipeline.default_command_timeout"},
+		{"maximum command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.maxCommandTimeout(); return err }, "pipeline.max_command_timeout"},
+		{"group label limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxGroupLabel(); return err }, "pipeline.max_group_label"},
+		{"recalculation batch size", func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = nil; return c }, func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.recalculationBatchSize(); return err }, "recalculation.batch_size"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.get(test.missing(config)); err == nil || !strings.Contains(err.Error(), test.path+" is required") {
+				t.Fatalf("missing error = %v", err)
+			}
+			if err := test.get(test.invalid(config)); err == nil || !strings.Contains(err.Error(), test.path) || strings.Contains(err.Error(), "is required") {
+				t.Fatalf("invalid error = %v", err)
+			}
+		})
+	}
+}
+
+func TestServiceConfigRejectsInvalidDocuments(t *testing.T) {
+	valid, err := os.ReadFile("../../infra/kubernetes/base/orchestrator/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := map[string]string{
+		"empty":                     "",
+		"unknown":                   string(valid) + "unknown: true\n",
+		"multiple documents":        string(valid) + "---\nhttp: {}\n",
+		"inverted command timeouts": strings.Replace(string(valid), "default_command_timeout: 2m", "default_command_timeout: 11m", 1),
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadServiceConfig(path); err == nil {
+				t.Fatal("loadServiceConfig unexpectedly succeeded")
+			}
+		})
+	}
+}

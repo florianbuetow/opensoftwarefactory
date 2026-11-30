@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -29,7 +28,7 @@ const intakeClaimPrefix = "intake-claims"
 // is removed: the same event then still names that run and starts no other.
 type intakeClaim struct {
 	ClaimedAt      time.Time `json:"claimed_at"`
-	RunID          string    `json:"run_id"`
+	TraceID        string    `json:"trace_id"`
 	BindingID      string    `json:"binding_id"`
 	EventID        string    `json:"event_id"`
 	AcceptanceHash string    `json:"acceptance_hash"`
@@ -80,13 +79,13 @@ func (s *server) claimIntakeRun(ctx context.Context, store intakeClaimStore, req
 		data, readErr := s.blobs.Get(ctx, id)
 		if readErr == nil {
 			var claim intakeClaim
-			if json.Unmarshal(data, &claim) != nil || claim.SchemaVersion != 1 || uuid.Validate(claim.RunID) != nil || claim.AcceptanceHash == "" || claim.BindingID != req.BindingID || claim.EventID != req.EventID {
+			if json.Unmarshal(data, &claim) != nil || claim.SchemaVersion != 1 || !isTraceID(claim.TraceID) || claim.AcceptanceHash == "" || claim.BindingID != req.BindingID || claim.EventID != req.EventID {
 				return "", false, fmt.Errorf("intake claim %s is invalid", id)
 			}
 			if claim.AcceptanceHash != hash {
 				return "", false, errIntakeConflict
 			}
-			return claim.RunID, true, nil
+			return claim.TraceID, true, nil
 		}
 		if !errors.Is(readErr, pipeline.ErrNotFound) {
 			return "", false, fmt.Errorf("reading intake claim: %w", readErr)
@@ -95,7 +94,7 @@ func (s *server) claimIntakeRun(ctx context.Context, store intakeClaimStore, req
 		if err != nil {
 			return "", false, err
 		}
-		data, _ = json.MarshalIndent(intakeClaim{SchemaVersion: 1, RunID: runID, BindingID: req.BindingID, EventID: req.EventID, AcceptanceHash: hash, ClaimedAt: time.Now().UTC()}, "", "  ")
+		data, _ = json.MarshalIndent(intakeClaim{SchemaVersion: 1, TraceID: runID, BindingID: req.BindingID, EventID: req.EventID, AcceptanceHash: hash, ClaimedAt: time.Now().UTC()}, "", "  ")
 		_, err = store.PutIfAbsent(ctx, id, data, pipeline.Meta{Creator: "orchestrator"})
 		if err == nil {
 			return runID, false, nil
@@ -130,7 +129,7 @@ func canonicalIntakeHash(req *intakeRunRequest, def *pipeline.Definition) (strin
 
 func (s *server) startIntakeRun(w http.ResponseWriter, r *http.Request) {
 	var req intakeRunRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes)).Decode(&req); err != nil {
 		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON: %w", err))
 		return
 	}
@@ -193,12 +192,15 @@ func (s *server) startIntakeRun(w http.ResponseWriter, r *http.Request) {
 	// A new claim starts its run here. An earlier claim without a receipt does too: the
 	// orchestrator stopped between claiming and starting, or the run has started and not
 	// yet written its receipt, which StartIntake answers as reused.
+	runCtx, span := startRunSpan(r.Context(), "orchestrator.start_intake_run", traceID, def.Name)
+	defer span.End()
 	in := &pipeline.Input{
 		TraceID: traceID, Definition: def, Prefix: pipeline.RunPrefix(traceID),
 		Inputs: []pipeline.Item{{Source: pipeline.InputSource, Artifact: pipeline.ArtifactID(pipeline.RunPrefix(traceID), pipeline.InputSource), Round: 1}},
 		Intake: &pipeline.IntakeInput{BindingID: req.BindingID, BindingRevision: req.BindingRevision, EventID: req.EventID, Event: req.Event, Binding: req.Binding, AcceptanceHash: hash},
+		Limits: s.limits,
 	}
-	executionID, reused, err := starter.StartIntake(r.Context(), in, hash)
+	executionID, reused, err := starter.StartIntake(runCtx, in, hash)
 	if err != nil {
 		if errors.Is(err, errIntakeConflict) {
 			s.fail(w, http.StatusPreconditionFailed, err)
@@ -208,13 +210,13 @@ func (s *server) startIntakeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.events != nil {
-		if err = s.events.acceptExecution(r.Context(), &knownOpenExecution{WorkflowID: traceID, ExecutionID: executionID, RunID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), AcceptedAt: time.Now().UTC()}); err != nil {
+		if err = s.events.acceptExecution(runCtx, &knownOpenExecution{WorkflowID: traceID, ExecutionID: executionID, TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), AcceptedAt: time.Now().UTC()}); err != nil {
 			s.fail(w, http.StatusServiceUnavailable, fmt.Errorf("recording accepted intake obligation: %w", err))
 			return
 		}
 	}
 	if !reused {
-		s.syncRunStart(r.Context(), &RunRecord{
+		s.syncRunStart(runCtx, &RunRecord{
 			TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def),
 			Started: time.Now().UTC(), StartedBy: "intake", InputArtifact: pipeline.ArtifactID(pipeline.RunPrefix(traceID), pipeline.InputSource),
 		})

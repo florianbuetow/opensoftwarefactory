@@ -22,7 +22,7 @@ type Config struct {
 
 // parseConfig reads the configuration. A workflow without a version is v1, and a workflow
 // reference without a version is pinned to the newest version of the workflow it names.
-func parseConfig(data []byte) (Config, error) {
+func parseConfig(data []byte, limits *pipeline.OperationalLimits) (Config, error) {
 	var c Config
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	d.KnownFields(true)
@@ -39,7 +39,7 @@ func parseConfig(data []byte) (Config, error) {
 		}
 	}
 	pipeline.PinReferences(c.Workflows)
-	return c, c.validate()
+	return c, c.validate(limits)
 }
 
 // seedWorkflows adds bundled workflow names that are wholly absent from the stored
@@ -66,7 +66,7 @@ func seedWorkflows(ctx context.Context, store *workflowStore, seedDir string) (i
 		if readErr != nil {
 			return 0, fmt.Errorf("reading workflow seed %s: %w", entry.Name(), readErr)
 		}
-		config, parseErr := parseConfig(data)
+		config, parseErr := parseConfig(data, &store.limits)
 		if parseErr != nil {
 			return 0, fmt.Errorf("workflow seed %s: %w", entry.Name(), parseErr)
 		}
@@ -85,7 +85,7 @@ func seedWorkflows(ctx context.Context, store *workflowStore, seedDir string) (i
 				added++
 			}
 		}
-		if validateErr := stored.validate(); validateErr != nil {
+		if validateErr := stored.validate(&store.limits); validateErr != nil {
 			return fmt.Errorf("merging workflow seeds: %w", validateErr)
 		}
 		return nil
@@ -98,12 +98,15 @@ func seedWorkflows(ctx context.Context, store *workflowStore, seedDir string) (i
 
 // validate checks every stored version on its own, that no two workflows have names that
 // differ only in case, that no version is stored twice, and the references between them.
-func (c Config) validate() error {
+func (c Config) validate(limits *pipeline.OperationalLimits) error {
+	if err := limits.Validate(); err != nil {
+		return err
+	}
 	names := map[string]string{}
 	seen := map[string]bool{}
 	for i := range c.Workflows {
 		w := &c.Workflows[i]
-		if err := pipeline.Validate(w); err != nil {
+		if err := pipeline.ValidateWithLimits(w, limits); err != nil {
 			return err
 		}
 		if w.Version < 1 {

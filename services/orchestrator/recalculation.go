@@ -20,27 +20,28 @@ type recalculationStarter interface {
 
 func (s *server) startMeasurementRecalculation(w http.ResponseWriter, r *http.Request) {
 	var in pipeline.RecalculationInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-		s.fail(w, 400, err)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes)).Decode(&in); err != nil {
+		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
 	in.ID, in.DisplayCurrency = strings.TrimSpace(in.ID), strings.TrimSpace(in.DisplayCurrency)
 	if !intakeIDToken(in.ID) || (in.DisplayCurrency != "EUR" && in.DisplayCurrency != "USD") {
-		s.fail(w, 422, errors.New("id and display_currency EUR or USD are required"))
+		s.fail(w, http.StatusUnprocessableEntity, errors.New("id and display_currency EUR or USD are required"))
 		return
 	}
 	if in.From != nil && in.To != nil && !in.From.Before(*in.To) {
-		s.fail(w, 422, errors.New("from must be before to"))
+		s.fail(w, http.StatusUnprocessableEntity, errors.New("from must be before to"))
 		return
 	}
 	starter, ok := s.runner.(recalculationStarter)
 	if !ok {
-		s.fail(w, 503, errors.New("recalculation workflow is unavailable"))
+		s.fail(w, http.StatusServiceUnavailable, errors.New("recalculation workflow is unavailable"))
 		return
 	}
+	in.Limit = s.recalculationBatchSize
 	workflowID, err := starter.StartRecalculation(r.Context(), &in)
 	if err != nil {
-		s.fail(w, 503, err)
+		s.fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"workflow_id": workflowID})

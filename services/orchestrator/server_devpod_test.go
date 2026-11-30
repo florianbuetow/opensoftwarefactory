@@ -14,7 +14,7 @@ func TestRunStatusShowsBlockedThePodAndThePullRequest(t *testing.T) {
 	srv, runner, store, _ := newTestServer(t)
 	ctx := context.Background()
 	// A run whose history is gone is answered from its metadata, also when it ended blocked.
-	const gone = "0b7e3c1e-1111-4a4a-9b9b-123456789abc"
+	const gone = "0b7e3c1e11114a4a9b9b123456789abc"
 	meta := `{"workflow":{"name":"build","version":1},"started":"2026-01-02T03:04:05Z","finished":"2026-01-02T03:05:05Z",` +
 		`"status":"blocked","error":"the test service is down",` +
 		`"dev_pod":{"id":"pod-1","repository":"claims-build","source_branch":"main","work_branch":"agent/payment-date-0b7e3c1e"}}`
@@ -34,16 +34,17 @@ func TestRunStatusShowsBlockedThePodAndThePullRequest(t *testing.T) {
 	}
 
 	// A run with history gets the pod and the pull request the same way.
-	const live = "1c8f4d2f-2222-4b5b-8c8c-23456789abcd"
+	const live = "1c8f4d2f22224b5b8c8c23456789abcd"
 	runner.started = []pipeline.Input{{TraceID: live, Prefix: pipeline.RunPrefix(live)}}
-	_ = store.Put(ctx, "runs/"+live+"/metadata.json", []byte(`{"dev_pod":{"id":"pod-2","repository":"claims-review","source_branch":"main","work_branch":"agent/review"}}`), pipeline.Meta{})
+	_ = store.Put(ctx, "runs/"+live+"/metadata.json", []byte(`{"dev_pod":{"id":"pod-2","repository":"claims-review","source_branch":"main","work_branch":"agent/review"},"failed_step":"review","failed_agent":"critic@v2","failed_team_member":"critic"}`), pipeline.Meta{})
 	_ = store.Put(ctx, "runs/"+live+"/pull-request.json", []byte(`{}`), pipeline.Meta{})
 	code, body = call(t, http.MethodGet, srv.URL+"/api/runs/"+live, "")
-	if code != http.StatusOK || !strings.Contains(body, `"dev_pod":{"id":"pod-2"`) || !strings.Contains(body, `"pull_request":"runs/`+live+`/pull-request.json"`) {
+	if code != http.StatusOK || !strings.Contains(body, `"dev_pod":{"id":"pod-2"`) || !strings.Contains(body, `"pull_request":"runs/`+live+`/pull-request.json"`) ||
+		!strings.Contains(body, `"failed_step":"review"`) || !strings.Contains(body, `"failed_agent":"critic@v2"`) || !strings.Contains(body, `"failed_team_member":"critic"`) {
 		t.Fatalf("live run %d %s", code, body)
 	}
 	// A run without a pod names none.
-	const plain = "2d9a5e3a-3333-4c6c-9d9d-3456789abcde"
+	const plain = "2d9a5e3a33334c6c9d9d3456789abcde"
 	runner.started = append(runner.started, pipeline.Input{TraceID: plain, Prefix: pipeline.RunPrefix(plain)})
 	if code, body = call(t, http.MethodGet, srv.URL+"/api/runs/"+plain, ""); code != http.StatusOK || strings.Contains(body, "dev_pod") || strings.Contains(body, "pull_request") {
 		t.Fatalf("plain run %d %s", code, body)
@@ -82,7 +83,7 @@ func TestDecisionsListPublishRequests(t *testing.T) {
 func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 	srv, _, _, workflows := newTestServer(t)
 	def := `{"steps":[` +
-		`{"id":"pod","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/payment-date-{run}","name":"payment",` +
+		`{"id":"pod","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/payment-date-{trace_id}","name":"payment",` +
 		`"protected":["tests/**","verify.sh"],"rules":[{"tool":"write_file","path":"src/panel/**","matches":"rejection ?reason","message":"Blocked by CL-7: fix it."}]},` +
 		`{"id":"baseline","service":"command","depends_on":["pod"],"command":"./verify.sh","allow_failure":true},` +
 		`{"id":"build","service":"agent","agent":"course/feature-builder@v1","depends_on":["baseline"]},` +
@@ -94,7 +95,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 	for _, field := range []string{
-		`"repository":"claims-build"`, `"source_branch":"main"`, `"work_branch":"agent/payment-date-{run}"`, `"name":"payment"`,
+		`"repository":"claims-build"`, `"source_branch":"main"`, `"work_branch":"agent/payment-date-{trace_id}"`, `"name":"payment"`,
 		`"protected":["tests/**","verify.sh"]`, `"rules":[{"tool":"write_file","path":"src/panel/**","matches":"rejection ?reason","message":"Blocked by CL-7: fix it."}]`,
 		`"command":"./verify.sh","depends_on":["pod"],"allow_failure":true`, `"on_reject":"build","depends_on":["verify"],"max_rejections":3`, `"service":"devpod-stop"`,
 	} {
@@ -112,7 +113,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 		t.Fatalf("stored %+v", stored)
 	}
 	pod, baseline, decide := stored.Steps[0], stored.Steps[1], stored.Steps[4]
-	if pod.Repository != "claims-build" || pod.WorkBranch != "agent/payment-date-{run}" || pod.Name != "payment" || len(pod.Protected) != 2 ||
+	if pod.Repository != "claims-build" || pod.WorkBranch != "agent/payment-date-{trace_id}" || pod.Name != "payment" || len(pod.Protected) != 2 ||
 		len(pod.Rules) != 1 || pod.Rules[0] != (pipeline.Rule{Tool: "write_file", Path: "src/panel/**", Matches: "rejection ?reason", Message: "Blocked by CL-7: fix it."}) {
 		t.Errorf("stored pod step %+v", pod)
 	}
@@ -120,7 +121,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 		t.Errorf("stored steps %+v %+v", baseline, decide)
 	}
 	objects, _ := workflowObjects(workflows)
-	for _, line := range []string{`"repository": "claims-build"`, `"work_branch": "agent/payment-date-{run}"`, `"allow_failure": true`, `"on_reject": "build"`, `"max_rejections": 3`, `"service": "devpod-stop"`} {
+	for _, line := range []string{`"repository": "claims-build"`, `"work_branch": "agent/payment-date-{trace_id}"`, `"allow_failure": true`, `"on_reject": "build"`, `"max_rejections": 3`, `"service": "devpod-stop"`} {
 		if !strings.Contains(string(objects), line) {
 			t.Errorf("the stored workflow lacks %s", line)
 		}

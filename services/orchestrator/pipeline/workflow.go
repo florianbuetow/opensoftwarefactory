@@ -82,7 +82,7 @@ type Step struct {
 	// rejections back to; that step and the steps between it and the gate then run again.
 	OnReject string `yaml:"on_reject,omitempty" json:"on_reject,omitempty"`
 	// Repository, SourceBranch, WorkBranch, Name, Protected, and Rules configure a devpod
-	// step. The work branch may hold {run}, the first eight characters of the run ID. A name
+	// step. The work branch may hold {trace_id}, the full trace ID. A name
 	// reuses the live pod of the same repository and name. The agents cannot change the
 	// protected paths, and a rule blocks a tool call with a message.
 	Repository   string   `yaml:"repository,omitempty" json:"repository,omitempty"`
@@ -98,8 +98,8 @@ type Step struct {
 	Position  *Point   `yaml:"position,omitempty" json:"position,omitempty"`
 	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
 	MaxTurns  int      `yaml:"max_turns,omitempty" json:"max_turns,omitempty"`
-	// MaxRejections is the number of rejections a gate with on_reject sends back,
-	// DefaultMaxRejections when it is 0; a rejection beyond it ends the run.
+	// MaxRejections is the number of rejections a gate with on_reject sends back. The
+	// captured configured default applies when it is 0; a rejection beyond it ends the run.
 	MaxRejections int `yaml:"max_rejections,omitempty" json:"max_rejections,omitempty"`
 	// Capacity, Size, and InputTimeout configure merge and batch steps: the waiting entries a
 	// merge may hold, the items a batch collects, and the seconds either waits for input.
@@ -139,9 +139,6 @@ type Group struct {
 	Nodes []string `yaml:"nodes" json:"nodes"`
 }
 
-// MaxGroupLabel is the longest label a group may have, in characters.
-const MaxGroupLabel = 80
-
 // Input starts a pipeline run. The definition is a snapshot so later
 // configuration edits never affect a running workflow. Inputs is what the
 // steps without dependencies receive: for a top-level run the item of the
@@ -169,7 +166,8 @@ type Input struct {
 	Depth int `json:"depth,omitempty"`
 	// ResolveAgentSettings is set by new parent workflows for nested team workflows. An
 	// absent field preserves histories recorded before skills were supported.
-	ResolveAgentSettings bool `json:"resolve_agent_settings,omitempty"`
+	ResolveAgentSettings bool              `json:"resolve_agent_settings,omitempty"`
+	Limits               OperationalLimits `json:"limits,omitempty"`
 }
 
 // IntakeInput is the immutable trigger snapshot accepted by the orchestrator.
@@ -210,8 +208,8 @@ type StepRequest struct {
 	OutputArtifact            string            `json:"output_artifact"`
 	DevPod                    string            `json:"dev_pod,omitempty"`
 	Skills                    map[string]string `json:"skills,omitempty"`
-	ProducerRunID             string            `json:"producer_run_id,omitempty"`
-	TargetRunID               string            `json:"target_run_id,omitempty"`
+	ProducerTraceID           string            `json:"producer_trace_id,omitempty"`
+	TargetTraceID             string            `json:"target_trace_id,omitempty"`
 	TargetExecutionID         string            `json:"target_execution_id,omitempty"`
 	MappingVersion            string            `json:"mapping_version,omitempty"`
 	BindingRevision           string            `json:"binding_revision,omitempty"`
@@ -346,15 +344,15 @@ func (s *Step) SessionAgents() []string {
 	return agents
 }
 
-// StartToClose returns the step's activity timeout: two minutes for an agent step and ten
-// minutes for other services unless the step sets one.
-func (s *Step) StartToClose() (time.Duration, error) {
+// StartToCloseWithLimits returns the step's configured activity timeout. Command steps use
+// the immutable operational snapshot carried by the workflow when they set no timeout.
+func (s *Step) StartToCloseWithLimits(limits *OperationalLimits) (time.Duration, error) {
 	if s.Timeout == "" {
 		if s.Service == "agent" {
 			return 2 * time.Minute, nil
 		}
 		if s.Service == CommandService {
-			return DefaultCommandTimeout, nil
+			return limits.DefaultCommandTimeout, nil
 		}
 		return 10 * time.Minute, nil
 	}
@@ -388,7 +386,7 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 			prefix = RunPrefix(in.TraceID)
 		}
 		lifecycleCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{TaskQueue: TaskQueue, StartToCloseTimeout: time.Minute, RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 0}})
-		if err := workflow.ExecuteActivity(lifecycleCtx, RecordExecutionOpenActivity, ExecutionOpenRecord{WorkflowID: info.WorkflowExecution.ID, ExecutionID: info.WorkflowExecution.RunID, RunID: in.TraceID, Workflow: in.Definition.Name, WorkflowVersion: DefinitionVersion(&in.Definition), ArtifactPrefix: prefix, ParentExecutionID: in.ParentExecutionID, AcceptedAt: info.WorkflowStartTime}).Get(lifecycleCtx, nil); err != nil {
+		if err := workflow.ExecuteActivity(lifecycleCtx, RecordExecutionOpenActivity, ExecutionOpenRecord{WorkflowID: info.WorkflowExecution.ID, ExecutionID: info.WorkflowExecution.RunID, TraceID: in.TraceID, Workflow: in.Definition.Name, WorkflowVersion: DefinitionVersion(&in.Definition), ArtifactPrefix: prefix, ParentExecutionID: in.ParentExecutionID, AcceptedAt: info.WorkflowStartTime}).Get(lifecycleCtx, nil); err != nil {
 			return Result{}, err
 		}
 	}
@@ -449,6 +447,8 @@ func finishRun(ctx workflow.Context, in *Input, res *Result, runErr error) {
 		req.Status, req.Error = RunFailed, runErr.Error()
 		if temporal.IsCanceledError(runErr) || ctx.Err() != nil {
 			req.Status = RunCancelled
+		} else {
+			req.FailedStep, req.FailedAgent, req.FailedTeamMember = failureDetails(&in.Definition, req.Error)
 		}
 	} else if res.Blocked != "" {
 		// An agent ended its work with report_blocked: the run is blocked, not failed.
@@ -466,15 +466,60 @@ func finishRun(ctx workflow.Context, in *Input, res *Result, runErr error) {
 	}
 }
 
+var (
+	failedStepPattern       = regexp.MustCompile(`step "([^"]+)"`)
+	failedTeamMemberPattern = regexp.MustCompile(`turn of team member "([^"]+)" failed`)
+)
+
+// failureDetails preserves the execution location separately from Temporal's error chain.
+// Existing error text remains unchanged for old clients and historical runs. The first step
+// wrapper is the node owned by this workflow; deeper and repeated Temporal wrappers remain in
+// Error for the UI's historical nested-path rendering.
+func failureDetails(def *Definition, failure string) (stepPath, agent, member string) {
+	if match := failedStepPattern.FindStringSubmatch(failure); len(match) == 2 {
+		stepPath = match[1]
+	}
+	if match := failedTeamMemberPattern.FindStringSubmatch(failure); len(match) == 2 {
+		member = match[1]
+	}
+	if def == nil || stepPath == "" {
+		return stepPath, "", member
+	}
+	rootStep := strings.Split(stepPath, "/")[0]
+	for i := range def.Steps {
+		step := &def.Steps[i]
+		if step.ID != rootStep {
+			continue
+		}
+		switch step.Service {
+		case AgentService, InteractiveService:
+			agent = step.Agent
+		case TeamService:
+			for _, teamMember := range step.TeamMembers() {
+				if teamMember.Name == member && teamMember.Kind == AgentMember {
+					agent = teamMember.Ref
+					break
+				}
+			}
+		}
+		break
+	}
+	return stepPath, agent, member
+}
+
 // runPipeline executes the steps of the definition. It sets held to the dev pod a devpod
 // step of this run created, which the caller releases when the run ends.
 func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error) {
-	if err := Validate(&in.Definition); err != nil {
+	limits, err := operationalLimitsForWorkflow(&in.Limits)
+	if err != nil {
+		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidOperationalLimits", nil)
+	}
+	if err := ValidateWithLimits(&in.Definition, &limits); err != nil {
 		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDefinition", nil)
 	}
-	if in.Depth > MaxDepth {
+	if in.Depth > limits.MaxDepth {
 		return Result{}, temporal.NewNonRetryableApplicationError(
-			fmt.Sprintf("workflow %q is nested deeper than %d levels", in.Definition.Name, MaxDepth), "NestingTooDeep", nil,
+			fmt.Sprintf("workflow %q is nested deeper than %d levels", in.Definition.Name, limits.MaxDepth), "NestingTooDeep", nil,
 		)
 	}
 	if in.Prefix == "" {
@@ -493,7 +538,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 	// nodes are the merge and batch steps. A step after one of them runs once per message the
 	// node forwards: passes counts those runs, and inPass tells a run of the current pass
 	// from the first run of a new one.
-	nodes := newNodes(&in.Definition)
+	nodes := newNodes(&in.Definition, &limits)
 	passStep := map[string]bool{}
 	for _, n := range nodes {
 		for _, id := range n.segment {
@@ -1035,7 +1080,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				if s.OnReject != "" {
 					gate.MaxRejections = s.MaxRejections
 					if gate.MaxRejections == 0 {
-						gate.MaxRejections = DefaultMaxRejections
+						gate.MaxRejections = limits.MaxRejections
 					}
 				}
 				gates[s.ID] = gate
@@ -1047,7 +1092,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					Artifact: output, Metadata: ArtifactID(RunPrefix(in.TraceID), MetadataFile),
 				}
 				// The answer comes once the clone and the setup command are done.
-				timeout, _ := s.StartToClose()
+				timeout, _ := s.StartToCloseWithLimits(&limits)
 				createCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 					TaskQueue:           TaskQueue,
 					StartToCloseTimeout: timeout,
@@ -1072,7 +1117,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				})
 				continue
 			case CommandService:
-				timeout := s.CommandTimeout()
+				timeout := s.CommandTimeoutWithLimits(&limits)
 				command := CommandRequest{
 					TraceID: in.TraceID, Step: s.ID, Pod: podID(s.ID), Command: s.Command,
 					TimeoutSeconds: int(timeout / time.Second), AllowFailure: s.AllowFailure, Artifact: output,
@@ -1193,6 +1238,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					Prefix: output, Depth: in.Depth + 1, Run: run, DevPod: podOf(s.ID),
 					WorkflowID: workflow.GetInfo(ctx).WorkflowExecution.ID + "/" + name,
 					Intake:     in.Intake, ResolveAgentSettings: in.ResolveAgentSettings,
+					Limits: in.Limits,
 				})
 				selector.AddFuture(nested, func(f workflow.Future) {
 					pending--
@@ -1223,6 +1269,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					TraceID: in.TraceID, Workflow: in.Definition.Name, Step: *s, Inputs: stepInputs, Prefix: in.Prefix,
 					Artifact: output, Team: team.Team, Depth: in.Depth, Run: run, Rejection: rejections[s.ID], DevPod: podOf(s.ID),
 					Intake: in.Intake, ResolveAgentSettings: in.ResolveAgentSettings,
+					Limits: in.Limits,
 				}
 				delete(rejections, s.ID)
 				stepCtx, cancelStep := workflow.WithCancel(ctx)
@@ -1275,13 +1322,13 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			}
 			if in.Intake != nil {
 				var target struct {
-					RunID       string `json:"run_id"`
+					TraceID     string `json:"trace_id"`
 					ExecutionID string `json:"execution_id"`
 				}
 				_ = json.Unmarshal(in.Intake.Event, &target)
-				req.ProducerRunID, req.TargetRunID, req.TargetExecutionID, req.BindingRevision = in.TraceID, target.RunID, target.ExecutionID, in.Intake.BindingRevision
+				req.ProducerTraceID, req.TargetTraceID, req.TargetExecutionID, req.BindingRevision = in.TraceID, target.TraceID, target.ExecutionID, in.Intake.BindingRevision
 			}
-			timeout, _ := s.StartToClose()
+			timeout, _ := s.StartToCloseWithLimits(&limits)
 			attempts := s.MaxAttempts
 			if attempts == 0 {
 				attempts = 1 // no retries unless the step sets max_attempts
@@ -1416,6 +1463,7 @@ func startRoute(ctx, ownCtx workflow.Context, in *Input, name string, stepInputs
 			DevPod:               pod,
 			Intake:               in.Intake,
 			ResolveAgentSettings: in.ResolveAgentSettings,
+			Limits:               in.Limits,
 		}).Get(ctx, &child)
 		setter.Set(child, err)
 	})

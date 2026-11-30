@@ -74,21 +74,25 @@ type Activities struct {
 	// EvaluationURL is the base URL of the evaluation service.
 	EvaluationURL string
 	// SQLDBURL is the base URL of the sqldb read-model service.
-	SQLDBURL string
+	SQLDBURL     string
+	MaxBodyBytes int64
 }
 
 // FinishRunRequest names the metadata of a run and how the run ended.
 type FinishRunRequest struct {
-	TraceID  string `json:"trace_id"`
-	Metadata string `json:"metadata"`
-	Status   string `json:"status"`
-	Error    string `json:"error,omitempty"`
+	TraceID          string `json:"trace_id"`
+	Metadata         string `json:"metadata"`
+	Status           string `json:"status"`
+	Error            string `json:"error,omitempty"`
+	FailedStep       string `json:"failed_step,omitempty"`
+	FailedAgent      string `json:"failed_agent,omitempty"`
+	FailedTeamMember string `json:"failed_team_member,omitempty"`
 }
 
 // FinishRun adds finished, status, and, for a run that did not complete, error to the run's
 // metadata. It keeps every other field. A run without metadata, or with metadata that is
 // already finished, is left as it is.
-func (a *Activities) FinishRun(ctx context.Context, req FinishRunRequest) error {
+func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error {
 	data, err := a.Store.Get(ctx, req.Metadata)
 	if errors.Is(err, ErrNotFound) {
 		return nil
@@ -109,6 +113,14 @@ func (a *Activities) FinishRun(ctx context.Context, req FinishRunRequest) error 
 	delete(fields, "error")
 	if req.Error != "" {
 		fields["error"], _ = json.Marshal(req.Error)
+	}
+	for key, value := range map[string]string{
+		"failed_step": req.FailedStep, "failed_agent": req.FailedAgent, "failed_team_member": req.FailedTeamMember,
+	} {
+		delete(fields, key)
+		if value != "" {
+			fields[key], _ = json.Marshal(value)
+		}
 	}
 	if data, err = json.MarshalIndent(fields, "", "  "); err != nil {
 		return err
@@ -195,7 +207,7 @@ type InitializeIntakeResult struct {
 type ExecutionOpenRecord struct {
 	WorkflowID        string    `json:"workflow_id"`
 	ExecutionID       string    `json:"execution_id"`
-	RunID             string    `json:"run_id"`
+	TraceID           string    `json:"trace_id"`
 	Workflow          string    `json:"workflow"`
 	AcceptedAt        time.Time `json:"accepted_at"`
 	ArtifactPrefix    string    `json:"artifact_prefix"`
@@ -295,7 +307,7 @@ func (a *Activities) InitializeIntake(ctx context.Context, req *InitializeIntake
 		return InitializeIntakeResult{}, fmt.Errorf("persisting intake run record: %w", err)
 	}
 	metadata := struct {
-		RunID         string         `json:"run_id"`
+		TraceID       string         `json:"trace_id"`
 		ExecutionID   string         `json:"execution_id"`
 		Workflow      map[string]any `json:"workflow"`
 		Started       string         `json:"started"`
@@ -305,7 +317,7 @@ func (a *Activities) InitializeIntake(ctx context.Context, req *InitializeIntake
 		Workflows     []any          `json:"workflows"`
 		SchemaVersion int            `json:"schema_version"`
 	}{
-		SchemaVersion: 1, RunID: req.TraceID, ExecutionID: req.ExecutionID,
+		SchemaVersion: 1, TraceID: req.TraceID, ExecutionID: req.ExecutionID,
 		Workflow:  map[string]any{"name": req.Definition.Name, "version": DefinitionVersion(&req.Definition)},
 		Workflows: []any{}, Started: runRecord.Started.Format(time.RFC3339), StartedBy: sessionCreator,
 		InputArtifact: ArtifactID(prefix, InputSource), Agents: map[string]any{},

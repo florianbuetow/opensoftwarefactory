@@ -2,8 +2,8 @@
 // group, into the blobstore, where each version is workflows/<group>/<name>/v<N>/workflow.json.
 // It is run by hand, once per file:
 //
-//	go run ./cmd/migrate-workflow-groups -config config/config.yaml              # print the result
-//	go run ./cmd/migrate-workflow-groups -config config/config.yaml -blob-url URL  # store it
+//	go run ./cmd/migrate-workflow-groups -config workflows.yaml -service-config service.yaml
+//	go run ./cmd/migrate-workflow-groups -config workflows.yaml -service-config service.yaml -blob-url URL
 //
 // ECC-* goes to ecc/, ex01-* to ex09-* to examples/, EGM-* to egm/, and every other name
 // without a group to default/. References to renamed workflows are rewritten. A version that
@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -53,16 +54,24 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "", "config.yaml to migrate")
+	serviceConfigPath := flag.String("service-config", "", "orchestrator service config containing required pipeline limits")
 	blobURL := flag.String("blob-url", "", "blobstore /blobs URL to store the result in; without it the result is printed")
 	flag.Parse()
 	if *configPath == "" {
 		return errors.New("-config is required")
 	}
+	if *serviceConfigPath == "" {
+		return errors.New("-service-config is required")
+	}
+	limits, err := loadOperationalLimits(*serviceConfigPath)
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(*configPath)
 	if err != nil {
 		return err
 	}
-	workflows, err := migrate(data)
+	workflows, err := migrateWithLimits(data, &limits)
 	if err != nil {
 		return err
 	}
@@ -81,6 +90,10 @@ func run() error {
 // migrate parses a configuration as the orchestrator did and moves every workflow without a
 // group into one.
 func migrate(data []byte) ([]pipeline.Definition, error) {
+	return migrateWithLimits(data, nil)
+}
+
+func migrateWithLimits(data []byte, limits *pipeline.OperationalLimits) ([]pipeline.Definition, error) {
 	var c struct {
 		Workflows []pipeline.Definition `yaml:"workflows"`
 	}
@@ -124,7 +137,13 @@ func migrate(data []byte) ([]pipeline.Definition, error) {
 		}
 	}
 	for i := range c.Workflows {
-		if err := pipeline.Validate(&c.Workflows[i]); err != nil {
+		var err error
+		if limits == nil {
+			err = pipeline.Validate(&c.Workflows[i])
+		} else {
+			err = pipeline.ValidateWithLimits(&c.Workflows[i], limits)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -132,6 +151,29 @@ func migrate(data []byte) ([]pipeline.Definition, error) {
 		return nil, err
 	}
 	return c.Workflows, nil
+}
+
+func loadOperationalLimits(path string) (_ pipeline.OperationalLimits, err error) {
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return pipeline.OperationalLimits{}, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	var config struct {
+		Pipeline yaml.Node `yaml:"pipeline"`
+	}
+	decoder := yaml.NewDecoder(f)
+	if decodeErr := decoder.Decode(&config); decodeErr != nil {
+		return pipeline.OperationalLimits{}, fmt.Errorf("invalid service configuration: %w", decodeErr)
+	}
+	if config.Pipeline.Kind == 0 {
+		return pipeline.OperationalLimits{}, errors.New("pipeline is required")
+	}
+	pipelineData, err := yaml.Marshal(config.Pipeline)
+	if err != nil {
+		return pipeline.OperationalLimits{}, err
+	}
+	return pipeline.ParseOperationalLimitsYAML(pipelineData)
 }
 
 // storeAll writes every version that is not stored yet.

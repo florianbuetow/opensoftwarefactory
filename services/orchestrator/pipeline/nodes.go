@@ -18,13 +18,6 @@ const (
 	BatchService = "batch"
 )
 
-const (
-	// DefaultCapacity is the number of waiting entries of a merge step that sets none.
-	DefaultCapacity = 16
-	// DefaultInputTimeout is the input timeout in seconds of a merge or batch step that sets none.
-	DefaultInputTimeout = 300
-)
-
 // NodesQuery is the Temporal query that returns the state of the merge and batch steps.
 const NodesQuery = "nodes"
 
@@ -122,15 +115,16 @@ type node struct {
 	items    []Item
 	releases []Release
 	step     Step
+	limits   OperationalLimits
 	seq      int
 }
 
 // newNodes returns the merge and batch steps of a definition in definition order.
-func newNodes(d *Definition) []*node {
+func newNodes(d *Definition, limits *OperationalLimits) []*node {
 	var nodes []*node
 	for i := range d.Steps {
 		if s := &d.Steps[i]; s.IsNode() {
-			nodes = append(nodes, &node{step: *s, segment: segment(d, s.ID), queues: map[string][]message{}})
+			nodes = append(nodes, &node{step: *s, limits: *limits, segment: segment(d, s.ID), queues: map[string][]message{}})
 		}
 	}
 	return nodes
@@ -168,14 +162,14 @@ func (n *node) capacity() int {
 	if n.step.Capacity > 0 {
 		return n.step.Capacity
 	}
-	return DefaultCapacity
+	return n.limits.DefaultCapacity
 }
 
 func (n *node) timeoutSeconds() int {
 	if n.step.InputTimeout > 0 {
 		return n.step.InputTimeout
 	}
-	return DefaultInputTimeout
+	return n.limits.DefaultInputTimeout
 }
 
 func (n *node) timeout() time.Duration {
