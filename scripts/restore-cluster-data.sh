@@ -27,13 +27,17 @@ if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#a
 fi
 archive=${archives[$((choice - 1))]}
 
+kinds="agents teams workflows skills policies mcp-gateway connectors templates measurement-config .skill-files"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 unzip -q "$archive" -d "$staging"
 
 printf "\n\033[0;33mWarning: this overwrites the current factory configuration with %s:\033[0m\n" "$archive"
-for dir in "$staging"/blobstore/objects/*/ "$staging"/config/services/*/config/; do
-    printf "  %s\n" "${dir#"$staging"/}"
+for kind in $kinds; do
+    if [ -d "$staging/blobstore/objects/$kind" ]; then printf "  %s\n" "$kind"; fi
+done
+for dir in "$staging"/config/services/*/config; do
+    printf "  %s\n" "${dir#"$staging"/config/}"
 done
 read -r -p "Type yes to overwrite: " answer
 if [ "$answer" != "yes" ]; then
@@ -42,7 +46,8 @@ if [ "$answer" != "yes" ]; then
 fi
 
 for part in meta objects; do
-    for dir in "$staging/blobstore/$part"/* "$staging/blobstore/$part"/.skill-files; do
+    for kind in $kinds; do
+        dir="$staging/blobstore/$part/$kind"
         [ -d "$dir" ] || continue
         target="services/blobstore/data/$part/$(basename "$dir")"
         mkdir -p "$target"
@@ -55,8 +60,8 @@ for dir in "$staging"/config/services/*/config; do
     mkdir -p "$target"
     cp -R "$dir/." "$target/"
 done
-for dir in "$staging"/blobstore/objects/*/; do
-    printf "  \033[0;32m✓\033[0m %s\n" "$(basename "$dir")"
+for kind in $kinds; do
+    if [ -d "$staging/blobstore/objects/$kind" ]; then printf "  \033[0;32m✓\033[0m %s\n" "$kind"; fi
 done
 for dir in "$staging"/config/services/*/config; do
     printf "  \033[0;32m✓\033[0m %s\n" "${dir#"$staging"/config/}"

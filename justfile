@@ -116,7 +116,7 @@ reset:
     printf "\033[0;32m✓ Factory data reset\033[0m\n"
     echo ""
 
-# Back up the configuration, then delete every run, trace, log, measurement, and event so only
+# Back up the configuration, then delete every run, evaluation set, trace, log, measurement, and event so only
 # agents, teams, workflows, skills, policies, MCP, and connectors remain.
 cluster-clear:
     #!/usr/bin/env bash
@@ -136,7 +136,7 @@ cluster-clear:
     paths="$blob/traces $blob/transactions $blob/host-log-archive services/openobserve/data services/llm-gateway/logs"
     for kind in runs workflow-executions workflow-events-open workflow-event-publications intake-claims \
         intake-receipts measurements measurement-costs measurement-operations measurement-delivery-receipts \
-        measurement-projections measurement-projection-snapshots gateway-measurements user-sessions; do
+        measurement-projections measurement-projection-snapshots gateway-measurements user-sessions evaluation-sets; do
         paths="$paths $blob/meta/$kind $blob/objects/$kind"
     done
     just _reset-data \
@@ -269,7 +269,7 @@ help:
     @printf "  %-38s %s\n" "just cluster-delete" "Delete the project cluster, keeping all data"
     @printf "  %-38s %s\n" "just backup-cluster-data" "Zip agents, teams, workflows, skills, policies, MCP, and connectors into backups/"
     @printf "  %-38s %s\n" "just restore-cluster-data" "Pick a backup from backups/ and restore it after an overwrite warning"
-    @printf "  %-38s %s\n" "just cluster-clear" "Back up, then delete all runs, traces, logs, and events; keep agents, workflows, skills, MCP"
+    @printf "  %-38s %s\n" "just cluster-clear" "Back up, then delete all run data; keep agents, workflows, skills, MCP"
     @printf "  %-38s %s\n" "just reset" "Delete workflows, artifacts, and run history, then re-init"
     @printf "  %-38s %s\n" "just reset-observe" "Delete OpenObserve telemetry data, keeping its config"
     @printf "  %-38s %s\n" "just reset-temporal" "Delete Temporal run history only, keeping workflows and artifacts"
