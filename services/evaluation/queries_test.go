@@ -407,6 +407,19 @@ func TestQueriesHelpersEvidenceAndSeriesEdgeCases(t *testing.T) {
 	if _, err := s.openObserveSearch(t.Context(), "SELECT 1", time.Now().Add(-time.Hour), time.Now(), 0, 1, ""); err == nil {
 		t.Fatal("502 openObserveSearch succeeded")
 	}
+	ooStatus = http.StatusBadRequest
+	ooResp = map[string]any{"code": 20002, "message": "Search stream not found: default"}
+	if result, err := s.openObserveSearch(t.Context(), "SELECT 1", time.Now().Add(-time.Hour), time.Now(), 0, 1, ""); err != nil || len(result.Hits) != 0 {
+		t.Fatalf("missing stream openObserveSearch = %v, %v; want an empty result", result, err)
+	}
+	ooResp = map[string]any{"code": 20004, "message": "unknown field 'workflow'"}
+	if result, err := s.openObserveSearch(t.Context(), "SELECT 1", time.Now().Add(-time.Hour), time.Now(), 0, 1, ""); err != nil || len(result.Hits) != 0 {
+		t.Fatalf("unknown field openObserveSearch = %v, %v; want an empty result", result, err)
+	}
+	ooResp = map[string]any{"code": 20001, "message": "bad sql"}
+	if _, err := s.openObserveSearch(t.Context(), "SELECT 1", time.Now().Add(-time.Hour), time.Now(), 0, 1, ""); err == nil {
+		t.Fatal("400 openObserveSearch succeeded")
+	}
 	ooStatus = http.StatusOK
 	ooResp = map[string]any{"function_error": "boom"}
 	if _, err := s.openObserveSearch(t.Context(), "SELECT 1", time.Now().Add(-time.Hour), time.Now(), 0, 1, ""); err == nil {

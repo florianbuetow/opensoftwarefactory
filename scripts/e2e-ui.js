@@ -49,7 +49,9 @@ async function waitFor(what, check, timeoutMs = 180000) {
 // sweep removes every run of a test workflow, however it was started (this check, a browser, a
 // person), and fails unless none is left: a test never leaves a run behind.
 export async function sweep({ call = api, log = console.log } = {}) {
-  const traces = ((await call("GET", "/api/blobs/list/runs").catch((e) => { if (/404/.test(e.message)) return { directories: [] }; throw e; })).directories || []);
+  // An empty store has no runs prefix at all, as after the last run is removed.
+  const listRuns = async () => ((await call("GET", "/api/blobs/list/runs").catch((e) => { if (/404/.test(e.message)) return { directories: [] }; throw e; })).directories || []);
+  const traces = await listRuns();
   const ofTest = async (trace) => {
     try { return String((await call("GET", `/api/blobs/blobs/runs/${trace}/run.json`))?.workflow || "").startsWith("test/"); } catch { return false; }
   };
@@ -57,7 +59,7 @@ export async function sweep({ call = api, log = console.log } = {}) {
   for (const trace of traces) if (await ofTest(trace)) found.push(trace);
   for (const trace of found) { await call("DELETE", `/api/orchestrator/runs/${trace}`); log(`removed ${trace}`); }
   const left = [];
-  for (const trace of ((await call("GET", "/api/blobs/list/runs")).directories || [])) if (await ofTest(trace)) left.push(trace);
+  for (const trace of await listRuns()) if (await ofTest(trace)) left.push(trace);
   assert.deepEqual(left, [], `test runs are left behind: ${left.join(", ")}`);
   const sessions = ((await call("GET", "/api/orchestrator/sessions")).sessions || []).filter((s) => found.some((t) => String(s.session || "").includes(`/${t}/`)));
   assert.deepEqual(sessions, [], "a removed test run still has a waiting session");
