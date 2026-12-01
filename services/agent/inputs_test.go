@@ -39,7 +39,7 @@ func TestStepRequestReadsTheItemList(t *testing.T) {
 }
 
 func TestFirstMessageUnpacksInputsInListOrder(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	req := request()
 	// The list order is kept: "intake" comes before "input".
 	req.Inputs = []InputItem{{Source: "intake", Artifact: "runs/t1/intake", Round: 1}, {Source: "input", Artifact: "runs/t1/input", Round: 1}}
@@ -61,7 +61,7 @@ func TestFirstMessageUnpacksInputsInListOrder(t *testing.T) {
 }
 
 func TestFirstMessageWritesTheRoundOnlyForARepeatedSource(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	f.blobs["runs/t1/a.pass-1"] = []byte("first a")
 	f.blobs["runs/t1/a.pass-2"] = []byte("second a")
 	req := request()
@@ -78,7 +78,7 @@ func TestFirstMessageWritesTheRoundOnlyForARepeatedSource(t *testing.T) {
 }
 
 func TestFirstMessageListsReferencesWithoutUnpacking(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":false,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":false,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	req := request()
 	// The artifacts are not read, so they do not have to exist.
 	req.Inputs = []InputItem{{Source: "short", Artifact: "merge-demo/short", Round: 1}, {Source: "long-b", Artifact: "merge-demo/long-b", Round: 1}}

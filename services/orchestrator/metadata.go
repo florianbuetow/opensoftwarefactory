@@ -29,6 +29,7 @@ type AgentSettings struct {
 	Skills                    map[string]string `json:"skills,omitempty"`
 	Tools                     []string          `json:"tools"`
 	MaxTurns                  int               `json:"max_turns"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -98,6 +99,7 @@ type agentDefinition struct {
 	MaxTurns    int      `json:"max_turns"`
 	// MaxRetries is the name the limit had before max_turns: the model calls after the first one.
 	MaxRetries                int `json:"max_retries"`
+	TimeoutSeconds            int `json:"timeout_seconds"`
 	SkillScriptTimeoutSeconds int `json:"skill_script_timeout_seconds"`
 }
 
@@ -174,9 +176,12 @@ func (r agentRegistry) settings(ctx context.Context, ref string) (AgentSettings,
 	if turns <= 0 {
 		turns = 1 + max(def.MaxRetries, 0)
 	}
+	if def.TimeoutSeconds <= 0 {
+		return AgentSettings{}, invalidAgentError{ref: ref, text: fmt.Sprintf("agent %q has no positive timeout_seconds", ref)}
+	}
 	out := AgentSettings{
 		Effort: def.Effort, Temperature: def.Temperature, Tools: def.Tools, MaxTurns: turns,
-		SkillScriptTimeoutSeconds: def.SkillScriptTimeoutSeconds,
+		TimeoutSeconds: def.TimeoutSeconds, SkillScriptTimeoutSeconds: def.SkillScriptTimeoutSeconds,
 	}
 	if len(def.Models) > 0 {
 		out.Model = def.Models[0]
@@ -207,6 +212,12 @@ type unknownSkillVersionError struct{ ref string }
 func (e unknownSkillVersionError) Error() string {
 	return fmt.Sprintf("the skill registry does not know %q", e.ref)
 }
+
+// invalidAgentError marks an immutable agent version whose agent.json is missing required
+// execution settings such as timeout_seconds.
+type invalidAgentError struct{ ref, text string }
+
+func (e invalidAgentError) Error() string { return e.text }
 
 func (r agentRegistry) skillExists(ctx context.Context, name, version string) (err error) {
 	segments := strings.Split(name, "/")

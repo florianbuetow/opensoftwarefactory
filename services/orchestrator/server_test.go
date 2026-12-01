@@ -530,14 +530,14 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 	runner, store := &fakeRunner{}, newMemStore()
 	runner.sessions = []WaitingSession{{WorkflowID: "workflow-1", TraceID: "trace-1", Workflow: "feature", PendingSession: pipeline.PendingSession{
 		Step: chatStep, Pass: 2, Agent: "triage@v1", Agents: []string{"triage@v1", "plain@v2"}, Session: "user-sessions/trace-1/chat.pass-2", DevPod: "pod-1",
-		AgentSettings: map[string]pipeline.AgentExecutionSettings{"plain@v2": {Skills: map[string]string{"git": "v3"}, SkillScriptTimeoutSeconds: 300}},
+		AgentSettings: map[string]pipeline.AgentExecutionSettings{"plain@v2": {Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 420, SkillScriptTimeoutSeconds: 300}},
 	}}}
 	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), agentURL: agent.URL, httpClient: http.DefaultClient, maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 
 	post := func(message string) (int, string) {
-		body := fmt.Sprintf(`{"workflow_id":"workflow-1","trace_id":"forged","step_id":"chat","session":"user-sessions/trace-1/chat.pass-2","tab":"plain","agent":"plain@v2","message":%q,"created_by":"ada","dev_pod":"forged","skills":{"evil":"v9"},"skill_script_timeout_seconds":1}`, message)
+		body := fmt.Sprintf(`{"workflow_id":"workflow-1","trace_id":"forged","step_id":"chat","session":"user-sessions/trace-1/chat.pass-2","tab":"plain","agent":"plain@v2","message":%q,"created_by":"ada","dev_pod":"forged","skills":{"evil":"v9"},"timeout_seconds":1,"skill_script_timeout_seconds":1}`, message)
 		return call(t, http.MethodPost, srv.URL+"/api/sessions/chat", body)
 	}
 	if code, body := post("hello"); code != http.StatusOK || strings.TrimSpace(body) != `{"reply":"done"}` {
@@ -549,11 +549,11 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 	}
 	s.maxBodyBytes = testMaxBodyBytes
 	got := received[0]
-	if got.TraceID != "trace-1" || got.StepID != chatStep || got.Session != "user-sessions/trace-1/chat.pass-2" || got.DevPod != "pod-1" || got.Skills["git"] != "v3" || len(got.Skills) != 1 || got.SkillScriptTimeoutSeconds != 300 {
+	if got.TraceID != "trace-1" || got.StepID != chatStep || got.Session != "user-sessions/trace-1/chat.pass-2" || got.DevPod != "pod-1" || got.Skills["git"] != "v3" || len(got.Skills) != 1 || got.TimeoutSeconds != 420 || got.SkillScriptTimeoutSeconds != 300 {
 		t.Fatalf("agent request %+v", got)
 	}
 	runner.sessions[0].AgentSettings = nil
-	if code, _ := post("legacy session"); code != http.StatusOK || received[2].Skills != nil || received[2].SkillScriptTimeoutSeconds != 0 {
+	if code, _ := post("legacy session"); code != http.StatusOK || received[2].Skills != nil || received[2].TimeoutSeconds != 0 || received[2].SkillScriptTimeoutSeconds != 0 {
 		t.Fatalf("legacy session status %d request %+v", code, received[2])
 	}
 	if code, _ := post("ordinary failure"); code != http.StatusUnprocessableEntity || len(runner.failedSessions) != 0 {

@@ -675,7 +675,8 @@ pre.logs.wrap { white-space: pre-wrap; }
 .skill-file-list .tree { margin: 0 -8px; } /* rows start under the heading, as in a sidebar */
 .registry-detail .skill-file-editor > .section { padding: 0; }
 .skill-file-editor .section-title { overflow-wrap: anywhere; }
-.registry-detail #agent-skill-script-timeout { width: 5.5rem; }
+.registry-detail #agent-skill-script-timeout,
+.registry-detail #agent-timeout-seconds { width: 5.5rem; }
 .skill-picker, .skill-picks { display: grid; gap: 8px; }
 .skill-picks { margin: 0; padding: 0; list-style: none; }
 .skill-picks li { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }

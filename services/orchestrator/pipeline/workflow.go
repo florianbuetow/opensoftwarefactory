@@ -214,6 +214,7 @@ type StepRequest struct {
 	MappingVersion            string            `json:"mapping_version,omitempty"`
 	BindingRevision           string            `json:"binding_revision,omitempty"`
 	Inputs                    []Item            `json:"inputs"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -284,6 +285,7 @@ type PendingSession struct {
 	Inputs        []Item                            `json:"inputs"`
 	// Pass is the pass of a session that runs after a merge or batch.
 	Pass                      int `json:"pass,omitempty"`
+	TimeoutSeconds            int `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -344,12 +346,13 @@ func (s *Step) SessionAgents() []string {
 	return agents
 }
 
-// StartToCloseWithLimits returns the step's configured activity timeout. Command steps use
-// the immutable operational snapshot carried by the workflow when they set no timeout.
+// StartToCloseWithLimits returns the step's configured activity timeout. Agent steps use
+// timeout_seconds from their agent definition; command steps use the immutable operational
+// snapshot carried by the workflow when they set no timeout.
 func (s *Step) StartToCloseWithLimits(limits *OperationalLimits) (time.Duration, error) {
 	if s.Timeout == "" {
-		if s.Service == "agent" {
-			return 2 * time.Minute, nil
+		if s.Service == AgentService {
+			return 0, nil
 		}
 		if s.Service == CommandService {
 			return limits.DefaultCommandTimeout, nil
@@ -1182,6 +1185,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				}
 				primary := agentSettings[s.Agent]
 				session.Skills = primary.Skills
+				session.TimeoutSeconds = primary.TimeoutSeconds
 				session.SkillScriptTimeoutSeconds = primary.SkillScriptTimeoutSeconds
 				open := OpenSessionRequest{TraceID: in.TraceID, Session: session.Session, Inputs: stepInputs, DevPod: session.DevPod, Rejection: rejections[s.ID]}
 				delete(rejections, s.ID)
@@ -1329,6 +1333,19 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				req.ProducerTraceID, req.TargetTraceID, req.TargetExecutionID, req.BindingRevision = in.TraceID, target.TraceID, target.ExecutionID, in.Intake.BindingRevision
 			}
 			timeout, _ := s.StartToCloseWithLimits(&limits)
+			if s.Service == AgentService {
+				if settings.TimeoutSeconds <= 0 {
+					pending--
+					failure = temporal.NewNonRetryableApplicationError(
+						fmt.Sprintf("step %q failed: agent %q has no positive timeout_seconds", s.ID, s.Agent), "InvalidAgent", nil,
+					)
+					continue
+				}
+				req.TimeoutSeconds = settings.TimeoutSeconds
+				// Give the agent service the exact timeout_seconds and keep Temporal's activity
+				// timeout one minute longer so the agent aborts and reports the timeout cleanly.
+				timeout = time.Duration(settings.TimeoutSeconds)*time.Second + time.Minute
+			}
 			attempts := s.MaxAttempts
 			if attempts == 0 {
 				attempts = 1 // no retries unless the step sets max_attempts

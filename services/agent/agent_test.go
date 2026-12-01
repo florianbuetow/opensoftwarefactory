@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.temporal.io/sdk/temporal"
 )
 
 func testAgentSettings() agentSettings {
@@ -350,7 +351,7 @@ func TestPromptEvidencePrefixPreservesNestedStepPath(t *testing.T) {
 }
 
 func TestProcessCompilesLatestPoliciesThroughPolicyService(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":[],"max_turns":1}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":[],"max_turns":1}`,
 		respond(finalResponse), respond(finalResponse))
 	f.prompt = "Start\n{{policy::security/review}}\nAgain: {{policy::security/review}}\nEnd"
 	f.policyContent = "Policy v1 contains {{policy::missing}} literally."
@@ -414,7 +415,7 @@ func TestProcessMissingOrMalformedRequiredPolicyFailsBeforeModel(t *testing.T) {
 		{"unclosed", "{{policy::security/review", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":[],"max_turns":1}`, respond(finalResponse))
+			f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":[],"max_turns":1}`, respond(finalResponse))
 			f.prompt, f.policyContent, f.policyStatus = test.prompt, "", test.status
 			var logs bytes.Buffer
 			f.svc.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
@@ -443,7 +444,7 @@ func TestProcessMissingOrMalformedRequiredPolicyFailsBeforeModel(t *testing.T) {
 }
 
 func TestProcessHappyPathWithToolCall(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1","m2"],"effort":"high","tools":["docs/search"],"max_turns":4,"extra":true}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1","m2"],"effort":"high","tools":["docs/search"],"max_turns":4,"extra":true}`,
 		respond(toolCallResponse), respond(finalResponse))
 	res, err := f.svc.Process(context.Background(), request())
 	if err != nil {
@@ -559,7 +560,7 @@ func TestProcessHappyPathWithToolCall(t *testing.T) {
 }
 
 func TestProcessFailsBeforeModelCallWhenConfiguredToolIsMissing(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/missing"]}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/missing"]}`,
 		respond(finalResponse))
 
 	_, err := f.svc.Process(context.Background(), request())
@@ -575,7 +576,7 @@ func TestProcessFailsBeforeModelCallWhenConfiguredToolIsMissing(t *testing.T) {
 }
 
 func TestNoToolsNeverCallsMCP(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":[]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":[]}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +594,7 @@ func TestNoToolsNeverCallsMCP(t *testing.T) {
 
 func TestModelCallCheckpointIsDurableBeforeExternalCallCompletes(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":[]}`, func(w http.ResponseWriter, _ map[string]any) error {
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":[]}`, func(w http.ResponseWriter, _ map[string]any) error {
 		close(started)
 		<-release
 		return respond(finalResponse)(w, nil)
@@ -623,7 +624,7 @@ func TestRecordAndEventsUseExportedTraceContext(t *testing.T) {
 	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
 	t.Cleanup(func() { otel.SetTracerProvider(previous); _ = provider.Shutdown(context.Background()) })
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":[]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":[]}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +657,7 @@ func TestDuplicateToolNamesRouteToSelectedServers(t *testing.T) {
 	calls := `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[` +
 		`{"id":"a","type":"function","function":{"name":"docs__search","arguments":"{\"q\":\"docs\"}"}},` +
 		`{"id":"b","type":"function","function":{"name":"code__search","arguments":"{\"q\":\"code\"}"}}]}}]}`
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search","code/search"],"max_turns":2}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search","code/search"],"max_turns":2}`,
 		respond(calls), respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
@@ -673,7 +674,7 @@ func TestDuplicateToolNamesRouteToSelectedServers(t *testing.T) {
 }
 
 func TestInvalidToolReferenceMakesNoGatewayCall(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["missing-server"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["missing-server"]}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err == nil || !strings.Contains(err.Error(), "<server>/<tool>") {
 		t.Fatalf("err = %v", err)
 	}
@@ -683,7 +684,7 @@ func TestInvalidToolReferenceMakesNoGatewayCall(t *testing.T) {
 }
 
 func TestAllowlistFiltersAndDefaultsSchema(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/noschema"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/noschema"]}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
 	}
@@ -701,7 +702,7 @@ func TestDisallowedAndInvalidToolCallsBecomeToolErrors(t *testing.T) {
 	calls := `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[` +
 		`{"id":"a","type":"function","function":{"name":"docs__delete_all","arguments":"{}"}},` +
 		`{"id":"b","type":"function","function":{"name":"docs__search","arguments":"{not json"}}]}}]}`
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(calls), respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(calls), respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +720,7 @@ func TestDisallowedAndInvalidToolCallsBecomeToolErrors(t *testing.T) {
 }
 
 func TestMaxTurnsExceeded(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(toolCallResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(toolCallResponse))
 	_, err := f.svc.Process(context.Background(), request())
 	if err == nil || !strings.Contains(err.Error(), "max_turns=2") {
 		t.Fatalf("err = %v", err)
@@ -743,7 +744,7 @@ func TestMaxTurnsExceeded(t *testing.T) {
 }
 
 func TestOneModelCallByDefault(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"]}`, respond(toolCallResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"]}`, respond(toolCallResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err == nil || !strings.Contains(err.Error(), "within its turn limit (max_turns=1)") {
 		t.Fatalf("err = %v", err)
 	}
@@ -753,7 +754,7 @@ func TestOneModelCallByDefault(t *testing.T) {
 }
 
 func TestGatewayErrorIncludesUpstreamMessage(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, func(w http.ResponseWriter, _ map[string]any) error {
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, func(w http.ResponseWriter, _ map[string]any) error {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, err := io.WriteString(w, `{"error":{"message":"upstream exploded","type":"api_error"}}`)
 		return err
@@ -781,7 +782,7 @@ func TestErrorCategoriesDistinguishGatewayAndTransport(t *testing.T) {
 }
 
 func TestMCPTransportFailurePersistsTimeline(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(toolCallResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(toolCallResponse))
 	f.mcpFailMethod = mcpToolsCall
 	_, err := f.svc.Process(context.Background(), request())
 	if err == nil || !strings.Contains(err.Error(), "502") {
@@ -797,7 +798,7 @@ func TestMCPTransportFailurePersistsTimeline(t *testing.T) {
 }
 
 func TestSuccessfulToolTextStartingWithErrorIsNotMisclassified(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(toolCallResponse), respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`, respond(toolCallResponse), respond(finalResponse))
 	f.mcpToolText = "Error: this is documentation, not a failure"
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
@@ -847,7 +848,7 @@ func TestCorrelationHeadersCarryExecutionActivityAndTurn(t *testing.T) {
 }
 
 func TestCanceledAttemptPersistsWithBackgroundContext(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := f.svc.Process(ctx, request())
@@ -881,7 +882,7 @@ func (s *failAfterStore) Put(ctx context.Context, id string, body []byte, meta M
 }
 
 func TestSuccessfulWorkWithRecordFailureLogsFailedStatus(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	store := &failAfterStore{Store: f.svc.Store}
 	f.svc.Store = store
 	var logs bytes.Buffer
@@ -903,7 +904,7 @@ func TestSuccessfulWorkWithRecordFailureLogsFailedStatus(t *testing.T) {
 }
 
 func TestStartCheckpointFailureStopsBeforeExternalCall(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, func(w http.ResponseWriter, _ map[string]any) error {
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, func(w http.ResponseWriter, _ map[string]any) error {
 		w.WriteHeader(http.StatusBadGateway)
 		_, err := io.WriteString(w, `{"error":{"message":"original model failure"}}`)
 		return err
@@ -931,7 +932,7 @@ func TestInvalidAgentRef(t *testing.T) {
 
 // TestGroupedAgentRef runs an agent that sits in a group, like intake/triage@v1.
 func TestGroupedAgentRef(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake/triage","unpack_inputs":true,"models":["m"],"tools":[]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake/triage","unpack_inputs":true,"timeout_seconds":600,"models":["m"],"tools":[]}`, respond(finalResponse))
 	req := request()
 	req.Agent = "intake/triage@v1"
 	if _, err := f.svc.Process(context.Background(), req); err != nil {
@@ -953,7 +954,7 @@ func TestDefinitionWithoutModels(t *testing.T) {
 // A version stored before max_turns names its limit max_retries: the model calls after the
 // first one. It keeps running with the same number of calls.
 func TestStoredMaxRetriesStillLimitsTheTurns(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_retries":1}`, respond(toolCallResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_retries":1}`, respond(toolCallResponse))
 	_, err := f.svc.Process(context.Background(), request())
 	if err == nil || !strings.Contains(err.Error(), "within its turn limit (max_turns=2)") {
 		t.Fatalf("err = %v", err)
@@ -989,7 +990,7 @@ func TestDiscoverToolsRoutesFactoryToToolGatewayAndExternalToMCPGateway(t *testi
 	}))
 	defer toolSrv.Close()
 
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["factory/read_trace","docs/search"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["factory/read_trace","docs/search"]}`, respond(finalResponse))
 	f.svc.ToolGatewayURL = toolSrv.URL
 	tools, routes, err := f.svc.discoverTools(context.Background(), []string{"factory/read_trace", "docs/search"})
 	if err != nil {
@@ -1018,5 +1019,44 @@ func TestDiscoverToolsRoutesFactoryToToolGatewayAndExternalToMCPGateway(t *testi
 	f.svc.ToolGatewayURL = badSrv.URL
 	if _, _, err := f.svc.discoverTools(context.Background(), []string{"factory/read_trace"}); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 		t.Fatalf("namespaces failure err = %v", err)
+	}
+}
+
+const expectedAgentTimeoutMsg = "agent intake@v1 timed out after 1s"
+
+func TestDefinitionWithoutTimeoutSeconds(t *testing.T) {
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":[]}`, respond(finalResponse))
+	_, err := f.svc.Process(context.Background(), request())
+	var app *temporal.ApplicationError
+	if !errors.As(err, &app) || app.Type() != appErrInvalidAgent || !strings.Contains(err.Error(), "timeout_seconds") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestProcessAbortsAndReportsAgentTimeout(t *testing.T) {
+	unblock := make(chan struct{})
+	defer close(unblock)
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":1,"models":["m1"],"tools":[]}`,
+		func(http.ResponseWriter, map[string]any) error {
+			select {
+			case <-unblock:
+			case <-time.After(5 * time.Second):
+			}
+			return nil
+		})
+	_, err := f.svc.Process(context.Background(), request())
+	var app *temporal.ApplicationError
+	if !errors.As(err, &app) || app.Type() != appErrAgentTimeout || app.Message() != expectedAgentTimeoutMsg {
+		t.Fatalf("err = %v", err)
+	}
+	var record RunRecord
+	if decodeErr := json.Unmarshal(f.blobs[planArtifact+".run.json"], &record); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if record.Status != statusFailed || !strings.Contains(record.Error, expectedAgentTimeoutMsg) || strings.Contains(record.Error, "context deadline exceeded") {
+		t.Fatalf("run record = status %q error %q", record.Status, record.Error)
+	}
+	if len(record.Events) != 1 || record.Events[0].Category != categoryTimeout || record.Events[0].Error != expectedAgentTimeoutMsg {
+		t.Fatalf("events = %+v", record.Events)
 	}
 }

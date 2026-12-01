@@ -120,6 +120,12 @@ func teamEnv(t *testing.T, definitions []Definition, turn func(ctx context.Conte
 	a := &Activities{
 		Store: store, LoadDefinitions: func() ([]Definition, error) { return definitions, nil },
 		DescribeAgent: func(_ context.Context, ref string) string { return "about " + ref },
+		LoadAgentSettings: func(_ context.Context, ref string) (AgentExecutionSettings, error) {
+			if ref == "demo/coder@v1" {
+				return AgentExecutionSettings{TimeoutSeconds: 900}, nil
+			}
+			return AgentExecutionSettings{TimeoutSeconds: 600}, nil
+		},
 	}
 	f := &fakeMembers{a: a, turns: map[string]int{}}
 	env.RegisterActivity(a)
@@ -239,6 +245,26 @@ func TestTeamRunsAgentAndWorkflowMembersUntilTheLeadFinishes(t *testing.T) {
 	}
 	if f.turns["coder"] != 1 {
 		t.Errorf("turns %v", f.turns)
+	}
+}
+
+func TestTeamTurnCarriesPerAgentTimeoutSeconds(t *testing.T) {
+	seen := map[string]int{}
+	var mu sync.Mutex
+	env, store, _ := teamEnv(t, []Definition{echoWorkflow}, func(ctx context.Context, f *fakeMembers, req *TeamTurnRequest) error {
+		mu.Lock()
+		seen[req.Agent] = req.TimeoutSeconds
+		mu.Unlock()
+		return cooperative(ctx, f, req)
+	})
+	_ = store.Put(context.Background(), "runs/t-timeouts/input", []byte("Build a parser."), Meta{})
+	def := Definition{Name: "solo", Steps: []Step{teamStep()}}
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "t-timeouts", Definition: def, Inputs: runInput("runs/t-timeouts/input")}))
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if seen["demo/lead@v1"] != 600 || seen["demo/coder@v1"] != 900 {
+		t.Fatalf("per-agent timeout_seconds = %+v", seen)
 	}
 }
 

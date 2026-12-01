@@ -101,6 +101,9 @@ func validate(d *Definition, limits *OperationalLimits) error {
 			if !agentRefPattern.MatchString(s.Agent) {
 				return fmt.Errorf("workflow %q: step %q needs an agent such as intake@v1", d.Name, s.ID)
 			}
+			if s.Timeout != "" {
+				return fmt.Errorf("workflow %q: agent step %q sets timeout, which is configured on the agent definition", d.Name, s.ID)
+			}
 		case InteractiveService:
 			// "files" and "chats" are the folders of a session, so a session of that name
 			// would overlap another session's folders.

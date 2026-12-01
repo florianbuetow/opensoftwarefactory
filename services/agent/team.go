@@ -27,6 +27,7 @@ type TeamTurnRequest struct {
 	Skills  map[string]string `json:"skills,omitempty"`
 	// DevPod is the run's dev pod; empty when the run has none.
 	DevPod                    string `json:"dev_pod,omitempty"`
+	TimeoutSeconds            int    `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int    `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -362,6 +363,8 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	if err != nil {
 		return result, err
 	}
+	turnCtx, cancelTimeout := withAgentTimeout(ctx, ref, req.TimeoutSeconds, def.TimeoutSeconds)
+	defer cancelTimeout()
 	history.Model, history.Temperature = def.Models[0], def.Temperature
 	turn := chatLog{Messages: history.Messages, Events: history.Events}
 	firstTurn := len(turn.Messages) == 0
@@ -417,7 +420,7 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		return result, saveErr
 	}
 
-	turnCtx := withTeamTurnTools(withDevPod(ctx, req.DevPod, ref, req.TraceID), req.Team, req.Member, s.Settings.TeamRefusedSendsLimit)
+	turnCtx = withTeamTurnTools(withDevPod(turnCtx, req.DevPod, ref, req.TraceID), req.Team, req.Member, s.Settings.TeamRefusedSendsLimit)
 	turnCtx = withSkills(turnCtx, req.Skills, req.SkillScriptTimeoutSeconds)
 	reply, err := s.chatTurn(turnCtx, ref, &def, &turn, log)
 	if reason, ok := blockedReason(turnCtx); ok {
@@ -434,7 +437,7 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		log.Warn("team turn used its model-call budget", "detail", err.Error())
 		reply = lastAssistantText(turn.Messages[before:])
 	case err != nil:
-		return result, err
+		return result, agentActivityError(turnCtx, err)
 	}
 	if req.Member != team.Lead {
 		// A member's last answer is its reply.
@@ -447,8 +450,8 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 				}
 			}
 		}
-		if err := s.sendFinalAnswer(ctx, req, &def, answerable, turn.Messages[before:], reply, log); err != nil {
-			return result, err
+		if err := s.sendFinalAnswer(turnCtx, req, &def, answerable, turn.Messages[before:], reply, log); err != nil {
+			return result, agentActivityError(turnCtx, err)
 		}
 	}
 	return result, nil

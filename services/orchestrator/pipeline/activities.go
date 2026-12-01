@@ -153,6 +153,7 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 // AgentExecutionSettings are the agent settings that must be fixed for one node execution.
 type AgentExecutionSettings struct {
 	Skills                    map[string]string `json:"skills,omitempty"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 

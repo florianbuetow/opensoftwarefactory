@@ -6,5 +6,6 @@
   "models": ["qwen3-0.6b-mlx"],
   "effort": "none",
   "tools": [],
-  "max_turns": 1
+  "max_turns": 1,
+  "timeout_seconds": 600
 }

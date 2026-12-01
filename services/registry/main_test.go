@@ -146,7 +146,7 @@ func newTestSkillRegistry(t *testing.T, seed string) (*httptest.Server, *fakeBlo
 }
 
 // demoFiles is a valid agent version for the tests that only need an entry to exist.
-const demoFiles = `{"files":{"systemprompt.md":"x","agent.json":{"a":1,"unpack_inputs":true}}}`
+const demoFiles = `{"files":{"systemprompt.md":"x","agent.json":{"a":1,"unpack_inputs":true,"timeout_seconds":600}}}`
 
 func call(t *testing.T, method, url, body string, headers map[string]string) (status int, response string) {
 	t.Helper()
@@ -176,7 +176,7 @@ func TestCreateListAndReadVersions(t *testing.T) {
 	if code, body := call(t, http.MethodGet, srv.URL+"/agents", "", nil); code != http.StatusOK || body != "{\"entries\":[]}\n" {
 		t.Fatalf("empty registry %d %s", code, body)
 	}
-	first := `{"files":{"systemprompt.md":"# Intake\nBe brief.","agent.json":{"unpack_inputs":true,"models":["m"],"tools":[]}}}`
+	first := `{"files":{"systemprompt.md":"# Intake\nBe brief.","agent.json":{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"tools":[]}}}`
 	code, body := call(t, http.MethodPost, srv.URL+"/agents/intake", first, map[string]string{"X-Creator": "flo"})
 	if code != http.StatusCreated || !strings.Contains(body, `"version":"v1"`) {
 		t.Fatalf("create %d %s", code, body)
@@ -187,7 +187,7 @@ func TestCreateListAndReadVersions(t *testing.T) {
 	if !strings.Contains(string(blobs.data["agents/intake/v1/agent.json"]), "\"models\": [") {
 		t.Fatalf("json not indented: %q", blobs.data["agents/intake/v1/agent.json"])
 	}
-	second := `{"files":{"systemprompt.md":"# Intake v2","agent.json":{"unpack_inputs":true,"models":["m2"]}}}`
+	second := `{"files":{"systemprompt.md":"# Intake v2","agent.json":{"unpack_inputs":true,"timeout_seconds":600,"models":["m2"]}}}`
 	if code, body = call(t, http.MethodPost, srv.URL+"/agents/intake", second, nil); code != http.StatusCreated || !strings.Contains(body, `"version":"v2"`) {
 		t.Fatalf("second version %d %s", code, body)
 	}
@@ -239,7 +239,7 @@ func TestAgentPolicyReferencesAreValidatedBeforeVersionWrite(t *testing.T) {
 	})
 	srv, blobs := newTestRegistryWithPolicies(t, policies)
 	body := func(prompt string) string {
-		data, _ := json.Marshal(map[string]any{"files": map[string]any{"systemprompt.md": prompt, "agent.json": map[string]any{"models": []string{"m"}, "unpack_inputs": true}}})
+		data, _ := json.Marshal(map[string]any{"files": map[string]any{"systemprompt.md": prompt, "agent.json": map[string]any{"models": []string{"m"}, "unpack_inputs": true, "timeout_seconds": 600}}})
 		return string(data)
 	}
 	stored := "Before\n{{policy::security/review}}\n{{policy::security/review}}\nAfter"
@@ -314,7 +314,7 @@ func TestCreateRequiresUnpackInputs(t *testing.T) {
 	if len(blobs.data) != 0 {
 		t.Fatalf("a refused version was stored: %v", blobs.data)
 	}
-	for i, agentJSON := range []string{`{"models":["m"],"unpack_inputs":true}`, `{"models":["m"],"unpack_inputs":false}`} {
+	for i, agentJSON := range []string{`{"models":["m"],"unpack_inputs":true,"timeout_seconds":600}`, `{"models":["m"],"unpack_inputs":false,"timeout_seconds":600}`} {
 		if code, body := post(agentJSON); code != http.StatusCreated {
 			t.Fatalf("%s: %d %s", agentJSON, code, body)
 		}
@@ -325,17 +325,18 @@ func TestCreateRequiresUnpackInputs(t *testing.T) {
 	}
 }
 
-func TestCreateValidatesModelSettings(t *testing.T) {
+func TestCreateRequiresTimeoutSeconds(t *testing.T) {
 	srv, blobs := newTestRegistry(t, "")
 	post := func(agentJSON string) (int, string) {
 		return call(t, http.MethodPost, srv.URL+"/agents/intake", `{"files":{"systemprompt.md":"x","agent.json":`+agentJSON+`}}`, nil)
 	}
 	for name, test := range map[string]struct{ agentJSON, want string }{
-		"temperature string":   {`{"unpack_inputs":true,"models":["m"],"temperature":"0.2"}`, "temperature must be a number from 0 to 2"},
-		"temperature bool":     {`{"unpack_inputs":true,"models":["m"],"temperature":true}`, "temperature must be a number from 0 to 2"},
-		"temperature null":     {`{"unpack_inputs":true,"models":["m"],"temperature":null}`, "temperature must be a number from 0 to 2"},
-		"temperature negative": {`{"unpack_inputs":true,"models":["m"],"temperature":-0.1}`, "temperature must be a number from 0 to 2"},
-		"temperature too high": {`{"unpack_inputs":true,"models":["m"],"temperature":2.01}`, "temperature must be a number from 0 to 2"},
+		"missing":  {`{"models":["m"],"unpack_inputs":true}`, "agent.json: timeout_seconds is required and must be a positive integer"},
+		"zero":     {`{"models":["m"],"unpack_inputs":true,"timeout_seconds":0}`, "agent.json: timeout_seconds must be a positive integer, got 0"},
+		"negative": {`{"models":["m"],"unpack_inputs":true,"timeout_seconds":-5}`, "agent.json: timeout_seconds must be a positive integer, got -5"},
+		"float":    {`{"models":["m"],"unpack_inputs":true,"timeout_seconds":1.5}`, "agent.json: timeout_seconds must be a positive integer, got 1.5"},
+		"string":   {`{"models":["m"],"unpack_inputs":true,"timeout_seconds":"60"}`, `agent.json: timeout_seconds must be a positive integer, got \"60\"`},
+		"null":     {`{"models":["m"],"unpack_inputs":true,"timeout_seconds":null}`, "agent.json: timeout_seconds must be a positive integer, got null"},
 	} {
 		if code, body := post(test.agentJSON); code != http.StatusUnprocessableEntity || !strings.Contains(body, test.want) {
 			t.Errorf("%s: %d %s", name, code, body)
@@ -344,16 +345,43 @@ func TestCreateValidatesModelSettings(t *testing.T) {
 	if len(blobs.data) != 0 {
 		t.Fatalf("a refused version was stored: %v", blobs.data)
 	}
-	if code, body := post(`{"unpack_inputs":true,"models":["m"],"temperature":0.2}`); code != http.StatusCreated {
+	if code, body := post(`{"models":["m"],"unpack_inputs":true,"timeout_seconds":300}`); code != http.StatusCreated {
+		t.Fatalf("valid timeout_seconds: %d %s", code, body)
+	}
+	if stored := string(blobs.data["agents/intake/v1/agent.json"]); !strings.Contains(stored, `"timeout_seconds": 300`) {
+		t.Fatalf("the setting was not stored as given: %q", stored)
+	}
+}
+
+func TestCreateValidatesModelSettings(t *testing.T) {
+	srv, blobs := newTestRegistry(t, "")
+	post := func(agentJSON string) (int, string) {
+		return call(t, http.MethodPost, srv.URL+"/agents/intake", `{"files":{"systemprompt.md":"x","agent.json":`+agentJSON+`}}`, nil)
+	}
+	for name, test := range map[string]struct{ agentJSON, want string }{
+		"temperature string":   {`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":"0.2"}`, "temperature must be a number from 0 to 2"},
+		"temperature bool":     {`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":true}`, "temperature must be a number from 0 to 2"},
+		"temperature null":     {`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":null}`, "temperature must be a number from 0 to 2"},
+		"temperature negative": {`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":-0.1}`, "temperature must be a number from 0 to 2"},
+		"temperature too high": {`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":2.01}`, "temperature must be a number from 0 to 2"},
+	} {
+		if code, body := post(test.agentJSON); code != http.StatusUnprocessableEntity || !strings.Contains(body, test.want) {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	if len(blobs.data) != 0 {
+		t.Fatalf("a refused version was stored: %v", blobs.data)
+	}
+	if code, body := post(`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":0.2}`); code != http.StatusCreated {
 		t.Fatalf("valid settings: %d %s", code, body)
 	}
 	if stored := string(blobs.data["agents/intake/v1/agent.json"]); !strings.Contains(stored, `"temperature": 0.2`) {
 		t.Fatalf("the temperature was not stored as given: %q", stored)
 	}
 	for name, agentJSON := range map[string]string{
-		"lower bound": `{"unpack_inputs":true,"models":["m"],"temperature":0}`,
-		"upper bound": `{"unpack_inputs":true,"models":["m"],"temperature":2}`,
-		"neither":     `{"unpack_inputs":true,"models":["m"]}`,
+		"lower bound": `{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":0}`,
+		"upper bound": `{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"temperature":2}`,
+		"neither":     `{"unpack_inputs":true,"timeout_seconds":600,"models":["m"]}`,
 	} {
 		if code, body := post(agentJSON); code != http.StatusCreated {
 			t.Errorf("%s: %d %s", name, code, body)
@@ -376,7 +404,7 @@ func TestCreateValidatesCommands(t *testing.T) {
 		"blank item":   `["  "]`,
 		"nested lists": `[["git status"]]`,
 	} {
-		code, body := post(`{"unpack_inputs":true,"models":["m"],"commands":` + commands + `}`)
+		code, body := post(`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"commands":` + commands + `}`)
 		if code != http.StatusUnprocessableEntity || !strings.Contains(body, "agent.json: commands must be a list of non-empty strings, got") {
 			t.Errorf("%s: %d %s", name, code, body)
 		}
@@ -384,15 +412,15 @@ func TestCreateValidatesCommands(t *testing.T) {
 	if len(blobs.data) != 0 {
 		t.Fatalf("a refused version was stored: %v", blobs.data)
 	}
-	if code, body := post(`{"unpack_inputs":true,"models":["m"],"commands":["./verify.sh","git commit *"]}`); code != http.StatusCreated {
+	if code, body := post(`{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"commands":["./verify.sh","git commit *"]}`); code != http.StatusCreated {
 		t.Fatalf("valid commands: %d %s", code, body)
 	}
 	if stored := string(blobs.data["agents/intake/v1/agent.json"]); !strings.Contains(stored, `"git commit *"`) {
 		t.Fatalf("the commands were not stored as given: %q", stored)
 	}
 	for name, agentJSON := range map[string]string{
-		"empty list": `{"unpack_inputs":true,"models":["m"],"commands":[]}`,
-		"missing":    `{"unpack_inputs":true,"models":["m"]}`,
+		"empty list": `{"unpack_inputs":true,"timeout_seconds":600,"models":["m"],"commands":[]}`,
+		"missing":    `{"unpack_inputs":true,"timeout_seconds":600,"models":["m"]}`,
 	} {
 		if code, body := post(agentJSON); code != http.StatusCreated {
 			t.Errorf("%s: %d %s", name, code, body)
@@ -410,7 +438,7 @@ func TestSeedStoresMissingVersionsOnly(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "systemprompt.md"), []byte("prompt "+v), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(`{"models":["m"]}`), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(`{"models":["m"],"timeout_seconds":600}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -693,6 +721,7 @@ func TestAgentSkillReferencesArePinnedUniqueAndExist(t *testing.T) {
 	t.Cleanup(srv.Close)
 	post := func(agent map[string]any) (int, string) {
 		agent["unpack_inputs"] = true
+		agent["timeout_seconds"] = 600
 		body, _ := json.Marshal(map[string]any{"files": map[string]any{"systemprompt.md": "prompt", "agent.json": agent}})
 		return call(t, http.MethodPost, srv.URL+"/agents/coder", string(body), nil)
 	}
@@ -717,8 +746,8 @@ func TestAgentSkillReferencesArePinnedUniqueAndExist(t *testing.T) {
 
 func TestVersionPreconditionsForAgentsAndSkills(t *testing.T) {
 	srv, _ := newTestRegistry(t, "")
-	agentBody := `{"files":{"systemprompt.md":"v1 prompt","agent.json":{"unpack_inputs":true}}}`
-	agentV2 := `{"files":{"systemprompt.md":"v2 prompt","agent.json":{"unpack_inputs":false}}}`
+	agentBody := `{"files":{"systemprompt.md":"v1 prompt","agent.json":{"unpack_inputs":true,"timeout_seconds":600}}}`
+	agentV2 := `{"files":{"systemprompt.md":"v2 prompt","agent.json":{"unpack_inputs":false,"timeout_seconds":600}}}`
 
 	// Invalid query parameters are refused with 400.
 	for _, query := range []string{"?create=maybe", "?create=true&base_version=v1", "?base_version=latest", "?base_version=v0", "?base_version=1"} {

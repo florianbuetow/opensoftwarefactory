@@ -157,7 +157,7 @@ func TestAgentStepsCarryThePinnedAgent(t *testing.T) {
 	registerExecutionLifecycle(env)
 	var got StepRequest
 	env.RegisterActivityWithOptions(func(context.Context, ResolveAgentSettingsRequest) (AgentExecutionSettings, error) {
-		return AgentExecutionSettings{Skills: map[string]string{"git": "v3"}, SkillScriptTimeoutSeconds: 300}, nil
+		return AgentExecutionSettings{Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 420, SkillScriptTimeoutSeconds: 300}, nil
 	}, activity.RegisterOptions{Name: ResolveAgentSettingsActivity})
 	env.RegisterActivityWithOptions(func(_ context.Context, req StepRequest) (StepResult, error) {
 		got = req
@@ -168,8 +168,23 @@ func TestAgentStepsCarryThePinnedAgent(t *testing.T) {
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
-	if got.Agent != "intake@v2" || got.OutputArtifact != "runs/t4/intake" || got.Skills["git"] != "v3" || got.SkillScriptTimeoutSeconds != 300 {
+	if got.Agent != "intake@v2" || got.OutputArtifact != "runs/t4/intake" || got.Skills["git"] != "v3" || got.TimeoutSeconds != 420 || got.SkillScriptTimeoutSeconds != 300 {
 		t.Fatalf("request %+v", got)
+	}
+}
+
+func TestAgentStepFailsFastWithoutTimeoutSeconds(t *testing.T) {
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	registerExecutionLifecycle(env)
+	env.RegisterActivityWithOptions(func(context.Context, ResolveAgentSettingsRequest) (AgentExecutionSettings, error) {
+		return AgentExecutionSettings{}, nil
+	}, activity.RegisterOptions{Name: ResolveAgentSettingsActivity})
+	def := Definition{Name: "w", Steps: []Step{{ID: "intake", Service: AgentService, Agent: "intake@v2"}}}
+	env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: "no-timeout", Definition: def, Inputs: runInput("runs/no-timeout/input")}))
+	var appErr *temporal.ApplicationError
+	if err := env.GetWorkflowError(); !errors.As(err, &appErr) || appErr.Type() != "InvalidAgent" || !strings.Contains(err.Error(), "timeout_seconds") {
+		t.Fatalf("error %v", err)
 	}
 }
 
@@ -333,9 +348,9 @@ func TestInteractiveStepWaitsForACompletionAndHandsOnTheChosenFile(t *testing.T)
 	}
 	env.RegisterActivity(&Activities{Store: store, LoadAgentSettings: func(_ context.Context, ref string) (AgentExecutionSettings, error) {
 		if ref == triageAgentRef {
-			return AgentExecutionSettings{Skills: map[string]string{"triage": "v2"}, SkillScriptTimeoutSeconds: 45}, nil
+			return AgentExecutionSettings{Skills: map[string]string{"triage": "v2"}, TimeoutSeconds: 420, SkillScriptTimeoutSeconds: 45}, nil
 		}
-		return AgentExecutionSettings{}, nil
+		return AgentExecutionSettings{TimeoutSeconds: 600}, nil
 	}})
 	var published StepRequest
 	env.RegisterActivityWithOptions(func(_ context.Context, req StepRequest) (StepResult, error) {
@@ -356,7 +371,7 @@ func TestInteractiveStepWaitsForACompletionAndHandsOnTheChosenFile(t *testing.T)
 			show(p.Inputs) != "draft=runs/t11/draft#1" || p.Artifact != sessionArtifact || p.Session != session {
 			t.Errorf("session %+v", p)
 		}
-		if p.Skills["triage"] != "v2" || p.SkillScriptTimeoutSeconds != 45 || p.AgentSettings[triageAgentRef].Skills["triage"] != "v2" {
+		if p.Skills["triage"] != "v2" || p.TimeoutSeconds != 420 || p.SkillScriptTimeoutSeconds != 45 || p.AgentSettings[triageAgentRef].Skills["triage"] != "v2" || p.AgentSettings[triageAgentRef].TimeoutSeconds != 420 {
 			t.Errorf("session settings %+v", p)
 		}
 		if string(store[session+"/files/input-draft.json"]) != `{"title":"draft"}` {
@@ -653,6 +668,7 @@ func TestValidate(t *testing.T) {
 		"self reliance":  {Name: "w", Steps: []Step{{ID: "a", Service: "s", DependsOn: []string{"a"}}}},
 		"agent no ref":   {Name: "w", Steps: []Step{{ID: "a", Service: AgentService}}},
 		"agent bad ref":  {Name: "w", Steps: []Step{{ID: "a", Service: AgentService, Agent: "intake"}}},
+		"agent timeout":  {Name: "w", Steps: []Step{{ID: "a", Service: AgentService, Agent: triageAgentRef, Timeout: "30s"}}},
 		"route no dep":   {Name: "w", Steps: []Step{{ID: "r", Service: RouteService}}},
 		"route two deps": {Name: "w", Steps: []Step{{ID: "a", Service: "s"}, {ID: "b", Service: "s"}, {ID: "r", Service: RouteService, DependsOn: []string{"a", "b"}}}},
 		"after route":    {Name: "w", Steps: []Step{{ID: "a", Service: "s"}, {ID: "r", Service: RouteService, DependsOn: []string{"a"}}, {ID: "z", Service: "s", DependsOn: []string{"r"}}}},
@@ -745,9 +761,9 @@ func TestStepTimeoutDefaults(t *testing.T) {
 		step Step
 		want time.Duration
 	}{
-		{Step{ID: "a", Service: "agent"}, 2 * time.Minute},
+		{Step{ID: "a", Service: "agent"}, 0},
 		{Step{ID: "b", Service: "build"}, 10 * time.Minute},
-		{Step{ID: "c", Service: "agent", Timeout: "30s"}, 30 * time.Second},
+		{Step{ID: "c", Service: "build", Timeout: "30s"}, 30 * time.Second},
 	} {
 		got, err := c.step.StartToCloseWithLimits(new(testOperationalLimits()))
 		if err != nil || got != c.want {

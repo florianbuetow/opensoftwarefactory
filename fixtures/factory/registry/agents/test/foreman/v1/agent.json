@@ -11,5 +11,6 @@
     "factory/send_message",
     "factory/finish_team"
   ],
-  "max_turns": 4
+  "max_turns": 4,
+  "timeout_seconds": 600
 }

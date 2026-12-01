@@ -1019,6 +1019,7 @@ test("a step that changes its kind to or from merge and batch drops the fields o
   const ui = page();
   fan(ui);
   await ui.open("/fan/a");
+  await change(ui, "service", "custom");
   await change(ui, "timeout", "5m");
   await change(ui, "service", "batch");
   assert.equal(find(ui.byId("inspector"), (n) => n.tag === "h2").textContent, "Batch");
@@ -1181,10 +1182,13 @@ test("a step that changes its kind to or from the dev pod kinds drops the fields
   await ui.open("/ship/pod");
   await change(ui, "service", "agent");
   await ui.open("/ship/build");
+  await change(ui, "service", "custom");
   await change(ui, "timeout", "5m");
   await change(ui, "service", "command");
   assert.equal(panelField(ui, "timeout").value, "5m", "the field both kinds have stays");
   await ui.open("/ship/verify");
+  await change(ui, "service", "agent");
+  assert.equal(panelField(ui, "timeout"), undefined);
   await change(ui, "service", "devpod-stop");
   await saveNow(ui);
   assert.deepEqual(storedStep(ui, "pod"), { id: "pod", service: "agent", position: { x: 0, y: 40 } });

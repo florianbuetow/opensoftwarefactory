@@ -406,7 +406,7 @@ func TestStartRunWritesMetadata(t *testing.T) {
 		case "demo/coder@v1":
 			return AgentSettings{
 				Model: "qwen3.5-9b-mlx", Effort: "low", Temperature: &temperature, Tools: []string{"factory/send_message"}, MaxTurns: 10,
-				Skills: map[string]string{"git": "v3"}, SkillScriptTimeoutSeconds: 300,
+				Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 600, SkillScriptTimeoutSeconds: 300,
 			}, nil
 		case "demo/triage@v1":
 			return AgentSettings{}, errors.New("the agent registry does not know this agent")
@@ -450,7 +450,7 @@ func TestStartRunWritesMetadata(t *testing.T) {
 		t.Fatalf("agents %v", meta.Agents)
 	}
 	coder, _ := json.Marshal(meta.Agents["demo/coder@v1"])
-	if string(coder) != `{"effort":"low","max_turns":10,"model":"qwen3.5-9b-mlx","skill_script_timeout_seconds":300,"skills":{"git":"v3"},"temperature":0.2,"tools":["factory/send_message"]}` {
+	if string(coder) != `{"effort":"low","max_turns":10,"model":"qwen3.5-9b-mlx","skill_script_timeout_seconds":300,"skills":{"git":"v3"},"temperature":0.2,"timeout_seconds":600,"tools":["factory/send_message"]}` {
 		t.Errorf("coder %s", coder)
 	}
 	// Temperature is left out when the agent sets none.
@@ -514,13 +514,15 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/agents/demo/coder/v1":
-			_, _ = w.Write([]byte(`{"files":{"agent.json":{"description":"Writes code.","models":["first","second"],"effort":"low","temperature":0,"tools":["factory/send_message"],"max_retries":10,"skills":["git@v3"],"skill_script_timeout_seconds":300}}}`))
+			_, _ = w.Write([]byte(`{"files":{"agent.json":{"description":"Writes code.","models":["first","second"],"effort":"low","temperature":0,"tools":["factory/send_message"],"max_retries":10,"skills":["git@v3"],"timeout_seconds":600,"skill_script_timeout_seconds":300}}}`))
 		case "/skills/git/v3":
 			_, _ = w.Write([]byte(`{"files":{"SKILL.md":"---\nname: git\ndescription: Git procedures\n---\n"}}`))
 		case "/agents/plain/v2":
-			_, _ = w.Write([]byte(`{"files":{"agent.json":{"models":["only"]}}}`))
+			_, _ = w.Write([]byte(`{"files":{"agent.json":{"models":["only"],"timeout_seconds":120}}}`))
 		case "/agents/missing-skill/v1":
-			_, _ = w.Write([]byte(`{"files":{"agent.json":{"skills":["gone@v9"]}}}`))
+			_, _ = w.Write([]byte(`{"files":{"agent.json":{"skills":["gone@v9"],"timeout_seconds":120}}}`))
+		case "/agents/no-timeout/v1":
+			_, _ = w.Write([]byte(`{"files":{"agent.json":{"models":["only"]}}}`))
 		case "/agents/broken/v1":
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
@@ -538,15 +540,15 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	}
 	// A temperature of 0 is set, so it is recorded.
 	data, _ := json.Marshal(coder)
-	if string(data) != `{"model":"first","effort":"low","temperature":0,"skills":{"git":"v3"},"tools":["factory/send_message"],"max_turns":11,"skill_script_timeout_seconds":300}` {
+	if string(data) != `{"model":"first","effort":"low","temperature":0,"skills":{"git":"v3"},"tools":["factory/send_message"],"max_turns":11,"timeout_seconds":600,"skill_script_timeout_seconds":300}` {
 		t.Errorf("coder %s", data)
 	}
 	plain, err := agents.settings(ctx, "plain@v2")
 	data, _ = json.Marshal(plain)
-	if err != nil || string(data) != `{"model":"only","effort":"","tools":[],"max_turns":1}` {
+	if err != nil || string(data) != `{"model":"only","effort":"","tools":[],"max_turns":1,"timeout_seconds":120}` {
 		t.Errorf("plain %s %v", data, err)
 	}
-	for ref, want := range map[string]string{"gone@v1": "does not know", "broken@v1": "500", "unpinned": "not pinned"} {
+	for ref, want := range map[string]string{"gone@v1": "does not know", "broken@v1": "500", "unpinned": "not pinned", "no-timeout@v1": "timeout_seconds"} {
 		if _, err = agents.settings(ctx, ref); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", ref, err)
 		}

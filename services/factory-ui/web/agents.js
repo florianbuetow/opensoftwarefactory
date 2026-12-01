@@ -152,6 +152,7 @@ function agentFields(area, areas = {}) {
   const policies = h("button", { type: "button", className: "agent-policy-picker-trigger", "aria-haspopup": "dialog" }, "No policies");
   const skills = h("button", { type: "button", "aria-haspopup": "dialog" }, "No skills");
   const scriptTimeout = h("input", { inputMode: "numeric", autocomplete: "off", placeholder: "180" });
+  const timeoutSeconds = h("input", { inputMode: "numeric", autocomplete: "off", placeholder: "600" });
   const selectedSkills = (config) => Array.isArray(config?.skills) ? config.skills.filter((ref) => typeof ref === "string") : [];
   skills.onclick = () => chooseAgentSkills(selectedSkills(read()), (refs) => {
     write((config) => { if (refs.length) config.skills = refs; else delete config.skills; });
@@ -209,7 +210,7 @@ function agentFields(area, areas = {}) {
   const box = h("div", { className: "file-fields" });
   function refresh() {
     const d = read();
-    for (const c of [model, effort, temperature, turns, tools, policies, skills, scriptTimeout, unpack, commands, ...texts]) { c.disabled = !d; c.title = d ? "" : "Needs valid JSON in agent.json"; }
+    for (const c of [model, effort, temperature, turns, tools, policies, skills, scriptTimeout, timeoutSeconds, unpack, commands, ...texts]) { c.disabled = !d; c.title = d ? "" : "Needs valid JSON in agent.json"; }
     if (!d) return;
     renderModel(Array.isArray(d.models) ? d.models[0] || "" : "");
     renderEffort(typeof d.effort === "string" ? d.effort : "");
@@ -224,6 +225,7 @@ function agentFields(area, areas = {}) {
     skills.textContent = skillRefs.length ? `${skillRefs.length} skill${skillRefs.length === 1 ? "" : "s"} selected` : "No skills";
     skills.title = skillRefs.join("\n");
     if (document.activeElement !== scriptTimeout) scriptTimeout.value = d.skill_script_timeout_seconds ?? "";
+    if (document.activeElement !== timeoutSeconds) timeoutSeconds.value = d.timeout_seconds ?? "";
     unpack.checked = d.unpack_inputs === true;
     if (document.activeElement !== description) description.value = d.description ?? "";
     if (document.activeElement !== commands) { commands.value = commandLines(d.commands).join("\n"); growCommands(); }
@@ -244,6 +246,11 @@ function agentFields(area, areas = {}) {
     if (!scriptTimeout.value.trim()) delete d.skill_script_timeout_seconds;
     else d.skill_script_timeout_seconds = /^\d+$/.test(scriptTimeout.value) && Number.isSafeInteger(Number(scriptTimeout.value))
       ? Number(scriptTimeout.value) : scriptTimeout.value;
+  }));
+  timeoutSeconds.addEventListener("input", () => write((d) => {
+    if (!timeoutSeconds.value.trim()) delete d.timeout_seconds;
+    else d.timeout_seconds = /^\d+$/.test(timeoutSeconds.value) && Number.isSafeInteger(Number(timeoutSeconds.value))
+      ? Number(timeoutSeconds.value) : timeoutSeconds.value;
   }));
   description.addEventListener("input", () => write((d) => { d.description = description.value; }));
   unpack.addEventListener("change", () => write((d) => { d.unpack_inputs = unpack.checked; }));
@@ -428,6 +435,7 @@ function agentFields(area, areas = {}) {
       field("Script timeout", scriptTimeout, "Time limit for each skill script, in seconds", "skill-script-timeout", h("span", { "aria-hidden": "true" }, "s"))),
     group("Purpose and input",
       field("Description", description, "What the agent is for, in a few words", "description"),
+      field("Timeout", timeoutSeconds, "Time limit for one attempt or turn, in seconds", "timeout-seconds", h("span", { "aria-hidden": "true" }, "s")),
       unpackField),
     group("Dev pod", commandsField),
   );
@@ -463,6 +471,7 @@ registryTab({
         effort: "medium",
         tools: [],
         max_turns: 10,
+        timeout_seconds: 600,
         unpack_inputs: true,
       }, null, 2),
     },

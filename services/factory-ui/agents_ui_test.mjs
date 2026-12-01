@@ -243,7 +243,22 @@ test("Unpack inputs is a tickbox bound to the boolean unpack_inputs in agent.jso
   area.events.input();
   assert.equal(unpack.checked, false, "only the boolean true ticks it");
   // A new agent starts with true.
-  assert.match(source, /max_turns: 10,\n        unpack_inputs: true,\n      \}, null, 2\)/);
+  assert.match(source, /max_turns: 10,\n        timeout_seconds: 600,\n        unpack_inputs: true,\n      \}, null, 2\)/);
+});
+
+test("Timeout binds to timeout_seconds in agent.json", async () => {
+  const { context, nodes, area } = setup();
+  await settle();
+  const timeout = nodes.find((node) => node.id === "agent-timeout-seconds");
+  assert.ok(timeout, "the Timeout field is in the form");
+  assert.equal(timeout.props.placeholder, "600");
+  timeout.value = "900";
+  timeout.events.input();
+  assert.equal(JSON.parse(area.value).timeout_seconds, 900);
+  context.document.activeElement = null;
+  area.value = JSON.stringify({ models: ["local"], timeout_seconds: 300 });
+  area.events.input();
+  assert.equal(String(timeout.value), "300");
 });
 
 test("the agent's limit is Max turns, stored as max_turns", () => {

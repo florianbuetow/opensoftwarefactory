@@ -21,7 +21,7 @@ func TestDevPodNoteOnlyRequestsAllowedCommits(t *testing.T) {
 	}
 }
 
-const devPodAgentJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"max_turns":6,
+const devPodAgentJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"max_turns":6,
 	"tools":["devpod/read_file","devpod/push_branch","devpod/report_blocked","factory/send_message"],
 	"commands":["./verify.sh","git add *","git commit *"]}`
 
@@ -534,7 +534,7 @@ func TestStepRequestReadsTheItemKind(t *testing.T) {
 }
 
 func TestFirstMessageRendersARejection(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), rejectionRequest(f)); err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func TestFirstMessageRendersARejection(t *testing.T) {
 }
 
 func TestFirstMessageRendersARejectionRecordItCannotRead(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	req := rejectionRequest(f)
 	f.blobs["runs/t1/review.1"] = []byte("Too long.")
 	req.Inputs = req.Inputs[1:2]
@@ -564,7 +564,7 @@ func TestFirstMessageRendersARejectionRecordItCannotRead(t *testing.T) {
 }
 
 func TestFirstMessageListsARejectionWithoutUnpacking(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":false,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":false,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	req := rejectionRequest(f)
 	// The artifacts are not read, so they do not have to exist.
 	delete(f.blobs, "runs/t1/review.1")

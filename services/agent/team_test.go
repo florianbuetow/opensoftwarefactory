@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"go.temporal.io/sdk/temporal"
 )
 
 const (
@@ -202,7 +206,7 @@ func TestTeamTurnLaterTurnDeliversOnlyNewMessages(t *testing.T) {
 }
 
 func TestTeamTurnToolRoundCountsModelCalls(t *testing.T) {
-	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`,
+	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`,
 		respond(toolCallResponse), respond(finalResponse))
 	res, err := f.svc.TeamTurn(context.Background(), leadTurn())
 	if err != nil || res.ModelCalls != 2 {
@@ -222,7 +226,7 @@ func TestTeamTurnToolRoundCountsModelCalls(t *testing.T) {
 }
 
 func TestTeamTurnBudgetEndsTheTurnAndKeepsTheMarkers(t *testing.T) {
-	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":1}`,
+	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":1}`,
 		respond(toolCallResponse))
 	res, err := f.svc.TeamTurn(context.Background(), leadTurn())
 	if err != nil || res.ModelCalls != 1 {
@@ -288,7 +292,7 @@ func TestTeamTurnRefusesInvalidRequests(t *testing.T) {
 }
 
 const (
-	teamToolsJSON    = `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["factory/send_message"],"max_turns":2}`
+	teamToolsJSON    = `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["factory/send_message"],"max_turns":2}`
 	sendCallResponse = `{"choices":[{"message":{"role":"assistant","content":"I report now.","tool_calls":[{"id":"call_s","type":"function","function":{"name":"factory__send_message","arguments":"{\"team\":\"teams/t1/build\",\"member\":\"coder\",\"channel\":\"coder--lead\",\"text\":\"wrote parser.py\"}"}}]}}]}`
 )
 
@@ -407,7 +411,7 @@ func TestTeamTurnAutoReplyAfterAFailedSendMessage(t *testing.T) {
 }
 
 func TestTeamTurnAutoReplyAfterBudgetExhaustion(t *testing.T) {
-	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["factory/send_message","factory/write_session_file"],"max_turns":1}`,
+	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["factory/send_message","factory/write_session_file"],"max_turns":1}`,
 		respond(`{"choices":[{"message":{"role":"assistant","content":"I wrote parser.py.","tool_calls":[{"id":"c1","type":"function","function":{"name":"factory__write_session_file","arguments":"{}"}}]}}]}`))
 	sends := factoryMCP(t, f, true)
 	res, err := f.svc.TeamTurn(context.Background(), coderTurn())
@@ -452,7 +456,7 @@ func toolCalls(calls ...[2]string) llmHandler {
 	return respond(string(data))
 }
 
-const teamAllToolsJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["factory/send_message","factory/write_session_file","factory/finish_team","factory/other"],"max_turns":6}`
+const teamAllToolsJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["factory/send_message","factory/write_session_file","factory/finish_team","factory/other"],"max_turns":6}`
 
 // The model does not decide who it is: the harness sets team, member and session.
 func TestTeamTurnOverwritesIdentityArguments(t *testing.T) {
@@ -571,5 +575,27 @@ func TestTeamTurnAFailedToolCallsMessageReachesTheModel(t *testing.T) {
 	last := jsonObject(t, sent[len(sent)-1])
 	if last["role"] != roleTool || last["content"] != "Error: channel refused" {
 		t.Fatalf("tool message = %v", last)
+	}
+}
+
+func TestTeamTurnAbortsAndReportsAgentTimeout(t *testing.T) {
+	unblock := make(chan struct{})
+	defer close(unblock)
+	f := teamFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":1,"models":["m1"],"tools":[],"max_turns":1}`,
+		func(http.ResponseWriter, map[string]any) error {
+			select {
+			case <-unblock:
+			case <-time.After(5 * time.Second):
+			}
+			return nil
+		})
+	_, err := f.svc.TeamTurn(context.Background(), leadTurn())
+	var app *temporal.ApplicationError
+	if !errors.As(err, &app) || app.Type() != appErrAgentTimeout || app.Message() != expectedAgentTimeoutMsg {
+		t.Fatalf("err = %v", err)
+	}
+	log, _ := storedMember(t, f, teamMemberID)
+	if len(log.Events) != 1 || log.Events[0].Status != statusFailed || log.Events[0].Error != expectedAgentTimeoutMsg {
+		t.Fatalf("member events = %+v", log.Events)
 	}
 }

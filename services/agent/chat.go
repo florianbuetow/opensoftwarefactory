@@ -31,6 +31,7 @@ type sessionChatRequest struct {
 	Skills    map[string]string `json:"skills,omitempty"`
 	// DevPod is the run's dev pod; empty when the run has none.
 	DevPod                    string `json:"dev_pod,omitempty"`
+	TimeoutSeconds            int    `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int    `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -173,9 +174,13 @@ func (s *Service) handleChat(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadGateway
 		var ce chatError
 		var app *temporal.ApplicationError
-		if errors.As(err, &ce) {
+		switch {
+		case errors.As(err, &ce):
 			status = ce.status
-		} else if errors.As(err, &app) && app.NonRetryable() {
+		case errors.As(err, &app) && app.Type() == appErrAgentTimeout:
+			writeChatJSON(w, http.StatusGatewayTimeout, map[string]string{"error": app.Message(), "type": app.Type()})
+			return
+		case errors.As(err, &app) && app.NonRetryable():
 			writeChatJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": app.Message(), "type": app.Type()})
 			return
 		}
@@ -239,8 +244,6 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, StepID: req.StepID, Agent: ref, OutputArtifact: chatID}, ref, 1)
 	ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
 	ctx = withSkills(ctx, req.Skills, req.SkillScriptTimeoutSeconds)
-	ctx, cancel := context.WithTimeout(ctx, s.Settings.ChatTurnTimeout)
-	defer cancel()
 	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "chat", chatID, "created_by", req.CreatedBy)
 	started := time.Now()
 	defer func() {
@@ -278,12 +281,14 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 		if errors.As(err, &app) && app.Type() == "AgentNotFound" {
 			return "", chatID, len(history.Messages), chatError{status: http.StatusNotFound, text: err.Error()}
 		}
-		if errors.As(err, &app) && app.Type() == "InvalidAgent" {
+		if errors.As(err, &app) && app.Type() == appErrInvalidAgent {
 			return "", chatID, len(history.Messages), chatError{status: http.StatusUnprocessableEntity, text: app.Message()}
 		}
 		return "", chatID, len(history.Messages), err
 	}
 	history.setModelSettings(&def)
+	ctx, cancelTimeout := withAgentTimeout(ctx, ref, req.TimeoutSeconds, def.TimeoutSeconds)
+	defer cancelTimeout()
 	now := time.Now().UTC()
 	if len(history.Messages) == 0 {
 		if prompt, _, err = s.compilePrompt(ctx, prompt); err != nil {
@@ -319,6 +324,9 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 	}()
 
 	reply, err = s.chatTurn(ctx, ref, &def, &history, log)
+	if err != nil {
+		err = agentActivityError(ctx, err)
+	}
 	return reply, chatID, len(history.Messages), err
 }
 
@@ -347,7 +355,11 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 		eventCtx, event, eventTrace := eventSpan(ctx, &RunEvent{Kind: "tool_discovery", Started: time.Now().UTC()}, "agent.tool_discovery")
 		var err error
 		if tools, routes, err = s.discoverTools(eventCtx, selected); err != nil {
-			finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
+			err = translateAgentTimeout(ctx, err)
+			finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))
+			if errorCategory(err) == categoryTimeout {
+				return "", err
+			}
 			return "", fmt.Errorf("agent %s cannot start: %w", ref, err)
 		}
 		finishEventSpan(&event, eventTrace, statusCompleted, nil)
@@ -365,6 +377,7 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 		modelCtx := withModelTurn(eventCtx, calls)
 		c, err := chat(modelCtx, s.HTTP, s.LLMURL, &modelRequest)
 		if err != nil {
+			err = translateAgentTimeout(ctx, err)
 			finishEventSpan(&event, eventTrace, statusFailed, err)
 			history.record(&modelEvent, statusFailed, err)
 			return "", err
@@ -389,7 +402,8 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 			}
 			text, toolFailed, err := s.runTurnTool(eventCtx, routes, tc)
 			if err != nil {
-				finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
+				err = translateAgentTimeout(ctx, err)
+				finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))
 				history.record(&toolEvent, statusFailed, err)
 				// Every tool call needs an answer, or the stored history could not be sent again.
 				for _, open := range c.ToolCalls[i:] {

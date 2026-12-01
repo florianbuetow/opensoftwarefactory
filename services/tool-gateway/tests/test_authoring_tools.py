@@ -140,8 +140,8 @@ def fake_orchestrator() -> tuple[factory.Orchestrator, dict[str, dict[int, dict[
 def test_agent_create_and_update_lifecycle(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     registry, store, requests = fake_registry("agents")
     monkeypatch.setattr(tools, "agents", registry)
-    v1_settings = {"unpack_inputs": True, "models": ["m1"], "skills": ["git@v1"]}
-    v2_settings = {"unpack_inputs": False, "models": ["m2"], "skills": ["git@v2"]}
+    v1_settings = {"unpack_inputs": True, "timeout_seconds": 600, "models": ["m1"], "skills": ["git@v1"]}
+    v2_settings = {"unpack_inputs": False, "timeout_seconds": 600, "models": ["m2"], "skills": ["git@v2"]}
 
     created = tools.agent_create("review/coder", "You are v1.", v1_settings)
     assert created == {"name": "review/coder", "version": "v1"}

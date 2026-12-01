@@ -42,6 +42,7 @@ type StepRequest struct {
 	DevPod                    string            `json:"dev_pod,omitempty"`
 	Skills                    map[string]string `json:"skills,omitempty"`
 	Inputs                    []InputItem       `json:"inputs"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -93,6 +94,8 @@ type Definition struct {
 	// MaxRetries is the name the limit had before max_turns: the model calls after the first
 	// one. Stored versions are never rewritten, so a version that carries it keeps its limit.
 	MaxRetries int `json:"max_retries"`
+	// TimeoutSeconds is the required execution time limit for one attempt or turn, in seconds.
+	TimeoutSeconds int `json:"timeout_seconds"`
 }
 
 // turns is the number of model calls one attempt may make: max_turns, or for a version stored
@@ -236,8 +239,14 @@ const (
 // The error categories the agent itself assigns.
 const (
 	categoryCanceled   = "canceled"
+	categoryTimeout    = "timeout"
 	categoryMCPGateway = "mcp_gateway"
 	categoryTool       = "tool"
+)
+
+const (
+	appErrAgentTimeout = "AgentTimeout"
+	appErrInvalidAgent = "InvalidAgent"
 )
 
 type correlation struct {
@@ -252,6 +261,57 @@ type categorizedError struct{ category, message string }
 
 func (e categorizedError) Error() string         { return e.message }
 func (e categorizedError) ErrorCategory() string { return e.category }
+
+type agentTimeoutError struct {
+	agent   string
+	seconds int
+}
+
+func (e agentTimeoutError) Error() string {
+	return fmt.Sprintf("agent %s timed out after %ds", e.agent, e.seconds)
+}
+
+func (e agentTimeoutError) ErrorCategory() string { return categoryTimeout }
+
+// withAgentTimeout bounds ctx by reqTimeout when positive, otherwise defTimeout.
+func withAgentTimeout(ctx context.Context, ref string, reqTimeout, defTimeout int) (context.Context, context.CancelFunc) {
+	seconds := reqTimeout
+	if seconds <= 0 {
+		seconds = defTimeout
+	}
+	return context.WithTimeoutCause(ctx, time.Duration(seconds)*time.Second, agentTimeoutError{agent: ref, seconds: seconds})
+}
+
+func translateAgentTimeout(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	var timeout agentTimeoutError
+	if errors.As(err, &timeout) {
+		return timeout
+	}
+	if errors.As(context.Cause(ctx), &timeout) && errors.Is(err, context.DeadlineExceeded) {
+		return timeout
+	}
+	return err
+}
+
+func agentActivityError(ctx context.Context, err error) error {
+	err = translateAgentTimeout(ctx, err)
+	var timeout agentTimeoutError
+	if errors.As(err, &timeout) {
+		return temporal.NewApplicationError(timeout.Error(), appErrAgentTimeout, timeout)
+	}
+	return err
+}
+
+func mcpGatewayOrTimeout(ctx context.Context, err error) error {
+	err = translateAgentTimeout(ctx, err)
+	if errorCategory(err) == categoryTimeout {
+		return err
+	}
+	return categorizedError{categoryMCPGateway, err.Error()}
+}
 
 func withCorrelation(ctx context.Context, req *StepRequest, ref string, attempt int32) context.Context {
 	sum := sha256.Sum256([]byte(req.TraceID + "\x00" + req.OutputArtifact + "\x00" + req.StepID + "\x00" + ref + "\x00" + strconv.Itoa(int(attempt))))
@@ -368,7 +428,7 @@ func errorCategory(err error) string {
 	case errors.Is(err, context.Canceled):
 		return categoryCanceled
 	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
+		return categoryTimeout
 	case temporal.IsApplicationError(err):
 		return "application"
 	case errors.As(err, &categorized):
@@ -519,6 +579,9 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		return StepResult{}, fmt.Errorf("persisting agent start checkpoint: %w", err)
 	}
 	defer func() {
+		if retErr != nil {
+			retErr = agentActivityError(ctx, retErr)
+		}
 		record.Finished = time.Now().UTC()
 		record.ProcessingTimeMS = int64Ptr(max(int64(0), record.Finished.Sub(started).Milliseconds()))
 		switch {
@@ -569,6 +632,8 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	if err != nil {
 		return StepResult{}, err
 	}
+	ctx, cancelTimeout := withAgentTimeout(ctx, ref, req.TimeoutSeconds, def.TimeoutSeconds)
+	defer cancelTimeout()
 	record.Model, record.Effort = def.Models[0], def.Effort
 	record.Temperature = def.Temperature
 	evidencePrefix := promptEvidencePrefix(req.OutputArtifact, attempt)
@@ -658,8 +723,12 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 			return StepResult{}, checkpointErr
 		}
 		if tools, routes, err = s.discoverTools(eventCtx, selected); err != nil {
-			record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
+			err = translateAgentTimeout(ctx, err)
+			record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))
 			_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
+			if errorCategory(err) == categoryTimeout {
+				return StepResult{}, err
+			}
 			return StepResult{}, fmt.Errorf("agent %s cannot start: %w", req.Agent, err)
 		}
 		record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusCompleted, nil)
@@ -695,6 +764,7 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		addEstimate(&record.EstimatedInputTokens, inputEstimate)
 		record.EstimationMethod = estimationMethod
 		if err != nil {
+			err = translateAgentTimeout(ctx, err)
 			record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusFailed, err)
 			log.Warn("model call completed", "model", def.Models[0], "turn", calls, "status", statusFailed,
 				"estimated_input_tokens", inputEstimate, "estimation_method", estimationMethod,
@@ -742,7 +812,8 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 			}
 			text, toolFailed, err := s.runTool(eventCtx, routes, tc)
 			if err != nil {
-				finished := finishEventSpan(&event, eventTrace, statusFailed, categorizedError{categoryMCPGateway, err.Error()})
+				err = translateAgentTimeout(ctx, err)
+				finished := finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))
 				record.Events[len(record.Events)-1] = finished
 				log.Warn("tool output completed", "tool", tc.Function.Name, "turn", calls, "status", statusFailed,
 					"estimated_input_tokens", toolInputEstimate, "estimation_method", estimationMethod,
@@ -927,6 +998,11 @@ func (s *Service) loadAgent(ctx context.Context, name, version string) (prompt s
 	if entry.Files.Definition.UnpackInputs == nil {
 		return "", Definition{}, temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("agent %s@%s: agent.json has no \"unpack_inputs\"; it must be true or false", name, version), "InvalidAgent", nil,
+		)
+	}
+	if entry.Files.Definition.TimeoutSeconds <= 0 {
+		return "", Definition{}, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("agent %s@%s: agent.json has no positive \"timeout_seconds\"", name, version), appErrInvalidAgent, nil,
 		)
 	}
 	return entry.Files.Prompt, entry.Files.Definition, nil

@@ -46,7 +46,7 @@ func TestAggregatedUsageStaysUnknownWhenAnyCallOmitsCount(t *testing.T) {
 	}
 }
 
-const settingsAgentJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"effort":"low","temperature":0.2,"tools":["docs/search"],"max_turns":2}`
+const settingsAgentJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"effort":"low","temperature":0.2,"tools":["docs/search"],"max_turns":2}`
 
 // checkSettingsSent fails unless every model request carries the temperature.
 func checkSettingsSent(t *testing.T, f *fakes, want int) {
@@ -180,7 +180,7 @@ func TestProcessSendsAndRecordsModelSettings(t *testing.T) {
 }
 
 func TestProcessOmitsUnsetModelSettings(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestProcessOmitsUnsetModelSettings(t *testing.T) {
 }
 
 func TestProcessSendsATemperatureOfZero(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"temperature":0}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"temperature":0}`, respond(finalResponse))
 	if _, err := f.svc.Process(context.Background(), request()); err != nil {
 		t.Fatal(err)
 	}

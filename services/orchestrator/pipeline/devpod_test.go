@@ -234,7 +234,7 @@ func podEnv(t *testing.T, definitions ...Definition) (*testsuite.TestWorkflowEnv
 	env.RegisterActivity(&Activities{
 		Store: store, Connectors: connectors, LoadDefinitions: func() ([]Definition, error) { return definitions, nil },
 		LoadAgentSettings: func(context.Context, string) (AgentExecutionSettings, error) {
-			return AgentExecutionSettings{Skills: map[string]string{"git": "v3"}, SkillScriptTimeoutSeconds: 300}, nil
+			return AgentExecutionSettings{Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 600, SkillScriptTimeoutSeconds: 300}, nil
 		},
 	})
 	env.RegisterWorkflowWithOptions(Pipeline, workflow.RegisterOptions{Name: WorkflowName})

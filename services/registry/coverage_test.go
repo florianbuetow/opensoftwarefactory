@@ -99,7 +99,7 @@ func TestBlobstoreFailuresReturnBadGateway(t *testing.T) {
 	}
 	handler := reg.routes()
 
-	validAgentBody := `{"files":{"systemprompt.md":"hi","agent.json":{"models":["m"],"unpack_inputs":false}}}`
+	validAgentBody := `{"files":{"systemprompt.md":"hi","agent.json":{"models":["m"],"unpack_inputs":false,"timeout_seconds":600}}}`
 	for _, tc := range []struct {
 		method string
 		path   string

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	chatAgentJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1","m2"],"effort":"high","tools":[],"max_turns":1}`
+	chatAgentJSON = `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1","m2"],"effort":"high","tools":[],"max_turns":1}`
 	chatLogID     = "user-sessions/t1/talk/chats/main.json"
 	chatStep      = "talk"
 	chatMessage   = "hello there"
@@ -139,7 +139,7 @@ func TestChatContinuedTabReusesStoredMessages(t *testing.T) {
 }
 
 func TestChatToolCallRound(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`,
 		respond(toolCallResponse), respond(finalResponse))
 	status, out := postChat(t, f, chatBody())
 	if status != http.StatusOK || out["reply"] != planAnswer || out["messages"] != float64(5) {
@@ -170,7 +170,7 @@ func TestChatToolCallRound(t *testing.T) {
 }
 
 func TestChatBudgetExhaustedKeepsMessages(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":1}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":1}`,
 		respond(toolCallResponse))
 	status, out := postChat(t, f, chatBody())
 	if status != http.StatusBadGateway || !strings.Contains(jsonString(t, out["error"]), "no final answer within its turn limit (max_turns=1)") {
@@ -274,7 +274,7 @@ func TestChatStoreFailureDoesNotStartNewLog(t *testing.T) {
 // Coverage: a tool call whose transport fails still gets a tool answer, so the next message
 // can send the stored history again.
 func TestChatFailedToolCallLeavesAResendableLog(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"tools":["docs/search"],"max_turns":2}`,
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["docs/search"],"max_turns":2}`,
 		respond(toolCallResponse), respond(finalResponse))
 	f.mcpFailMethod = mcpToolsCall
 	if status, out := postChat(t, f, chatBody()); status != http.StatusBadGateway {
@@ -376,5 +376,26 @@ func TestChatCorruptLogIsNotOverwritten(t *testing.T) {
 	defer f.mu.Unlock()
 	if string(f.blobs[chatLogID]) != `{"agent":"intake@v1","messages":[{"role":"system"` || len(f.llmReqs) != 0 {
 		t.Fatalf("corrupt log was replaced or the model was called: %s", f.blobs[chatLogID])
+	}
+}
+
+func TestChatAbortsAndReportsAgentTimeout(t *testing.T) {
+	unblock := make(chan struct{})
+	defer close(unblock)
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":1,"models":["m1"],"tools":[],"max_turns":1}`,
+		func(http.ResponseWriter, map[string]any) error {
+			select {
+			case <-unblock:
+			case <-time.After(5 * time.Second):
+			}
+			return nil
+		})
+	status, out := postChat(t, f, chatBody())
+	if status != http.StatusGatewayTimeout || out["type"] != appErrAgentTimeout || out["error"] != expectedAgentTimeoutMsg {
+		t.Fatalf("response = %d %v", status, out)
+	}
+	log, _ := storedChat(t, f)
+	if len(log.Events) != 1 || log.Events[0].Status != statusFailed || log.Events[0].Error != expectedAgentTimeoutMsg {
+		t.Fatalf("chat events = %+v", log.Events)
 	}
 }

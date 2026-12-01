@@ -104,6 +104,7 @@ type SessionChatRequest struct {
 	CreatedBy                 string            `json:"created_by"`
 	Skills                    map[string]string `json:"skills,omitempty"`
 	DevPod                    string            `json:"dev_pod,omitempty"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -520,6 +521,7 @@ func (s *server) getSessions(w http.ResponseWriter, r *http.Request) {
 	copy(public, sessions)
 	for i := range public {
 		public[i].Skills = nil
+		public[i].TimeoutSeconds = 0
 		public[i].SkillScriptTimeoutSeconds = 0
 		public[i].AgentSettings = nil
 	}
@@ -563,7 +565,7 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, known := waiting.AgentSettings[req.Agent]
 	if !known && req.Agent == waiting.Agent {
-		settings = pipeline.AgentExecutionSettings{Skills: waiting.Skills, SkillScriptTimeoutSeconds: waiting.SkillScriptTimeoutSeconds}
+		settings = pipeline.AgentExecutionSettings{Skills: waiting.Skills, TimeoutSeconds: waiting.TimeoutSeconds, SkillScriptTimeoutSeconds: waiting.SkillScriptTimeoutSeconds}
 	}
 	out := struct {
 		TraceID                   string            `json:"trace_id"`
@@ -575,11 +577,12 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 		CreatedBy                 string            `json:"created_by"`
 		Skills                    map[string]string `json:"skills,omitempty"`
 		DevPod                    string            `json:"dev_pod,omitempty"`
+		TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 		SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 	}{
 		TraceID: waiting.TraceID, StepID: waiting.Step, Session: waiting.Session, Tab: req.Tab,
 		Agent: req.Agent, Message: req.Message, CreatedBy: req.CreatedBy, DevPod: waiting.DevPod,
-		Skills: settings.Skills, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+		Skills: settings.Skills, TimeoutSeconds: settings.TimeoutSeconds, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 	}
 	body, _ := json.Marshal(out)
 	agentURL := strings.TrimRight(s.agentURL, "/")

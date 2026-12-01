@@ -123,9 +123,13 @@ func run() error {
 			if errors.As(settingsErr, &missing) {
 				return pipeline.AgentExecutionSettings{}, temporal.NewNonRetryableApplicationError(settingsErr.Error(), "MissingSkillVersion", settingsErr)
 			}
+			var invalid invalidAgentError
+			if errors.As(settingsErr, &invalid) {
+				return pipeline.AgentExecutionSettings{}, temporal.NewNonRetryableApplicationError(settingsErr.Error(), "InvalidAgent", settingsErr)
+			}
 			return pipeline.AgentExecutionSettings{}, settingsErr
 		}
-		return pipeline.AgentExecutionSettings{Skills: settings.Skills, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds}, nil
+		return pipeline.AgentExecutionSettings{Skills: settings.Skills, TimeoutSeconds: settings.TimeoutSeconds, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds}, nil
 	}, Connectors: pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.MaxBodyBytes)})
 	err = w.Start()
 	if err != nil {

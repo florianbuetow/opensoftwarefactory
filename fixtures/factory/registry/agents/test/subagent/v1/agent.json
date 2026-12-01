@@ -11,5 +11,6 @@
     "factory/write_session_file",
     "factory/send_message"
   ],
-  "max_turns": 4
+  "max_turns": 4,
+  "timeout_seconds": 600
 }

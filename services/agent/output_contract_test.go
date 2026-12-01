@@ -30,7 +30,7 @@ func (s cancelAfterArtifactStore) Put(ctx context.Context, id string, data []byt
 }
 
 func TestJudgeOutputStoredThenExtractionSubmitted(t *testing.T) {
-	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"output_contract":{"format":"json","mappings":[{"path":"/score","name":"quality","type":"number"},{"path":"/finding","name":"finding","type":"string"}]}}`
+	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"output_contract":{"format":"json","mappings":[{"path":"/score","name":"quality","type":"number"},{"path":"/finding","name":"finding","type":"string"}]}}`
 	f := newFakes(t, contract, respond(`{"choices":[{"message":{"role":"assistant","content":"{\"score\":0.8,\"finding\":\"good\"}"}}]}`))
 	var extraction extractionRequest
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func TestJudgeOutputStoredThenExtractionSubmitted(t *testing.T) {
 }
 
 func TestInvalidJudgeOutputIsPreservedWithoutPaidRerun(t *testing.T) {
-	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"output_contract":{"format":"json","mappings":[{"path":"/score","name":"quality","type":"number"}]}}`
+	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"output_contract":{"format":"json","mappings":[{"path":"/score","name":"quality","type":"number"}]}}`
 	f := newFakes(t, contract, respond(`{"choices":[{"message":{"role":"assistant","content":"not json"}}]}`))
 	calls := 0
 	status := http.StatusUnprocessableEntity
@@ -137,7 +137,7 @@ func TestValidateOutputMappings(t *testing.T) {
 }
 
 func TestCancellationAfterArtifactDoesNotLoseExtractionOrRerun(t *testing.T) {
-	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"],"output_contract":{"format":"json","mappings":[{"path":"/score","name":"quality","type":"number"}]}}`
+	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"output_contract":{"format":"json","mappings":[{"path":"/score","name":"quality","type":"number"}]}}`
 	f := newFakes(t, contract, respond(`{"choices":[{"message":{"role":"assistant","content":"{\"score\":1}"}}]}`))
 	calls := 0
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(http.StatusCreated) }))
@@ -172,7 +172,7 @@ func TestCancellationAfterArtifactDoesNotLoseExtractionOrRerun(t *testing.T) {
 }
 
 func TestReconcileExtractionRecreatesMissingPendingMarker(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	intent := extractionIntent{ID: "orphan", Request: extractionRequest{ArtifactID: planArtifact, AgentRef: intakeRef}, Status: intentFailed, LastError: "evaluation unavailable"}
 	data, _ := json.Marshal(intent)
 	f.mu.Lock()
@@ -189,7 +189,7 @@ func TestReconcileExtractionRecreatesMissingPendingMarker(t *testing.T) {
 }
 
 func TestPeriodicRunReconciliationDeliversObligationWithoutPaidCall(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	calls := 0
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()

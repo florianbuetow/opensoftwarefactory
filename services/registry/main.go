@@ -441,6 +441,10 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, unpackErr.Error())
 			return
 		}
+		if timeoutErr := validateTimeoutSeconds(files["agent.json"]); timeoutErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, timeoutErr.Error())
+			return
+		}
 		if contractErr := validateOutputContract(files["agent.json"]); contractErr != nil {
 			writeError(w, http.StatusUnprocessableEntity, contractErr.Error())
 			return
@@ -571,6 +575,24 @@ func validateUnpackInputs(agentJSON []byte) error {
 	var unpack *bool
 	if err := json.Unmarshal(raw, &unpack); err != nil || unpack == nil {
 		return fmt.Errorf("agent.json: unpack_inputs must be true or false, got %s", raw)
+	}
+	return nil
+}
+
+// validateTimeoutSeconds checks the required setting of an agent.json:
+// "timeout_seconds" is a positive integer.
+func validateTimeoutSeconds(agentJSON []byte) error {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(agentJSON, &settings); err != nil {
+		return fmt.Errorf("file %q must be a JSON object", "agent.json")
+	}
+	raw, ok := settings["timeout_seconds"]
+	if !ok {
+		return fmt.Errorf("agent.json: timeout_seconds is required and must be a positive integer")
+	}
+	var timeout int
+	if err := json.Unmarshal(raw, &timeout); err != nil || timeout <= 0 {
+		return fmt.Errorf("agent.json: timeout_seconds must be a positive integer, got %s", raw)
 	}
 	return nil
 }
@@ -1162,6 +1184,9 @@ func (r *registry) seedVersion(ctx context.Context, dir, name, version string) (
 		}
 	}
 	if r.prefix == "agents" {
+		if timeoutErr := validateTimeoutSeconds(files["agent.json"]); timeoutErr != nil {
+			return fmt.Errorf("seed %s/%s: %w", name, version, timeoutErr)
+		}
 		if contractErr := validateOutputContract(files["agent.json"]); contractErr != nil {
 			return fmt.Errorf("seed %s/%s: %w", name, version, contractErr)
 		}

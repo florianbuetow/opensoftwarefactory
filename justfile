@@ -1046,8 +1046,10 @@ test:
     node --check scripts/lifecycle.test.js
     node --check scripts/migrate-unpack-inputs.js
     node --check scripts/migrate-unpack-inputs.test.js
+    node --check scripts/migrate-agent-timeout.js
+    node --check scripts/migrate-agent-timeout.test.js
     for script in services/factory-ui/web/*.js; do node --check "$script"; done
-    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/measurements-stream.test.js scripts/log-collector.test.js
+    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/measurements-stream.test.js scripts/log-collector.test.js
     # Every UI test file, found by name: a new *_test.mjs runs here without being listed.
     node --test --test-reporter=dot services/factory-ui/*_test.mjs
     kubectl kustomize infra/kubernetes/overlays/local >/dev/null

@@ -339,6 +339,7 @@ type TeamTurnRequest struct {
 	Agent                     string            `json:"agent"`
 	Skills                    map[string]string `json:"skills,omitempty"`
 	DevPod                    string            `json:"dev_pod,omitempty"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 
@@ -564,19 +565,14 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 		StartToCloseTimeout: time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 	})
-	turnTimeout := limits.TurnTimeout
+	var stepCap time.Duration
 	if in.Step.Timeout != "" {
 		d, err := in.Step.StartToCloseWithLimits(&limits)
 		if err != nil {
 			return StepResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDefinition", nil)
 		}
-		turnTimeout = d
+		stepCap = d
 	}
-	turnCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           AgentService,
-		StartToCloseTimeout: turnTimeout,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
-	})
 	maxTurns := in.Step.MaxTurns
 	if maxTurns <= 0 {
 		maxTurns = limits.MaxTurns
@@ -643,9 +639,30 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 						}
 						agentSettings[member.Ref] = settings
 					}
-					turn = workflow.ExecuteActivity(turnCtx, TeamTurnActivity, TeamTurnRequest{
+					memberTimeout := limits.TurnTimeout
+					reqTimeout := settings.TimeoutSeconds
+					if in.ResolveAgentSettings {
+						if settings.TimeoutSeconds <= 0 {
+							return StepResult{}, temporal.NewNonRetryableApplicationError(
+								fmt.Sprintf("team member %q failed: agent %q has no positive timeout_seconds", name, member.Ref), "InvalidAgent", nil,
+							)
+						}
+						memberTimeout = time.Duration(settings.TimeoutSeconds)*time.Second + time.Minute
+					}
+					if stepCap > 0 && stepCap < memberTimeout {
+						memberTimeout = stepCap
+						if secs := int(stepCap / time.Second); secs > 0 && (reqTimeout <= 0 || secs < reqTimeout) {
+							reqTimeout = secs
+						}
+					}
+					memberCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+						TaskQueue:           AgentService,
+						StartToCloseTimeout: memberTimeout,
+						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+					})
+					turn = workflow.ExecuteActivity(memberCtx, TeamTurnActivity, TeamTurnRequest{
 						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref, DevPod: pod,
-						Skills: settings.Skills, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+						Skills: settings.Skills, TimeoutSeconds: reqTimeout, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 					})
 				}
 				selector.AddFuture(turn, func(f workflow.Future) {

@@ -12,7 +12,7 @@ import (
 // end in "<step>.pass-<n>".
 
 func TestProcessWorksWithAPassArtifact(t *testing.T) {
-	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"models":["m1"]}`, respond(finalResponse))
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"]}`, respond(finalResponse))
 	req := request()
 	req.OutputArtifact = "runs/t1/plan.pass-2"
 	res, err := f.svc.Process(context.Background(), req)

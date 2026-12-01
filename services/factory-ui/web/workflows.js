@@ -1627,7 +1627,7 @@ const WorkflowLogic = (() => {
       if (v !== "workflow") delete s.workflow;
       else if (!s.workflow) { const first = nestable()[0]; if (first) s.workflow = pinNewest(first); }
       if (v === "workflow" || v === "team") delete s.max_attempts;
-      if (v === "workflow") delete s.timeout;
+      if (v === "workflow" || v === "agent") delete s.timeout;
       // A merge or batch keeps only its parameters, a dev pod step only its own fields; any
       // other kind loses them.
       L.dropForeignFields(s);
@@ -1841,7 +1841,7 @@ const WorkflowLogic = (() => {
           field("Timeout", "timeout", input(s.timeout, { placeholder: state.editorDefaults.turn_timeout, size: 4, maxLength: 6 }), true, "How long one turn of a member may take, such as 5m or 15m"),
           field("Max turns", "max_turns", input(s.max_turns ?? "", { placeholder: String(state.editorDefaults.max_turns), size: 4, maxLength: 4, inputMode: "numeric" }), true, "How many turns the members may take together before the team fails")) : null,
         s.service === "gate" || s.service === "route" || s.service === "interactive" || s.service === "workflow" || s.service === "team" || node || L.isPodKind(s) ? null : h("div", { className: "field-pair" },
-          field("Timeout", "timeout", input(s.timeout, { placeholder: s.service === "agent" ? "2m" : "10m", size: 4, maxLength: 6 }), true, "How long one attempt may take, such as 30s or 10m"),
+          s.service === "agent" ? null : field("Timeout", "timeout", input(s.timeout, { placeholder: "10m", size: 4, maxLength: 6 }), true, "How long one attempt may take, such as 30s or 10m"),
           field("Retries", "attempts", input(s.max_attempts ? s.max_attempts - 1 : "", { type: "number", min: 0, max: 99, placeholder: "0" }), true, "How often a failed attempt is retried"))),
       // A gate's question gets its own full-width row.
       question ? field("Question", "question", question) : null,
