@@ -118,6 +118,7 @@ test("deploy restarts services that existed before apply", async () => {
   try {
     f.run("deploy");
     assert.match(await f.calls(), /rollout restart deployment\/temporal/);
+    assert.match(await f.calls(), /node scripts\/create-measurements-stream\.js/);
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
 

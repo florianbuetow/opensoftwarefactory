@@ -74,11 +74,6 @@ func (s *service) openObserveSearch(ctx context.Context, sql string, from, to ti
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode != 200 {
-		// A stream without data yet, as on a freshly cleared factory, is an empty
-		// result, not a failure.
-		if resp.StatusCode == http.StatusBadRequest && noDataYet(resp.Body) {
-			return openObserveResult{}, nil
-		}
 		return openObserveResult{}, openObserveHTTPError{resp.StatusCode}
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result)
@@ -90,25 +85,6 @@ func (s *service) openObserveSearch(ctx context.Context, sql string, from, to ti
 	}
 	return result, nil
 }
-
-// OpenObserve error codes for a search on a stream that has no data yet: the stream does
-// not exist, or no record has carried a queried field, since OpenObserve builds a stream's
-// schema from the records it receives.
-const (
-	openObserveStreamNotFound = 20002
-	openObserveUnknownField   = 20004
-)
-
-func noDataYet(body io.Reader) bool {
-	var reply struct {
-		Code int `json:"code"`
-	}
-	if json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(&reply) != nil {
-		return false
-	}
-	return reply.Code == openObserveStreamNotFound || reply.Code == openObserveUnknownField
-}
-
 func sqlLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func (s *service) getEvidenceArtifact(w http.ResponseWriter, r *http.Request) {

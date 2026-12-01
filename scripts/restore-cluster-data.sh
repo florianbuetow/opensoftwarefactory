@@ -71,9 +71,9 @@ if kubectl --context "$context" --request-timeout=5s get namespace "$namespace" 
     printf "Restarting services so they load the restored configuration.\n"
     deployments="blobstore agent-registry policy-registry skill-registry tool-gateway mcp-gateway connectors orchestrator llm-gateway factory-ui"
     for deployment in $deployments; do
-        kubectl --context "$context" --namespace "$namespace" rollout restart "deployment/$deployment" >/dev/null 2>&1 || true
+        kubectl --context "$context" --namespace "$namespace" rollout restart "deployment/$deployment" >/dev/null
     done
     for deployment in $deployments; do
-        kubectl --context "$context" --namespace "$namespace" rollout status "deployment/$deployment" --timeout=300s >/dev/null 2>&1 || true
+        kubectl --context "$context" --namespace "$namespace" rollout status "deployment/$deployment" --timeout=300s >/dev/null
     done
 fi
