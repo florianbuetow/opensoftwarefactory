@@ -1,6 +1,7 @@
 node_modules/
 coverage/
 /reports/
+/backups/
 /tmp/
 dist/
 .DS_Store

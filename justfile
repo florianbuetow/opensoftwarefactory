@@ -116,6 +116,36 @@ reset:
     printf "\033[0;32m✓ Factory data reset\033[0m\n"
     echo ""
 
+# Back up the configuration, then delete every run, trace, log, measurement, and event so only
+# agents, teams, workflows, skills, policies, MCP, and connectors remain.
+cluster-clear:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo ""
+    trap 'printf "\033[0;31m✗ cluster-clear failed\033[0m\n" >&2' ERR
+    printf "\033[0;34m=== Clearing run data ===\033[0m\n"
+    printf "\033[0;33mThis deletes every run, trace, log, measurement, and event on this host.\033[0m\n"
+    read -r -p "Type yes to continue: " answer
+    if [ "$answer" != "yes" ]; then
+        trap - ERR
+        printf "\033[0;33mCluster clear cancelled; nothing was changed\033[0m\n"
+        exit 1
+    fi
+    just backup-cluster-data
+    blob=services/blobstore/data
+    paths="$blob/traces $blob/transactions $blob/host-log-archive services/openobserve/data services/llm-gateway/logs"
+    for kind in runs workflow-executions workflow-events-open workflow-event-publications intake-claims \
+        intake-receipts measurements measurement-costs measurement-operations measurement-delivery-receipts \
+        measurement-projections measurement-projection-snapshots gateway-measurements user-sessions; do
+        paths="$paths $blob/meta/$kind $blob/objects/$kind"
+    done
+    just _reset-data \
+        "temporal blobstore orchestrator agent-registry policy-registry skill-registry openobserve sqldb jetstream evaluation telemetry-collector llm-gateway connectors mcp-gateway" \
+        "$paths" \
+        "/var/lib/opensoftwarefactory/temporal /var/lib/opensoftwarefactory/jetstream /var/lib/opensoftwarefactory/sqldb /var/lib/opensoftwarefactory/evaluation /var/lib/opensoftwarefactory/log-collector /var/lib/opensoftwarefactory/trace-collector"
+    printf "\033[0;32m✓ Run data cleared; configuration kept and backed up\033[0m\n"
+    echo ""
+
 # Delete OpenObserve telemetry data while keeping its configuration and credentials.
 reset-observe:
     #!/usr/bin/env bash
@@ -202,6 +232,28 @@ _reset-data deployments paths node_paths:
     restore_replicas
     trap - EXIT
 
+# Write backups/<date>-<time>.zip with the factory configuration: agents, teams, workflows, skills, policies, MCP gateway, connectors, and service config.
+backup-cluster-data:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo ""
+    trap 'printf "\033[0;31m✗ backup-cluster-data failed\033[0m\n" >&2' ERR
+    printf "\033[0;34m=== Backing up factory configuration ===\033[0m\n"
+    archive=$(./scripts/backup-cluster-data.sh)
+    printf "\033[0;32m✓ Factory configuration backed up to %s\033[0m\n" "$archive"
+    echo ""
+
+# Choose a backup from backups/ and restore it, overwriting the current configuration after confirmation.
+restore-cluster-data:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo ""
+    trap 'printf "\033[0;31m✗ restore-cluster-data failed\033[0m\n" >&2' ERR
+    printf "\033[0;34m=== Restoring factory configuration ===\033[0m\n"
+    ./scripts/restore-cluster-data.sh {{context}} {{namespace}}
+    printf "\033[0;32m✓ Factory configuration restored\033[0m\n"
+    echo ""
+
 # Show the available project commands.
 help:
     @echo ""
@@ -215,6 +267,9 @@ help:
     @printf "  %-38s %s\n" "just sync-seeds" "Publish optional local scratch/seeds to the cluster"
     @printf "  %-38s %s\n" "just cluster-create" "Create the empty KIND cluster"
     @printf "  %-38s %s\n" "just cluster-delete" "Delete the project cluster, keeping all data"
+    @printf "  %-38s %s\n" "just backup-cluster-data" "Zip agents, teams, workflows, skills, policies, MCP, and connectors into backups/"
+    @printf "  %-38s %s\n" "just restore-cluster-data" "Pick a backup from backups/ and restore it after an overwrite warning"
+    @printf "  %-38s %s\n" "just cluster-clear" "Back up, then delete all runs, traces, logs, and events; keep agents, workflows, skills, MCP"
     @printf "  %-38s %s\n" "just reset" "Delete workflows, artifacts, and run history, then re-init"
     @printf "  %-38s %s\n" "just reset-observe" "Delete OpenObserve telemetry data, keeping its config"
     @printf "  %-38s %s\n" "just reset-temporal" "Delete Temporal run history only, keeping workflows and artifacts"
