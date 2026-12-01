@@ -7,7 +7,9 @@
   const sequence = h("input", { id: "events-sequence", inputMode: "numeric" });
   const status = h("p", { className: "muted", role: "status" });
   const list = h("div", { className: "event-feed", tabIndex: 0, "aria-label": "Workflow events" });
-  const detail = h("pre", { className: "measurement-json", hidden: true });
+  const detailView = textView("{}", { forceJSON: true });
+  const detail = h("div", { className: "measurement-json", hidden: true },
+    h("div", { className: "content-format" }, detailView.toggle), detailView.body);
   const follow = h("button", { type: "button", onclick: () => { state.following = !state.following; follow.textContent = state.following ? "Pause" : "Follow"; if (state.following) poll(); } }, "Pause");
   const form = h("form", { className: "measurement-filters", onsubmit: e => { e.preventDefault(); open(false); } },
     measurementUI.field("Search", query), measurementUI.field("From time", start), measurementUI.field("From sequence", sequence),
@@ -58,7 +60,7 @@
         const row = h("button", { type: "button", className: "event-feed-row", "aria-pressed": String(event.id === chosen), dataset: { eventId: event.id }, onclick: () => {
           chosen = event.id;
           for (const other of list.children) other.setAttribute?.("aria-pressed", String(other === row));
-          detail.hidden = false; detail.textContent = JSON.stringify(event, null, 2);
+          detail.hidden = false; detailView.setText(JSON.stringify(event, null, 2));
         } },
         h("time", { title: event.occurred_at || "" }, when(event.occurred_at)), h("span", { title: event.workflow || "" }, event.workflow ? named(event.workflow) : "Unknown workflow"), h("span", {}, outcome(event)));
         return row;

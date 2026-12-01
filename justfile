@@ -715,6 +715,18 @@ _update-llm-gateway:
     kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/llm-gateway
     kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/llm-gateway --timeout=300s
 
+# Build and deploy only git-host, preserving the other running services.
+_update-git-host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export DOCKER_CONFIG=$(mktemp -d)
+    trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+    docker build --tag opensoftwarefactory-git-host:local services/git-host
+    kind load docker-image opensoftwarefactory-git-host:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/git-host
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/git-host
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/git-host --timeout=300s
+
 # Build and deploy only the factory UI, preserving the other running services.
 update-ui:
     #!/usr/bin/env bash

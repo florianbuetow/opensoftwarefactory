@@ -258,6 +258,7 @@ function setup({ blobs = {}, chatReply, creatorName = "ada" } = {}) {
     Node: El, console,
     document: {
       hidden: false, head: new El("head"), createElement: (tag) => new El(tag), getElementById: () => null,
+      querySelectorAll: (sel) => main.querySelectorAll(sel),
       addEventListener() {}, removeEventListener() {}, createDocumentFragment: () => new El("fragment"),
     },
     location: { hash: "#sessions/trace-1/talk" },
@@ -267,7 +268,6 @@ function setup({ blobs = {}, chatReply, creatorName = "ada" } = {}) {
     creator: () => name,
     creatorHeaders: () => (name ? { "X-Creator": name } : {}),
     titleCase: (id) => id,
-    isJSONDocument: (text) => { try { JSON.parse(text); return true; } catch { return false; } },
     pretty: (text) => text,
     errorMessage: (text) => text,
     setStatus: (text, kind) => notices.push([kind || "", text]),
@@ -294,6 +294,7 @@ function setup({ blobs = {}, chatReply, creatorName = "ada" } = {}) {
   };
   context.window = context;
   const dom = app.slice(app.indexOf("function h("), app.indexOf("// createTree"));
+  const textHelpers = app.slice(app.indexOf("function isJSONDocument"), app.indexOf("// Times are shown relative"));
   const poolSource = app.slice(app.indexOf("async function pool"), app.indexOf("// runIndex knows"));
   vm.runInNewContext(`"use strict"; ${dom}\n${poolSource}
     const iconButton = (name, label, onclick, extra = {}) => h("button", { type: "button", className: "icon-button", "aria-label": label, title: label, onclick, ...extra }, name);
@@ -303,7 +304,7 @@ function setup({ blobs = {}, chatReply, creatorName = "ada" } = {}) {
     const errorPanel = errorState;
     const copyButton = (text, what) => h("button", { className: "copy-button", "aria-label": "Copy " + what, copies: text });
     const timeEl = (iso) => h("time", {}, iso);
-    const renderMarkdown = (text) => h("div", { className: "markdown-body" }, String(text));
+    ${textHelpers}
     ${chat}
     globalThis.mountSession = InteractiveSession.mount;`, context);
   const main = new El("div"), files = new El("aside");
@@ -512,8 +513,12 @@ test("a JSON file is pretty-printed, edited as text, validated, and written back
   ui.find(ui.files, ".rows")[0].children[0].dispatch("click");
   await flush();
   const pane = ui.activePane();
-  assert.equal(ui.find(pane, ".file-block")[0].textContent, "{\n  \"a\": 1\n}");
+  assert.match(ui.find(pane, ".file-block")[0].className, /json-pretty/);
+  assert.match(ui.find(pane, ".file-block")[0].textContent, /a.*1/);
   const control = (label) => pane.all().find((e) => e.attributes["aria-label"] === label || e.textContent === label);
+  control("Switch to raw JSON").onclick();
+  assert.equal(ui.find(pane, ".file-block")[0].textContent, "{\"a\":1}");
+  control("Switch to pretty tree view").onclick();
   const area = ui.find(pane, ".viewer-editor")[0], problem = ui.find(pane, ".viewer-problem")[0];
   assert.equal(area.hidden, true);
   control("Edit file").click();
@@ -544,7 +549,7 @@ test("a JSON file is pretty-printed, edited as text, validated, and written back
   assert.equal(put.headers["X-Creator"], "ada");
   assert.equal(put.headers["X-Trace-Id"], "trace-1");
   assert.equal(area.hidden, true, "back in the rendered view");
-  assert.equal(ui.find(pane, ".file-block")[0].textContent, "{\n  \"a\": 2\n}");
+  assert.match(ui.find(pane, ".file-block")[0].textContent, /a.*2/);
   assert.deepEqual(ui.tabs(), ["triage", "data.json"]);
   assert.deepEqual(ui.notices.at(-1), ["", "Saved"]);
 });

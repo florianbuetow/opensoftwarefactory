@@ -39,6 +39,8 @@ spec:
               value: /seed-root/current/connectors/repositories.json
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
+            - name: GIT_HOST_URL
+              value: http://git-host:8080
             - name: AGENT_REGISTRY_URL
               value: http://agent-registry:8080
             - name: SKILL_REGISTRY_URL

@@ -21,6 +21,8 @@ const (
 	credentialNone      = "none"
 	credentialRead      = "read"
 	credentialReadWrite = "read-write"
+
+	defaultBranch = "main"
 )
 
 // repository is a Git repository agents may work on, as stored in the blob store. Its token
@@ -176,7 +178,7 @@ func (in *repositoryInput) repository(name string, hasToken bool) (repository, e
 		}
 	}
 	if repo.DefaultBranch == "" {
-		repo.DefaultBranch = "main"
+		repo.DefaultBranch = defaultBranch
 	}
 	if in.IdleMinutes != nil {
 		repo.IdleMinutes = *in.IdleMinutes

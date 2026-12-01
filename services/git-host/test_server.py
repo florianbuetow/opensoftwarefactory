@@ -3,6 +3,7 @@
 import http.client
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -58,9 +59,48 @@ class BrowserTest(unittest.TestCase):
         history = server.repository_page(str(self.repo), "demo", {"view": ["commits"]})
         self.assertIn("Initial &lt;commit&gt;", history)
         self.assertIn("Tester", history)
+        self.assertRegex(history, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+        self.assertIn("Created", files)
+        self.assertIn("Modified", files)
+        self.assertIn("Created", file_page)
+        self.assertIn("Branch main created", files)
+        self.assertIn("Pull requests (0)", files)
         commit = server.git(str(self.repo), "rev-parse", "HEAD").decode().strip()
         detail = server.repository_page(str(self.repo), "demo", {"view": ["commit"], "commit": [commit]})
         self.assertIn("+Hello &lt;world&gt;", detail)
+
+    def test_pull_requests_create_comment_and_merge(self):
+        root = Path(self.work.name)
+        work = root / "work"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(work)], check=True)
+        self.git(work, "config", "user.name", "Worker")
+        self.git(work, "config", "user.email", "worker@example.com")
+        self.git(work, "checkout", "-q", "feature")
+        (work / "README.md").write_text("Hello updated\n")
+        self.git(work, "add", "README.md")
+        self.git(work, "commit", "-qm", "Update README")
+        self.git(work, "push", "-q", "origin", "feature")
+
+        pr = server.create_pr(str(self.repo), "Update greeting", "Makes README friendlier", "feature", "main", "course/builder@v1")
+        self.assertEqual(pr["number"], 1)
+        self.assertEqual(pr["state"], "open")
+        pulls_html = server.repository_page(str(self.repo), "demo", {"view": ["pulls"]})
+        self.assertIn("Update greeting", pulls_html)
+        self.assertIn("Pull requests (1)", pulls_html)
+
+        server.comment_pr(str(self.repo), 1, "Looks good", "reviewer")
+        pull_html = server.repository_page(str(self.repo), "demo", {"view": ["pull"], "pr": ["1"]})
+        self.assertIn("Makes README friendlier", pull_html)
+        self.assertIn("Update README", pull_html)
+        self.assertIn("+Hello updated", pull_html)
+        self.assertIn("Looks good", pull_html)
+        self.assertIn("Merge pull request", pull_html)
+
+        merged = server.merge_pr(str(self.repo), 1, "ada")
+        self.assertEqual(merged["state"], "merged")
+        self.assertTrue(merged["merge_commit"])
+        main_readme = server.git(str(self.repo), "show", "refs/heads/main:README.md").decode()
+        self.assertEqual(main_readme, "Hello updated\n")
 
     def test_rejects_unknown_branches_and_invalid_paths(self):
         with self.assertRaises(ValueError):
@@ -125,6 +165,7 @@ class HttpServerTest(unittest.TestCase):
         (source / "bin.dat").write_bytes(b"\x00\x01\x02")
         subprocess.run(["git", "-C", str(source), "add", "."], check=True)
         subprocess.run(["git", "-C", str(source), "commit", "-qm", "Initial"], check=True)
+        subprocess.run(["git", "-C", str(source), "branch", "feature"], check=True)
         self.repo = root / "demo.git"
         subprocess.run(["git", "clone", "-q", "--bare", str(source), str(self.repo)], check=True)
 
@@ -162,6 +203,42 @@ class HttpServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/browse/demo.git?ref=missing")[0], 404)
         self.assertEqual(self.request("GET", "/unknown")[0], 404)
         self.assertEqual(self.request("GET", "/demo.git/../secret")[0], 404)
+
+    def test_pull_request_http_api_and_form(self):
+        status, body = self.request(
+            "POST",
+            "/api/repos/demo.git/pulls",
+            body=json.dumps({"title": "API PR", "body": "Desc", "head": "feature", "base": "main", "created_by": "agent"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 201)
+        created = json.loads(body)
+        self.assertEqual(created["number"], 1)
+
+        status, body = self.request("GET", "/api/repos/demo.git/pulls")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)), 1)
+
+        status, body = self.request("GET", "/browse/demo.git?view=pull&pr=1")
+        self.assertEqual(status, 200)
+        self.assertIn(b"API PR", body)
+
+        status, _ = self.request(
+            "POST",
+            "/api/repos/demo.git/pulls/1/comments",
+            body=json.dumps({"body": "Checked", "author": "bot"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 201)
+
+        status, body = self.request(
+            "PATCH",
+            "/api/repos/demo.git/pulls/1",
+            body=json.dumps({"title": "API PR v2"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["title"], "API PR v2")
 
     def test_smart_http_backend_and_post_handling(self):
         status, body = self.request(

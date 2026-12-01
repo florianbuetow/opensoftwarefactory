@@ -30,14 +30,15 @@ const TeamDefinition = (() => {
     }
     const prompt = typeof files["systemprompt.md"] === "string" ? files["systemprompt.md"] : "";
     const promptView = textView(prompt, { detectJSON: false });
+    const configView = textView(typeof config === "string" ? config : JSON.stringify(config, null, 2));
     state.body.replaceChildren(
       h("div", { className: "team-agent-definition-title" },
         h("strong", {}, member.ref),
         h("a", { href: `#agents/${member.ref.replace("@", "/")}` }, "View agent")),
       h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "System prompt (systemprompt.md)"), promptView.toggle),
       promptView.body,
-      h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Config (agent.json)")),
-      h("div", { className: "file-block code" }, typeof config === "string" ? config : JSON.stringify(config, null, 2)));
+      h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Config (agent.json)"), configView.toggle),
+      configView.body);
   }
 
   async function show(filesBox, member) {

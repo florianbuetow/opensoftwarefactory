@@ -1163,3 +1163,63 @@ func TestTheAPIWaitsUntilThePodsAreRead(t *testing.T) {
 		t.Fatalf("healthz: status %d", status)
 	}
 }
+
+func TestGitHostPullRequestLifecycle(t *testing.T) {
+	w := newWorld(t)
+	var opened map[string]any
+	var commented map[string]any
+	gitHost := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/repos/claims-build.git/pulls":
+			opened = body
+			_ = json.NewEncoder(rw).Encode(map[string]any{"number": 1, "title": body["title"], "body": body["body"], "state": "open"})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/repos/claims-build.git/pulls/1":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"number": 1, "title": body["title"], "body": body["body"], "state": "open"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/repos/claims-build.git/pulls/1/comments":
+			commented = body
+			_ = json.NewEncoder(rw).Encode(map[string]any{"number": 1, "state": "open"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/repos/claims-build.git/pulls/1":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"number": 1, "title": "Updated", "body": "B", "state": "merged"})
+		default:
+			t.Fatalf("unexpected git-host request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer gitHost.Close()
+
+	w.s.gitHostURL = gitHost.URL
+	w.repository("claims-build", map[string]any{"url": gitHost.URL + "/claims-build.git"})
+	id := w.devpod(map[string]any{"repository": "claims-build", "source_branch": "main", "work_branch": "agent/pay", "run": "run-1"})
+	w.pod.commits = []commit{{Hash: "c0ffee1", Subject: "Add pay", Author: builder}}
+	ok, result, msg := w.tool(id, "run-1", builder, "create_pull_request", map[string]any{"title": "Pay", "body": "B"})
+	if !ok {
+		t.Fatal(msg)
+	}
+	out := as[map[string]any](t, result)
+	if out["number"] != 1.0 || out["url"] != "/git/browse/claims-build.git?view=pull&pr=1" {
+		t.Fatalf("result = %v", out)
+	}
+	if opened["head"] != "agent/pay" || opened["base"] != "main" {
+		t.Fatalf("opened = %v", opened)
+	}
+	if ok, _, msg = w.tool(id, "run-1", builder, "update_pull_request", map[string]any{"title": "Updated"}); !ok {
+		t.Fatal(msg)
+	}
+	if ok, _, msg = w.tool(id, "run-1", builder, "comment_on_pull_request", map[string]any{"body": "LGTM"}); !ok {
+		t.Fatal(msg)
+	}
+	if commented["body"] != "LGTM" {
+		t.Fatalf("commented = %v", commented)
+	}
+	ok, result, msg = w.tool(id, "run-1", builder, "get_pull_request", nil)
+	if !ok {
+		t.Fatal(msg)
+	}
+	got := as[map[string]any](t, result)
+	if got["state"] != "merged" || got["merged"] != true || got["url"] != "/git/browse/claims-build.git?view=pull&pr=1" {
+		t.Fatalf("get_pull_request = %v", got)
+	}
+}

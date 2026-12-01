@@ -224,9 +224,82 @@ function pretty(text) {
   }).join("\n");
 }
 
-// JSON stays in the code view and never gets a Markdown toggle.
+// JSON documents support a Raw / Pretty tree toggle; non-JSON text remains MD / TXT.
 function isJSONDocument(text) {
   try { JSON.parse(text); return true; } catch { return false; }
+}
+
+function jsonPreviewLabel(value) {
+  if (Array.isArray(value)) return `${value.length} ${value.length === 1 ? "item" : "items"}`;
+  if (value && typeof value === "object") {
+    const count = Object.keys(value).length;
+    return `${count} ${count === 1 ? "key" : "keys"}`;
+  }
+  return "";
+}
+
+function renderJSONValue(value) {
+  if (value === null) return h("span", { className: "json-value json-null" }, "null");
+  if (typeof value === "boolean") return h("span", { className: "json-value json-bool" }, String(value));
+  if (typeof value === "number") return h("span", { className: "json-value json-number" }, String(value));
+  if (typeof value === "string") return h("span", { className: "json-value json-string" }, value === "" ? '""' : value);
+  if (Array.isArray(value)) {
+    if (!value.length) return h("span", { className: "json-empty muted" }, "[]");
+    return h("ul", { className: "json-list" }, ...value.map((item, index) => {
+      if (item !== null && typeof item === "object") {
+        const empty = Array.isArray(item) ? item.length === 0 : Object.keys(item).length === 0;
+        if (empty) return h("li", { className: "json-list-item" }, h("span", { className: "json-index muted" }, `[${index}]`), renderJSONValue(item));
+        const hint = !Array.isArray(item) && (typeof item.name === "string" || typeof item.id === "string" || typeof item.role === "string" || typeof item.kind === "string")
+          ? String(item.name || item.id || item.role || item.kind) : "";
+        return h("li", { className: "json-list-item" },
+          h("details", { className: "json-node", open: true },
+            h("summary", { className: "json-summary" },
+              h("span", { className: "json-index" }, `[${index}]`),
+              hint ? h("span", { className: "json-hint" }, hint) : null,
+              h("span", { className: "json-meta muted" }, jsonPreviewLabel(item))),
+            h("div", { className: "json-children" }, renderJSONValue(item))));
+      }
+      return h("li", { className: "json-list-item" }, renderJSONValue(item));
+    }));
+  }
+  const entries = Object.entries(value);
+  if (!entries.length) return h("span", { className: "json-empty muted" }, "{}");
+  return h("div", { className: "json-object" }, ...entries.map(([key, child]) => {
+    if (child !== null && typeof child === "object") {
+      const empty = Array.isArray(child) ? child.length === 0 : Object.keys(child).length === 0;
+      if (empty) return h("div", { className: "json-entry" }, h("span", { className: "json-key" }, key), renderJSONValue(child));
+      return h("details", { className: "json-node", open: true },
+        h("summary", { className: "json-summary" },
+          h("span", { className: "json-key" }, key),
+          h("span", { className: "json-meta muted" }, jsonPreviewLabel(child))),
+        h("div", { className: "json-children" }, renderJSONValue(child)));
+    }
+    return h("div", { className: "json-entry" }, h("span", { className: "json-key" }, key), renderJSONValue(child));
+  }));
+}
+
+function renderJSONTree(text) {
+  const root = h("div", { className: "json-tree" });
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object") {
+      const empty = Array.isArray(parsed) ? parsed.length === 0 : Object.keys(parsed).length === 0;
+      if (empty) root.append(renderJSONValue(parsed));
+      else {
+        root.append(h("details", { className: "json-node json-root", open: true },
+          h("summary", { className: "json-summary" },
+            h("span", { className: "json-key" }, Array.isArray(parsed) ? "Array" : "Object"),
+            h("span", { className: "json-meta muted" }, jsonPreviewLabel(parsed))),
+          h("div", { className: "json-children" }, renderJSONValue(parsed))));
+      }
+    } else {
+      root.append(renderJSONValue(parsed));
+    }
+    return root;
+  } catch {
+    root.append(h("pre", { className: "file-block code" }, String(text)));
+    return root;
+  }
 }
 
 // Markdown is built as DOM nodes rather than HTML. Raw HTML remains text, and links are limited
@@ -326,42 +399,110 @@ function renderMarkdown(text) {
 }
 
 // The fixed-width control names the view it opens. One persisted preference applies to every
-// non-JSON text view; Markdown is the default until the operator explicitly chooses text.
+// non-JSON text view (Markdown default), and a separate preference applies to JSON (Pretty tree default).
 const TEXT_VIEW_MODE_KEY = "factory.text-view-mode";
+const JSON_VIEW_MODE_KEY = "factory.json-view-mode";
 let textViewMode = (() => {
   try { return localStorage.getItem(TEXT_VIEW_MODE_KEY) === "text" ? "text" : "markdown"; }
   catch { return "markdown"; }
 })();
+let jsonViewMode = (() => {
+  try { return localStorage.getItem(JSON_VIEW_MODE_KEY) === "raw" ? "raw" : "pretty"; }
+  catch { return "pretty"; }
+})();
 
-function setTextViewMode(mode) {
+// Keep the clicked toggle button at its visual position in the viewport when toggling modes
+// changes content height above or inside the scroll container.
+function preserveScrollPosition(anchor, fn) {
+  const before = anchor?.getBoundingClientRect?.().top;
+  fn();
+  if (!anchor || typeof before !== "number" || !Number.isFinite(before)) return;
+  let el = anchor.parentElement;
+  while (el) {
+    const after = anchor.getBoundingClientRect?.().top;
+    if (typeof after !== "number" || !Number.isFinite(after)) break;
+    const delta = after - before;
+    if (Math.abs(delta) < 0.5) return;
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    const overflow = style ? style.overflowY : "";
+    if ((overflow === "auto" || overflow === "scroll" || overflow === "overlay") && el.scrollHeight > el.clientHeight) {
+      el.scrollTop += delta;
+    }
+    el = el.parentElement;
+  }
+  const after = anchor.getBoundingClientRect?.().top;
+  if (typeof after === "number" && Number.isFinite(after) && Math.abs(after - before) >= 0.5 && typeof window !== "undefined") {
+    window.scrollBy?.(0, after - before);
+  }
+}
+
+function setTextViewMode(mode, anchor = null) {
   textViewMode = mode === "text" ? "text" : "markdown";
   try { localStorage.setItem(TEXT_VIEW_MODE_KEY, textViewMode); } catch { /* storage unavailable */ }
   // Render callbacks live on their own controls. Querying the current DOM avoids retaining
   // viewers after navigation while keeping every visible toggle synchronized.
-  for (const toggle of document.querySelectorAll(".text-format-toggle")) toggle.renderTextView?.(true);
+  preserveScrollPosition(anchor, () => {
+    for (const toggle of document.querySelectorAll(".text-format-toggle")) {
+      if (!toggle.isJsonView) toggle.renderTextView?.(true);
+    }
+  });
 }
 
-function textView(text = "", { detectJSON = true, className = "file-block" } = {}) {
+function setJsonViewMode(mode, anchor = null) {
+  jsonViewMode = mode === "raw" ? "raw" : "pretty";
+  try { localStorage.setItem(JSON_VIEW_MODE_KEY, jsonViewMode); } catch { /* storage unavailable */ }
+  preserveScrollPosition(anchor, () => {
+    for (const toggle of document.querySelectorAll(".text-format-toggle")) {
+      if (toggle.isJsonView) toggle.renderTextView?.(true);
+    }
+  });
+}
+
+function jsonView(text = "", { className = "file-block" } = {}) {
+  return textView(text, { detectJSON: true, className, forceJSON: true });
+}
+
+function textView(text = "", { detectJSON = true, className = "file-block", forceJSON = false } = {}) {
   const body = h("div"), toggle = h("button", { type: "button", className: "text-format-toggle" });
   let value = String(text), modeHandler = () => {};
   const render = (notify = false) => {
-    const json = detectJSON && isJSONDocument(value);
-    const markdown = !json && textViewMode === "markdown";
-    toggle.hidden = json;
+    const json = forceJSON || (detectJSON && isJSONDocument(value));
+    toggle.isJsonView = json;
+    if (json) {
+      const prettyMode = jsonViewMode === "pretty";
+      toggle.hidden = false;
+      toggle.className = "text-format-toggle json-format-toggle";
+      toggle.textContent = prettyMode ? "Raw" : "Pretty";
+      toggle.title = prettyMode ? "Switch to raw JSON" : "Switch to pretty tree view";
+      toggle.setAttribute("aria-label", toggle.title);
+      body.className = `${className} ${prettyMode ? "json-pretty" : "code"}`;
+      body.replaceChildren(prettyMode ? renderJSONTree(value) : value);
+      if (notify) modeHandler(prettyMode);
+      return;
+    }
+    const markdown = textViewMode === "markdown";
+    toggle.hidden = false;
+    toggle.className = "text-format-toggle";
     toggle.textContent = markdown ? "TXT" : "MD";
     toggle.title = markdown ? "Switch to plain text" : "Switch to Markdown";
     toggle.setAttribute("aria-label", toggle.title);
-    body.className = `${className} ${json ? "code" : markdown ? "markdown" : "prose"}`;
-    body.replaceChildren(markdown ? renderMarkdown(value) : (json ? pretty(value) : value));
+    body.className = `${className} ${markdown ? "markdown" : "prose"}`;
+    body.replaceChildren(markdown ? renderMarkdown(value) : value);
     if (notify) modeHandler(markdown);
   };
   toggle.renderTextView = render;
-  toggle.onclick = () => setTextViewMode(textViewMode === "markdown" ? "text" : "markdown");
+  toggle.onclick = () => {
+    if (toggle.isJsonView) setJsonViewMode(jsonViewMode === "pretty" ? "raw" : "pretty", toggle);
+    else setTextViewMode(textViewMode === "markdown" ? "text" : "markdown", toggle);
+  };
   render();
   return {
     body, toggle,
     setText(next) { value = String(next); render(); },
-    onMode(handler) { modeHandler = handler; modeHandler(textViewMode === "markdown"); },
+    onMode(handler) {
+      modeHandler = handler;
+      modeHandler(toggle.isJsonView ? jsonViewMode === "pretty" : textViewMode === "markdown");
+    },
   };
 }
 

@@ -222,7 +222,8 @@ const RunsLogic = (() => {
       title: word(raw.title), body: word(raw.body),
       commits: (Array.isArray(raw.commits) ? raw.commits : []).filter((c) => c && typeof c === "object")
         .map((c) => ({ hash: word(c.hash), subject: word(c.subject), author: word(c.author) })),
-      patch: word(raw.patch), pushed: raw.pushed === true, url: /^https?:\/\//.test(word(raw.url)) ? raw.url : "",
+      patch: word(raw.patch), pushed: raw.pushed === true,
+      url: /^(?:https?:\/\/|\/git\/browse\/[A-Za-z0-9][A-Za-z0-9._-]*\.git\?view=pull&pr=\d+$)/.test(word(raw.url)) ? word(raw.url) : "",
     };
   }
 
@@ -569,7 +570,12 @@ const RunsLogic = (() => {
   const openOutputs = new Set(); // the outputs unfolded by hand, so a redraw keeps them open
   function stepDoc(doc, key) {
     if (!doc) return null;
-    const output = doc.output ? h("details", { open: openOutputs.has(key) }, h("summary", {}, "Output"), h("pre", { className: "file-block code source" }, doc.output)) : null;
+    const outputView = doc.output && isJSONDocument(doc.output) ? textView(doc.output, { forceJSON: true }) : null;
+    const output = doc.output
+      ? h("details", { open: openOutputs.has(key) },
+        h("summary", {}, "Output"),
+        outputView ? [h("div", { className: "content-format" }, outputView.toggle), outputView.body] : h("pre", { className: "file-block code source" }, doc.output))
+      : null;
     output?.addEventListener("toggle", () => { if (output.open) openOutputs.add(key); else openOutputs.delete(key); });
     return h("span", { className: "step-doc" },
       doc.command ? h("span", { className: "step-doc-line mono" }, doc.command) : null,
@@ -700,15 +706,21 @@ const RunsLogic = (() => {
     if (event.kind === "tool_call" && event.tool_call_id) {
       const call = messages.flatMap((message) => message?.tool_calls || []).find((item) => item?.id === event.tool_call_id);
       const result = messages.find((message) => message?.role === "tool" && message.tool_call_id === event.tool_call_id);
+      const argsRaw = call?.function?.arguments ? (typeof call.function.arguments === "string" ? call.function.arguments : JSON.stringify(call.function.arguments, null, 2)) : "";
+      const argsView = argsRaw && isJSONDocument(argsRaw) ? textView(argsRaw, { forceJSON: true }) : null;
+      const resView = result?.content && isJSONDocument(result.content) ? textView(result.content, { forceJSON: true }) : null;
       return [
-        call?.function?.arguments ? h("details", {}, h("summary", {}, "Tool arguments"), h("pre", { className: "file-block code" }, pretty(call.function.arguments))) : null,
-        result?.content ? h("details", {}, h("summary", {}, "Tool result"), h("pre", { className: "file-block prose" }, result.content)) : null,
+        argsRaw ? h("details", {}, h("summary", {}, "Tool arguments"),
+          argsView ? [h("div", { className: "content-format" }, argsView.toggle), argsView.body] : h("pre", { className: "file-block code" }, pretty(argsRaw))) : null,
+        result?.content ? h("details", {}, h("summary", {}, "Tool result"),
+          resView ? [h("div", { className: "content-format" }, resView.toggle), resView.body] : h("pre", { className: "file-block prose" }, result.content)) : null,
       ].filter(Boolean);
     }
     if (event.kind === "model_call") {
-      return messages.length
-        ? [h("details", {}, h("summary", {}, `Conversation · attempt ${record.attempt || 1}`), h("pre", { className: "file-block code" }, JSON.stringify(messages, null, 2)))]
-        : [h("p", { className: "evidence-warning" }, "No conversation checkpoint was stored for this model call.")];
+      if (!messages.length) return [h("p", { className: "evidence-warning" }, "No conversation checkpoint was stored for this model call.")];
+      const convView = textView(JSON.stringify(messages, null, 2), { forceJSON: true });
+      return [h("details", {}, h("summary", {}, `Conversation · attempt ${record.attempt || 1}`),
+        h("div", { className: "content-format" }, convView.toggle), convView.body)];
     }
     return [];
   }

@@ -268,6 +268,8 @@ test("workspace files fit their names by default and can be resized to zero", ()
   assert.match(teamsPanels, /column: "\.teamview-files", prop: "--col-detail", min: 0/);
   assert.match(css, /\.page-teams \{ grid-template-columns: var\(--list-fit\) minmax\(0, 1fr\) auto; \}/);
   assert.match(css, /\.teamview-files \{[\s\S]*width: var\(--col-detail, max-content\);/);
+  assert.match(css, /\.teamview-files > \.panel-body \{[\s\S]*flex: 0 1 auto;[\s\S]*min-height: calc\(1\.45em \+ 16px\);/);
+  assert.match(css, /\.teamview-files \.empty-panel \{[\s\S]*margin: 0;[\s\S]*min-height: 1\.45em;/);
   assert.match(app, /Number\(localStorage\.getItem\(widthKey\(tab, c\.prop\)\) \?\? NaN\)/,
     "a saved zero width is restored after reload");
 });

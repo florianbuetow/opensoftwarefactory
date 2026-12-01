@@ -103,7 +103,128 @@ func (s *service) provider(repo *repository) pullRequestProvider {
 	if repo.Kind == kindGitHub {
 		return githubProvider{s}
 	}
+	if s.gitHostURL != "" && strings.HasPrefix(repo.URL, s.gitHostURL+"/") {
+		return gitHostProvider{s}
+	}
 	return plainProvider{}
+}
+
+// gitHostProvider manages pull requests on the built-in git-host service over its JSON API.
+type gitHostProvider struct{ s *service }
+
+func (g gitHostProvider) repoFile(repo *repository) (string, error) {
+	rel := strings.TrimPrefix(repo.URL, g.s.gitHostURL+"/")
+	if rel == "" || strings.Contains(rel, "/") || strings.Contains(rel, "..") || !strings.HasSuffix(rel, ".git") {
+		return "", fmt.Errorf("unsupported git-host repository URL %q", repo.URL)
+	}
+	return rel, nil
+}
+
+func (g gitHostProvider) call(ctx context.Context, method, path string, in, out any) (err error) {
+	baseURL, err := url.Parse(g.s.gitHostURL)
+	if err != nil {
+		return err
+	}
+	var body io.Reader = http.NoBody
+	if in != nil {
+		encoded, marshalErr := json.Marshal(in)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		body = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, baseURL.String(), body)
+	if err != nil {
+		return err
+	}
+	req.URL.Path = strings.TrimRight(baseURL.Path, "/") + path
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := g.s.http.Do(req)
+	if err != nil {
+		return errors.New("git-host is not reachable")
+	}
+	defer func() { err = closeAfter(err, resp.Body) }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(data, &failure)
+		if failure.Error != "" {
+			return fmt.Errorf("git-host answered %s: %s", resp.Status, failure.Error)
+		}
+		return fmt.Errorf("git-host answered %s", resp.Status)
+	}
+	if out != nil {
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+type gitHostPull struct {
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	State  string `json:"state"`
+	Number int    `json:"number"`
+}
+
+func (g gitHostProvider) open(ctx context.Context, p *devPod, repo *repository, title, body string) (number int, address string, err error) {
+	file, err := g.repoFile(repo)
+	if err != nil {
+		return 0, "", err
+	}
+	var pull gitHostPull
+	err = g.call(ctx, http.MethodPost, "/api/repos/"+url.PathEscape(file)+"/pulls", map[string]any{
+		"title": title, "body": body, "head": p.WorkBranch, "base": p.SourceBranch, "created_by": p.Author,
+	}, &pull)
+	if err != nil {
+		return 0, "", err
+	}
+	return pull.Number, fmt.Sprintf("/git/browse/%s?view=pull&pr=%d", file, pull.Number), nil
+}
+
+func (g gitHostProvider) edit(ctx context.Context, repo *repository, pr *pullRequest) error {
+	file, err := g.repoFile(repo)
+	if err != nil {
+		return err
+	}
+	return g.call(ctx, http.MethodPatch, "/api/repos/"+url.PathEscape(file)+"/pulls/"+strconv.Itoa(pr.Number), map[string]any{
+		"title": pr.Title, "body": pr.Body,
+	}, nil)
+}
+
+func (g gitHostProvider) read(ctx context.Context, repo *repository, pr *pullRequest) (map[string]any, error) {
+	file, err := g.repoFile(repo)
+	if err != nil {
+		return nil, err
+	}
+	var pull gitHostPull
+	if err := g.call(ctx, http.MethodGet, "/api/repos/"+url.PathEscape(file)+"/pulls/"+strconv.Itoa(pr.Number), nil, &pull); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"number": pull.Number,
+		"url":    fmt.Sprintf("/git/browse/%s?view=pull&pr=%d", file, pull.Number),
+		"state":  pull.State,
+		"merged": pull.State == "merged",
+		"title":  pull.Title,
+		"body":   pull.Body,
+	}, nil
+}
+
+func (g gitHostProvider) comment(ctx context.Context, repo *repository, pr *pullRequest, body string) error {
+	file, err := g.repoFile(repo)
+	if err != nil {
+		return err
+	}
+	return g.call(ctx, http.MethodPost, "/api/repos/"+url.PathEscape(file)+"/pulls/"+strconv.Itoa(pr.Number)+"/comments", map[string]any{
+		"body": body,
+	}, nil)
 }
 
 // plainProvider is a Git host without pull requests: the record and its patch are all there is.

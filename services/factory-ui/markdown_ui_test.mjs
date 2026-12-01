@@ -71,14 +71,78 @@ test("Markdown rendering treats HTML as text and rejects unsafe links", () => {
   assert.match(JSON.stringify(rendered), /<img src=x/);
 });
 
-test("JSON documents remain code without a toggle", () => {
-  const { isJSONDocument, textView } = setup();
+test("JSON documents render as an open tree view by default and toggle with Raw", () => {
+  const storage = new Map();
+  const { isJSONDocument, textView } = setup(storage);
   assert.equal(isJSONDocument('{"ok":true}'), true);
   assert.equal(isJSONDocument("{prose}"), false);
-  const view = textView('{"ok":true}');
-  assert.equal(view.toggle.hidden, true);
+  const raw = JSON.stringify({
+    ok: true,
+    note: "line 1\nline 2",
+    items: ["one", { name: "two", count: 2 }],
+    empty: {},
+  });
+  const view = textView(raw);
+  assert.equal(view.toggle.hidden, false);
+  assert.equal(view.toggle.textContent, "Raw");
+  assert.equal(view.toggle["aria-label"], "Switch to raw JSON");
+  assert.match(view.body.className, /json-pretty/);
+  const details = all(view.body, "details");
+  assert.ok(details.length >= 2, "nested objects open as details nodes");
+  assert.ok(details.every((d) => d.open === true), "all JSON tree nodes default to open");
+  assert.equal(all(view.body, "ul").length, 1, "arrays render as lists");
+  assert.match(JSON.stringify(view.body), /line 1\\nline 2/, "line breaks are preserved in string values");
+  view.toggle.onclick();
+  assert.equal(view.toggle.textContent, "Pretty");
+  assert.equal(view.toggle["aria-label"], "Switch to pretty tree view");
   assert.match(view.body.className, /code/);
-  assert.equal(view.body.children[0], '{\n  "ok": true\n}');
+  assert.equal(view.body.children[0], raw);
+  assert.equal(storage.get("factory.json-view-mode"), "raw");
+});
+
+test("toggling MD/TXT or JSON preserves the toggle button's scroll position", () => {
+  const storage = new Map();
+  const toggles = [];
+  let offset = 0;
+  const scroller = {
+    scrollHeight: 2000,
+    clientHeight: 500,
+    _scrollTop: 400,
+    get scrollTop() { return this._scrollTop; },
+    set scrollTop(v) { offset -= (v - this._scrollTop); this._scrollTop = v; },
+    parentElement: null,
+  };
+  const context = {
+    document: {
+      createDocumentFragment: () => node("fragment"),
+      querySelectorAll: (selector) => selector === ".text-format-toggle" ? toggles : [],
+    },
+    localStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+    },
+    getComputedStyle: () => ({ overflowY: "auto" }),
+    requestAnimationFrame(callback) { callback(); },
+    iconButton: () => node("button"),
+    h(tag, props = {}, ...children) {
+      const result = node(tag, props, ...children);
+      if (result.className === "text-format-toggle") toggles.push(result);
+      return result;
+    },
+    pretty: (text) => text,
+  };
+  vm.runInNewContext(`${helpers}\nglobalThis.markdownUI = { textView };`, context);
+  const view = context.markdownUI.textView("# Heading\n\nBody");
+  view.toggle.parentElement = scroller;
+  view.toggle.getBoundingClientRect = () => ({ top: 120 + offset });
+  const originalRender = view.toggle.renderTextView;
+  view.toggle.renderTextView = (notify) => {
+    originalRender(notify);
+    offset += 95; // simulate height change above the toggle shifting it down by 95 px
+  };
+  view.toggle.onclick();
+  assert.equal(scroller.scrollTop, 495, "scroll container compensates for height change");
+  assert.equal(view.toggle.getBoundingClientRect().top, 120, "toggle stays at its viewport position");
 });
 
 test("one global preference synchronizes viewers and survives a reload", () => {

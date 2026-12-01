@@ -1105,8 +1105,12 @@ const WorkflowLogic = (() => {
       if (!markdown) requestAnimationFrame(() => growDescription(area));
     };
     toggle.addEventListener("click", () => {
-      draft.mode = draft.mode === "markdown" ? "text" : "markdown";
-      renderMode();
+      const keep = typeof preserveScrollPosition === "function" ? preserveScrollPosition : (_, fn) => fn();
+      keep(toggle, () => {
+        draft.mode = draft.mode === "markdown" ? "text" : "markdown";
+        renderMode();
+        if (draft.mode === "text") growDescription(area);
+      });
       if (draft.mode === "text") area.focus();
     });
     const error = h("p", { className: "error-text", role: "alert", hidden: !draft.error }, draft.error);
@@ -2285,11 +2289,12 @@ const WorkflowLogic = (() => {
       if (typeof config === "string") { try { config = JSON.parse(config); } catch { /* shown as stored */ } }
       const prompt = typeof files["systemprompt.md"] === "string" ? files["systemprompt.md"] : "";
       const promptView = textView(prompt, { detectJSON: false });
+      const configView = textView(typeof config === "string" ? config : JSON.stringify(config, null, 2));
       card.replaceChildren(
         h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "System prompt (systemprompt.md)"), link, promptView.toggle),
         promptView.body,
-        h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Config (agent.json)")),
-        h("div", { className: "file-block code" }, typeof config === "string" ? config : JSON.stringify(config, null, 2)));
+        h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Config (agent.json)"), configView.toggle),
+        configView.body);
     };
     if (entry.status === "loading") {
       card.append(h("span", { role: "status" }, "Loading agent definition…"));

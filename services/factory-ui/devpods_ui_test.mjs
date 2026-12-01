@@ -425,6 +425,7 @@ test("a pull request record is read in one place", () => {
     commits: [{ hash: "0123456789abcdef", subject: "Show the payment date", author: "course/feature-builder@v3" }], patch: "runs/t/pull-request.patch", pushed: true, url: "",
   });
   assert.equal(pullRequest(JSON.stringify({ ...record, url: "https://github.com/acme/site/pull/7" })).url, "https://github.com/acme/site/pull/7");
+  assert.equal(pullRequest(JSON.stringify({ ...record, url: "/git/browse/claims-build.git?view=pull&pr=2" })).url, "/git/browse/claims-build.git?view=pull&pr=2");
   assert.equal(pullRequest(JSON.stringify({ ...record, url: "javascript:alert(1)" })).url, "", "only a web address becomes a link");
   assert.deepEqual(plain(pullRequest("{}")), { repository: "", sourceBranch: "", workBranch: "", title: "", body: "", commits: [], patch: "", pushed: false, url: "" });
   assert.equal(pullRequest("not json"), null);
@@ -467,7 +468,7 @@ test("an agent's commands are one pattern per line", () => {
 test("a session file can be downloaded from its menu and from the viewer, as a file and never as a page", () => {
   assert.match(chat, /\["Download", \(\) => downloadBlob\(fileId\(f\.name\), f\.name\), "", "[^"]+"\],/);
   assert.match(chat, /t\.download = iconButton\("download", "Download file", \(\) => downloadBlob\(fileId\(t\.name\), t\.name\)\);/);
-  assert.match(chat, /h\("span", \{ className: "viewer-actions" \}, t\.download, t\.edit, t\.cancel, t\.save\)/);
+  assert.match(chat, /h\("span", \{ className: "viewer-actions" \}, t\.jsonView\.toggle, t\.download, t\.edit, t\.cancel, t\.save\)/);
   // The bytes are handed over without a type the browser would render, under the file's name.
   assert.match(app, /new Blob\(\[await res\.arrayBuffer\(\)\], \{ type: "application\/octet-stream" \}\)/);
   assert.match(app, /const link = h\("a", \{ href: url, download: name, hidden: true \}\);/);

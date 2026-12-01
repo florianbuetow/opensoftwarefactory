@@ -65,6 +65,7 @@ type service struct {
 	registry        string
 	skillRegistry   string
 	githubAPI       string
+	gitHostURL      string
 	eventStream     string
 	orchestratorURL string
 	blobs           blobClient
@@ -117,6 +118,7 @@ func run() error {
 	s.registry = strings.TrimRight(env("AGENT_REGISTRY_URL", "http://agent-registry:8080"), "/")
 	s.skillRegistry = strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/")
 	s.githubAPI = strings.TrimRight(env("GITHUB_API_URL", "https://api.github.com"), "/")
+	s.gitHostURL = strings.TrimRight(os.Getenv("GIT_HOST_URL"), "/")
 	s.orchestratorURL = strings.TrimRight(env("ORCHESTRATOR_URL", "http://orchestrator:8080"), "/")
 	s.eventStream = env("NATS_STREAM", "FACTORY_WORKFLOW_EVENTS")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -497,8 +497,11 @@ const ConnectorsLogic = (() => {
         const shown = textView(file.content, { detectJSON: false });
         return [h("div", { className: "file-head" }, h("h3", { className: "section-title mono" }, path), shown.toggle), note, shown.body];
       }
-      const body = /\.json$/i.test(path) ? pretty(file.content) : file.content;
-      return [h("div", { className: "file-head" }, h("h3", { className: "section-title mono" }, path)), note, h("div", { className: "file-block code source" }, body)];
+      if (/\.json$/i.test(path)) {
+        const shown = textView(file.content);
+        return [h("div", { className: "file-head" }, h("h3", { className: "section-title mono" }, path), shown.toggle), note, shown.body];
+      }
+      return [h("div", { className: "file-head" }, h("h3", { className: "section-title mono" }, path)), note, h("div", { className: "file-block code source" }, file.content)];
     }
     const output = L.gitOutput(answer);
     if (view === "log") {

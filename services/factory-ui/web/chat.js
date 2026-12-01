@@ -482,11 +482,17 @@ const InteractiveSession = (() => {
         h("div", { className: "chat-author" }, ChatLogic.agentName(t.agent), copyButton(item.text, "answer")), renderRich(item.text, resized));
       if (item.kind === "system") return h("details", { className: "chat-detail" }, h("summary", {}, "System message"),
         h("pre", { className: "file-block prose" }, item.text));
-      const result = item.result === null ? null : isJSONDocument(item.result)
-        ? h("pre", { className: "file-block code" }, pretty(item.result)) : h("pre", { className: "file-block prose" }, item.result);
+      const argsView = item.args && isJSONDocument(item.args) ? textView(item.args, { forceJSON: true }) : null;
+      const resultView = item.result !== null && isJSONDocument(item.result) ? textView(item.result, { forceJSON: true }) : null;
+      const result = resultView ? resultView.body : (item.result === null ? null : h("pre", { className: "file-block prose" }, item.result));
       return h("details", { className: "chat-detail" }, h("summary", {}, "Tool call · ", h("span", { className: "mono" }, item.name)),
-        item.args ? [h("h4", {}, "Arguments"), h("pre", { className: "file-block code" }, item.args)] : null,
-        h("h4", {}, "Result"), result || h("p", { className: "muted" }, "No result stored"));
+        item.args ? (argsView
+          ? [h("div", { className: "file-head" }, h("h4", {}, "Arguments"), argsView.toggle), argsView.body]
+          : [h("h4", {}, "Arguments"), h("pre", { className: "file-block code" }, item.args)]) : null,
+        resultView
+          ? h("div", { className: "file-head" }, h("h4", {}, "Result"), resultView.toggle)
+          : h("h4", {}, "Result"),
+        result || h("p", { className: "muted" }, "No result stored"));
     }
 
     // renderHistory draws the stored messages, then the message being sent and the busy line.
@@ -676,6 +682,9 @@ const InteractiveSession = (() => {
         t.next = iconButton("down", "Next match", () => stepSearch(t, 1));
         // Download saves the stored file under its name; an HTML file is saved, never rendered here.
         t.download = iconButton("download", "Download file", () => downloadBlob(fileId(t.name), t.name));
+        t.jsonView = textView("", { forceJSON: true });
+        t.jsonView.toggle.hidden = true;
+        t.jsonView.onMode(() => { if (!t.editing && t.loaded && ChatLogic.fileKind(t.name) === "json") applySearch(t, true); });
         t.edit = iconButton("edit", "Edit file", () => startEdit(t));
         t.cancel = h("button", { type: "button", onclick: () => cancelEdit(t) }, "Cancel");
         t.save = h("button", { type: "button", onclick: () => saveFile(t) }, "Save");
@@ -683,7 +692,7 @@ const InteractiveSession = (() => {
         t.body = h("div", { className: "viewer-body" });
         t.area = h("textarea", { className: "viewer-editor", hidden: true, spellcheck: false, autocomplete: "off", "aria-label": `Text of ${name}` });
         t.pane = h("div", { className: "chat-pane viewer-pane", role: "tabpanel", hidden: true },
-          h("div", { className: "viewer-bar" }, t.search, t.count, t.prev, t.next, h("span", { className: "viewer-actions" }, t.download, t.edit, t.cancel, t.save)),
+          h("div", { className: "viewer-bar" }, t.search, t.count, t.prev, t.next, h("span", { className: "viewer-actions" }, t.jsonView.toggle, t.download, t.edit, t.cancel, t.save)),
           t.problem, t.body, t.area);
         t.search.addEventListener("input", () => applySearch(t));
         t.search.addEventListener("keydown", (ev) => {
@@ -725,13 +734,14 @@ const InteractiveSession = (() => {
     }
 
     function renderViewerActions(t) {
+      t.jsonView.toggle.hidden = !(ChatLogic.fileKind(t.name) === "json" && !t.editing && t.loaded && !t.loadError && !ChatLogic.jsonProblem(t.text));
       t.edit.hidden = t.editing || locked() || !t.loaded || !ChatLogic.validFileName(t.name);
       t.cancel.hidden = t.save.hidden = !t.editing;
       t.save.disabled = !t.dirty || t.saving;
       t.save.title = t.saving ? "Saving the file" : t.dirty ? `Stores ${t.name} and shows it again` : "Needs a change to save";
     }
 
-    // renderViewer shows the file: Markdown rendered (diagrams drawn), JSON pretty-printed, plain
+    // renderViewer shows the file: Markdown rendered (diagrams drawn), JSON tree/raw, plain
     // text as prose; or, while editing, the text in an editor.
     function renderViewer(t) {
       renderViewerActions(t);
@@ -743,8 +753,9 @@ const InteractiveSession = (() => {
         else if (!t.loaded) fill(t.body);
         else if (kind === "markdown") fill(t.body, h("div", { className: "file-block markdown" }, renderRich(t.text, () => applySearch(t, true))));
         else if (kind === "json") {
-          const shown = ChatLogic.prettyJSON(t.text);
-          fill(t.body, shown.ok ? null : h("p", { className: "error-line" }, `Invalid JSON: ${shown.error}`), h("div", { className: "file-block code" }, shown.text));
+          const problem = ChatLogic.jsonProblem(t.text);
+          if (problem) fill(t.body, h("p", { className: "error-line" }, `Invalid JSON: ${problem}`), h("div", { className: "file-block code" }, t.text));
+          else { t.jsonView.setText(t.text); fill(t.body, t.jsonView.body); }
         } else if (ChatLogic.codeFile(t.name)) fill(t.body, h("div", { className: "file-block code source" }, t.text)); // preformatted, in mono, scrolling sideways
         else fill(t.body, h("div", { className: "file-block prose" }, t.text));
       }

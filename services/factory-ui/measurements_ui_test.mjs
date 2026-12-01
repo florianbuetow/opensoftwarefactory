@@ -34,6 +34,7 @@ function setup(page, responder) {
     iconButton: (_, label, onclick) => h("button", { title: label, onclick }, label),
     emptyPanel: text => h("empty", {}, text), errorPanel: text => h("error", {}, text), dataTable: (headers, rows) => h("table", { headers }, rows),
     notify() {}, creatorHeaders: () => ({}), agentFields: () => h("div"), memoryObjectHash: id => `#artifacts/${id}`,
+    textView: (text) => ({ toggle: h("button", { className: "text-format-toggle" }, "Raw"), body: h("div", {}, text), setText(next) { this.body.textContent = next; } }),
     setInterval: fn => { timers.push(fn); return timers.length; }, clearInterval() {},
     api: async (...args) => { requests.push(args); return responder(...args); },
   };
