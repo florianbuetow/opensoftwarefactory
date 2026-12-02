@@ -690,9 +690,9 @@ pre.logs.wrap { white-space: pre-wrap; }
 .mcp-editor { display: block; width: 100%; min-height: 64px; padding: 8px 10px; resize: none; overflow: hidden; background: var(--canvas); }
 #mcp-services .row-title { margin-right: 8px; }
 .row-title.schedule-disabled { color: var(--muted); } /* a disabled schedule in the sidebar */
-.mcp-health { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--muted); }
-.mcp-health.ok { background: var(--done); }
-.mcp-health.bad { background: var(--failed); }
+.mcp-health, .tree-dot { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--muted); }
+.mcp-health.ok, .tree-dot.ok { background: var(--done); }
+.mcp-health.bad, .tree-dot.bad { background: var(--failed); }
 .mcp-token { display: flex; gap: 8px; align-items: center; }
 .mcp-token input { flex: 1; min-width: 0; max-width: 560px; }
 .mcp-upstream-tools td { vertical-align: top; padding-top: 10px; padding-bottom: 10px; }

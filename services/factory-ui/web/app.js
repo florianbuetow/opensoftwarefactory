@@ -843,7 +843,7 @@ function fill(parent, ...items) {
 }
 
 // createTree renders a folder tree into a <ul> and returns its controller. Every tab's
-// sidebar uses it. A node is { id, label, sub, title, mono, children, load }: a node
+// sidebar uses it. A node is { id, label, sub, dot, title, mono, children, load }: a node
 // with children (an array) or load (an async function returning nodes, called once
 // when the folder is first opened) is a folder. Clicking a row selects it and opens it
 // if it is a folder; the caret only opens or closes. Arrow keys move, open, and close.
@@ -881,7 +881,8 @@ function createTree(container, { onSelect = () => {}, onContext = null } = {}) {
     },
     h("span", { className: "caret" + (open ? " open" : "") + (leaf ? " leaf" : ""), onclick: (ev) => { ev.stopPropagation(); if (!leaf) ctl.toggle(n.id); } }, leaf ? null : icon("triangle", 12)),
     h("span", { className: "tree-label" + (n.mono ? " mono" : ""), dataset: n.full ? { full: n.full } : undefined }, n.label),
-    n.sub ? h("span", { className: "tree-sub" }, n.sub) : null);
+    n.sub ? h("span", { className: "tree-sub" }, n.sub) : null,
+    n.dot ? h("span", { className: `tree-dot ${n.dot.kind || ""}`, role: "img", title: n.dot.label || "", "aria-label": n.dot.label || "" }) : null);
     const li = h("li", { role: "none" }, row);
     if (open && kids?.length) li.append(h("ul", { role: "group" }, ...kids.map((k) => item(k, n.id))));
     return li;

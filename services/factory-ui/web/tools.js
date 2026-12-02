@@ -11,38 +11,50 @@
   const tree = createTree($("tools-list"), { onSelect: (node) => { if (location.hash !== hashFor(node.ref)) location.hash = hashFor(node.ref); } });
   const findTool = (ref) => state.services.flatMap((s) => s.tools).find((t) => t.ref === ref);
   const findService = (name) => state.services.find((s) => s.name === name);
+  const serviceErrorText = (service) => service.error ? `Cannot list tools from ${service.name}: ${service.error}` : "";
 
   function renderTree() {
-    tree.setRoots(state.services.map((s) => ({
-      id: `s:${s.name}`, ref: s.name, label: s.name, title: `${s.source === "factory" ? "Factory tools" : "MCP service"} ${s.name}`,
-      children: s.tools.map((t) => ({ id: `t:${t.ref}`, ref: t.ref, label: t.name, title: t.ref })),
-    })));
+    tree.setRoots(state.services.map((s) => {
+      const errorText = serviceErrorText(s);
+      return {
+        id: `s:${s.name}`, ref: s.name, label: s.name,
+        title: errorText || `${s.source === "factory" ? "Factory tools" : "MCP service"} ${s.name}`,
+        dot: errorText ? { kind: "bad", label: errorText } : null,
+        children: s.tools.map((t) => ({ id: `t:${t.ref}`, ref: t.ref, label: t.name, title: t.ref })),
+      };
+    }));
     const notes = [];
-    if (state.errors.length) notes.push(h("p", { className: "error-text", role: "alert" }, `Cannot list tools from ${state.errors.join(", ")}`));
     if (state.loaded && !state.services.length) notes.push(emptyPanel("No tools available"));
     $("tools-empty").replaceChildren(...notes);
   }
 
   function renderDetail() {
     const tool = findTool(state.selected), service = findService(state.selected);
+    const gatewayError = state.errors.length
+      ? h("section", { className: "section" }, h("p", { className: "error-text", role: "alert" }, `Cannot list tools from ${state.errors.join(", ")}`))
+      : null;
     title.textContent = tool ? tool.name : service ? service.name : "";
     if (tool) {
-      detail.replaceChildren(
+      detail.replaceChildren(...[
+        gatewayError,
         h("section", { className: "section" }, h("h3", { className: "section-title" }, "Service"), h("p", {}, h("a", { href: hashFor(tool.service) }, tool.service))),
         h("section", { className: "section" }, h("h3", { className: "section-title" }, "Description"), h("p", {}, tool.description || "No description")),
         h("section", { className: "section" }, h("h3", { className: "section-title" }, "Input schema"),
           h("pre", { className: "code" }, JSON.stringify(tool.inputSchema || {}, null, 2))),
-      );
+      ].filter(Boolean));
     } else if (service) {
-      detail.replaceChildren(
+      detail.replaceChildren(...[
+        gatewayError,
         h("section", { className: "section" }, h("h3", { className: "section-title" }, "Source"),
           h("p", {}, service.source === "factory" ? "Factory tools" : "MCP service")),
         h("section", { className: "section" }, h("h3", { className: "section-title" }, "Tools"),
-          service.tools.length ? dataTable(["Name", "Description"], service.tools.map((t) =>
-            h("tr", {}, h("td", {}, h("a", { href: hashFor(t.ref) }, t.name)), h("td", { className: "wrap-cell" }, t.description || "No description"))))
-            : h("p", {}, "This service offers no tools")),
-      );
-    } else detail.replaceChildren(emptyPanel("No tool selected"));
+          service.error
+            ? h("p", { className: "error-text", role: "alert" }, serviceErrorText(service))
+            : service.tools.length ? dataTable(["Name", "Description"], service.tools.map((t) =>
+              h("tr", {}, h("td", {}, h("a", { href: hashFor(t.ref) }, t.name)), h("td", { className: "wrap-cell" }, t.description || "No description"))))
+              : h("p", {}, "This service offers no tools")),
+      ].filter(Boolean));
+    } else detail.replaceChildren(state.errors.length ? errorPanel(`Cannot list tools from ${state.errors.join(", ")}`) : emptyPanel("No tool selected"));
   }
 
   // select shows a tool ("service/tool") or a service ("service"); anything else shows the first service.
@@ -84,15 +96,19 @@
       const response = await api("GET", "/api/mcp-gateway/api/services");
       const listed = (response.services || []).map((s) => typeof s === "string" ? { name: s } : s).filter((s) => s.name);
       for (const s of listed) {
-        if (s.error) errors.push(s.name);
+        if (s.error) services.push({ name: s.name, source: "mcp", tools: [], error: String(s.error) });
         else targets.push({ name: s.name, source: "mcp", discover: window.discoverMcpServiceTools });
       }
     } catch { errors.push("the MCP gateway"); }
 
     const results = await Promise.allSettled(targets.map((target) => discoverOne(target.name, target.discover)));
     results.forEach((r, i) => {
-      if (r.status === "fulfilled") services.push({ name: targets[i].name, source: targets[i].source, tools: r.value });
-      else errors.push(targets[i].name);
+      const target = targets[i];
+      if (r.status === "fulfilled") services.push({ name: target.name, source: target.source, tools: r.value, error: "" });
+      else {
+        const reason = r.reason?.name === "AbortError" ? "Discovery timed out" : (r.reason?.message || String(r.reason || "unreachable"));
+        services.push({ name: target.name, source: target.source, tools: [], error: reason });
+      }
     });
 
     if (seq !== state.seq || activeTab !== "tools") return;
