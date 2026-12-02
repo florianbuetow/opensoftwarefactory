@@ -48,9 +48,10 @@ test("the repositories are read in one place, sorted by name, without any token"
 test("the dev pods are read in one place: the runs that hold one, and when it expires", () => {
   const { devPods, timeLeft, phaseState } = logic();
   const pods = devPods(PODS);
-  assert.deepEqual(plain(pods[0]), { id: "pod-1", repository: "claims-build", name: "", sourceBranch: "main", workBranch: "agent/pay-1a2b3c4d", runs: ["trace-1"], lastActivity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Running" });
+  assert.deepEqual(plain(pods[0]), { id: "pod-1", repository: "claims-build", name: "", sourceBranch: "main", sourceCommit: "", workBranch: "agent/pay-1a2b3c4d", runs: ["trace-1"], lastActivity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Running" });
+  assert.equal(devPods([{ ...PODS[0], source_commit: "0123456789abcdef" }])[0].sourceCommit, "0123456789abcdef");
   assert.deepEqual(plain(devPods({ devpods: PODS })), plain(pods));
-  assert.deepEqual(plain(devPods([{ id: "p", expires: "0001-01-01T00:00:00Z" }])), [{ id: "p", repository: "", name: "", sourceBranch: "", workBranch: "", runs: [], lastActivity: "", expires: "", phase: "Unknown" }], "Go's zero time is no time");
+  assert.deepEqual(plain(devPods([{ id: "p", expires: "0001-01-01T00:00:00Z" }])), [{ id: "p", repository: "", name: "", sourceBranch: "", sourceCommit: "", workBranch: "", runs: [], lastActivity: "", expires: "", phase: "Unknown" }], "Go's zero time is no time");
   assert.deepEqual(plain(devPods(undefined)), []);
   const now = Date.parse("2026-11-17T10:00:30Z");
   assert.equal(timeLeft(pods[0], now), "Held by a run", "kept while a run that uses it is open");
@@ -497,6 +498,8 @@ test("a dev pod is shut down from the Dev Pods list and from its own view, with 
   assert.equal(destroyQuestion({ workBranch: "agent/x", runs: [] }), "Destroy the dev pod on agent/x? Work that was not pushed is lost.");
   assert.equal(destroyQuestion({ workBranch: "agent/x", runs: ["t1"] }, () => "Build · now"), "Destroy the dev pod on agent/x? Warning: a run still uses it (Build · now). Work that was not pushed is lost.");
   assert.equal(destroyQuestion({ workBranch: "agent/x", runs: ["t1", "t2"] }), "Destroy the dev pod on agent/x? Warning: 2 runs still use it. Work that was not pushed is lost.");
+  assert.equal(destroyQuestion({ id: "pod-3", name: "scratch", runs: [] }), "Destroy the dev pod scratch? Its files are lost.");
+  assert.equal(destroyQuestion({ id: "pod-4", runs: [] }), "Destroy this dev pod? Its files are lost.");
   // From the list: the pod a run holds warns; declined, nothing is deleted.
   const list = pages();
   await list.openPod("");
@@ -523,4 +526,28 @@ test("a dev pod is shut down from the Dev Pods list and from its own view, with 
   await settle();
   assert.deepEqual(view.writes().at(-1), { method: "DELETE", path: "/api/connectors/devpods/pod-1", body: undefined });
   assert.equal(view.context.location.hash, "#devpods");
+});
+
+test("a dev pod without a repository omits Git views and shows files directly", async () => {
+  const noRepoPod = { id: "pod-3", repository: "", name: "", source_branch: "", work_branch: "", runs: [], last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Running" };
+  const ui = pages({ pods: [noRepoPod] });
+  await ui.open();
+  assert.deepEqual(ui.rows(1)[0].slice(0, 5), ["Running", "Unnamed", "None", "None", "No runs"]);
+
+  await ui.openPod("/pod-3");
+  assert.deepEqual(plain(ui.tree.roots.map((n) => [n.id, n.label, n.title])), [
+    ["pod:pod-3", "pod-3", "The dev pod on show · No repository"],
+  ]);
+  const groups = ui.tree.roots[0].children;
+  assert.deepEqual(plain(groups.map((n) => [n.id, n.label])), [["@agent", "Agent"], ["@files", "Filesystem"]]);
+  assert.equal(ui.tree.selected, "AGENTS.md", "opens the first file instead of diff");
+  assert.match(ui.detail.textContent, /^Running·No repositoryDestroyAGENTS\.md/);
+  assert.equal(ui.calls.some((c) => c.path.endsWith("/diff") || c.path.endsWith("/log")), false, "never requests git views");
+});
+
+test("a dev pod with a pinned source commit shows it in the pod view status line", async () => {
+  const pinnedPod = { ...PODS[0], id: "pod-4", source_commit: "0123456789abcdef" };
+  const ui = pages({ pods: [pinnedPod] });
+  await ui.openPod("/pod-4");
+  assert.match(ui.detail.textContent, /Commit 0123456/);
 });

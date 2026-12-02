@@ -879,8 +879,10 @@ test("a team's workflow member is pinned, named by its workflow, and can move to
   ui.server.store.crew = [ui.server.crew];
   await ui.open("/crew/team");
   assert.equal(find(ui.byId("inspector"), (n) => n.tag === "button" && ["Make lead", "Remove"].includes(n.textContent)), undefined, "member actions stay in the context menu only");
-  const member = () => find(ui.byId("inspector"), (n) => n.dataset.member === "inner");
+  const member = (name = "inner") => find(ui.byId("inspector"), (n) => n.dataset.member === name);
   assert.equal(member().textContent, "innerWorkflow v1", "the name without the version, then the pinned version");
+  assert.ok(member().className.split(/\s+/).includes("workflow"), "workflow member tile carries the workflow class");
+  assert.ok(!member("coder").className.split(/\s+/).includes("workflow"), "persistent agent member tile stays without the workflow class");
   assert.equal(find(ui.byId("canvas"), (n) => n.attrs["data-step"] === "team").attrs["aria-label"], "Step Team: demo/coder@v1 · 2 members");
   // "+" offers the workflows that are not members yet, pinned to their newest version.
   const menus = [];
@@ -1083,8 +1085,8 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   const ui = page();
   ship(ui);
   await ui.open("/ship/pod");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Repository", "Source branch", "Work branch", "Name", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
-  assert.deepEqual(panelField(ui, "repository").children.map((o) => o.textContent), ["claims-build", "site"], "filled from the connectors API");
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Repository", "Source branch", "Source commit", "Work branch", "Name", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
+  assert.deepEqual(panelField(ui, "repository").children.map((o) => o.textContent), ["No repository", "claims-build", "site"], "filled from the connectors API with No repository first");
   assert.equal(panelField(ui, "work_branch").value, "agent/pay-{trace_id}");
   assert.equal(panelField(ui, "work_branch").placeholder, "agent/{trace_id}", "the default");
   assert.equal(panelField(ui, "name").placeholder, "No name");
@@ -1121,22 +1123,47 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   assert.equal("rules" in storedStep(ui, "pod") || "protected" in storedStep(ui, "pod"), false);
 });
 
-test("a chosen repository brings its default branch, and a new dev pod starts with the default work branch", async () => {
+test("a new dev pod starts without a repository, and choosing one brings its default branch and work branch", async () => {
   const ui = page();
   await ui.open("/demo");
   await ui.run("Add dev pod");
   assert.ok(ui.tiles().includes("dev-pod-1"), "named Dev Pod 1");
-  assert.equal(panelField(ui, "repository").children.find((o) => o.selected).textContent, "claims-build", "the first repository, as a new agent step gets the first agent");
-  assert.equal(panelField(ui, "source_branch").value, "main");
-  assert.equal(panelField(ui, "work_branch").value, "agent/{trace_id}");
-  await change(ui, "source_branch", "");
+  assert.equal(panelField(ui, "repository").children.find((o) => o.selected).textContent, "No repository");
+  assert.equal(panelField(ui, "source_branch"), undefined, "hidden without a repository");
+  assert.equal(panelField(ui, "source_commit"), undefined, "hidden without a repository");
+  assert.equal(panelField(ui, "work_branch"), undefined, "hidden without a repository");
+  assert.deepEqual(panelProblems(ui), [], "valid without a repository");
   await change(ui, "repository", "site");
   assert.equal(panelField(ui, "source_branch").value, "trunk", "the repository's default branch");
+  assert.equal(panelField(ui, "source_commit").value, "");
+  assert.equal(panelField(ui, "source_commit").placeholder, "Latest");
+  assert.equal(panelField(ui, "work_branch").value, "agent/{trace_id}", "the default work branch");
+  await change(ui, "source_commit", "not-a-sha");
+  assert.deepEqual(panelProblems(ui), ["Source commit must be a 7-64 character hexadecimal commit hash"]);
+  await change(ui, "source_commit", "abc1234");
+  assert.deepEqual(panelProblems(ui), []);
+  await saveNow(ui);
+  assert.equal(storedStep(ui, "dev-pod-1").source_commit, "abc1234");
+  await change(ui, "repository", "claims-build");
+  assert.equal(panelField(ui, "source_commit").value, "", "switching repository clears source_commit");
+  await change(ui, "source_commit", "def5678");
+  await change(ui, "source_commit", "");
+  await saveNow(ui);
+  assert.equal(storedStep(ui, "dev-pod-1").source_commit, undefined, "clearing source_commit deletes it");
+  await change(ui, "source_commit", "0123456");
+  await change(ui, "repository", "site");
   await change(ui, "work_branch", "trunk");
   assert.deepEqual(panelProblems(ui), ["The work branch must differ from the source branch"]);
   await change(ui, "work_branch", "");
+  assert.deepEqual(panelProblems(ui), ["A dev pod needs a work branch"]);
+  await change(ui, "source_commit", "9876543");
   await change(ui, "repository", "");
-  assert.deepEqual(panelProblems(ui), ["A dev pod needs a repository", "A dev pod needs a work branch"]);
+  assert.equal(panelField(ui, "source_branch"), undefined, "clearing repository clears branches");
+  assert.equal(panelField(ui, "source_commit"), undefined, "clearing repository clears source_commit");
+  assert.equal(panelField(ui, "work_branch"), undefined);
+  assert.deepEqual(panelProblems(ui), []);
+  await saveNow(ui);
+  assert.deepEqual(storedStep(ui, "dev-pod-1"), { id: "dev-pod-1", service: "devpod", position: { x: 268, y: 40 } });
 });
 
 test("the node panel of a command has Command, Timeout and Allow failure; a stop step nothing but its ID", async () => {

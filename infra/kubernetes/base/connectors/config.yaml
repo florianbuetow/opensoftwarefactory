@@ -4,3 +4,4 @@ event_viewer:
 devpod:
   work_port: 8080
   helper_port: 8081
+  idle_minutes: 30

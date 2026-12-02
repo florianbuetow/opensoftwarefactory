@@ -204,6 +204,14 @@ def check_revision(value: str, field: str) -> str:
     return value
 
 
+def check_commit_hash(value: str, field: str) -> str:
+    """Return normalized lowercase commit hash when `value` is 7-64 hex digits, or refuse."""
+    cleaned = value.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,64}", cleaned):
+        raise RefusalError(f"{field} {value!r} must be a 7-64 character hexadecimal commit hash.")
+    return cleaned
+
+
 # ---------------------------------------------------------------- state of this pod
 
 
@@ -259,27 +267,88 @@ def empty_workspace() -> None:
 # ---------------------------------------------------------------- /clone
 
 
+def resolve_source_commit(source: str, source_commit: str) -> tuple[str | None, str | None]:
+    """Resolve `source_commit` to a commit SHA and verify it belongs to `source`."""
+    code, resolved_out, _ = git(["rev-parse", "--verify", "--quiet", f"{source_commit}^{{commit}}"], WORKSPACE, as_work=True)
+    resolved = resolved_out.strip()
+    if code != 0 or not resolved:
+        return None, f"The source_commit {source_commit!r} was not found as a commit in the repository."
+    code, _, _ = git(["merge-base", "--is-ancestor", resolved, "HEAD"], WORKSPACE, as_work=True)
+    if code != 0:
+        return None, f"Commit {resolved} is not an ancestor of source branch {source!r}."
+    return resolved, None
+
+
+def existing_clone_result(url: str, source: str, source_commit: str, work: str) -> JsonObject:
+    """Return existing start_commit if the cloned repository matches, else refuse."""
+    state = load_state()
+    code, head, _ = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
+    same_repo = state.get("url") == url and state.get("source_branch") == source and state.get("work_branch") == work
+    if same_repo and state.get("source_commit", "") == source_commit and code == 0:
+        return {
+            "ok": True,
+            "start_commit": state.get("start_commit") or head.strip(),
+            "output": f"The repository is already cloned and on the work branch {work}.",
+        }
+    raise RefusalError("The pod already holds a clone of another repository, source commit, or work branch. Use a new pod.")
+
+
+def work_branch_checkout(work: str, resolved_commit: str | None) -> tuple[list[str], bool, str | None]:
+    """Return `(checkout_args, existed, error_message)` for checking out `work`."""
+    code, _, _ = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{work}^{{commit}}"], WORKSPACE, as_work=True)
+    existed = code == 0
+    if existed and resolved_commit:
+        anc_code, _, _ = git(["merge-base", "--is-ancestor", resolved_commit, f"refs/remotes/origin/{work}"], WORKSPACE, as_work=True)
+        if anc_code != 0:
+            return [], True, f"Existing work branch {work!r} does not contain source_commit {resolved_commit}."
+    if existed:
+        return ["checkout", "-b", work, "--track", "origin/" + work], True, None
+    if resolved_commit:
+        return ["checkout", "-b", work, resolved_commit], False, None
+    return ["checkout", "-b", work], False, None
+
+
+def finish_clone(url: str, source: str, source_commit: str, work: str, name: str, email: str, output: str) -> JsonObject:
+    """Resolve optional `source_commit`, switch to `work`, configure author, and save state."""
+    resolved_commit: str | None = None
+    if source_commit:
+        resolved_commit, commit_err = resolve_source_commit(source, source_commit)
+        if commit_err:
+            empty_workspace()
+            return {"ok": False, "error": commit_err, "output": output}
+
+    checkout, existed, branch_err = work_branch_checkout(work, resolved_commit)
+    if branch_err:
+        empty_workspace()
+        return {"ok": False, "error": branch_err, "output": output}
+    for step in (checkout, ["config", "user.name", name], ["config", "user.email", email]):
+        code, out, err = git(step, WORKSPACE, as_work=True)
+        output += out + err
+        if code != 0:
+            empty_workspace()
+            return {"ok": False, "error": f"The clone worked, but git {step[0]} failed: {last_line(out + err)}", "output": output}
+    code, head, err = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
+    if code != 0:
+        empty_workspace()
+        return {"ok": False, "error": f"The clone has no commit: {last_line(err)}", "output": output}
+    start = head.strip()
+    save_state({"url": url, "source_branch": source, "source_commit": source_commit, "work_branch": work, "start_commit": start})
+    return {"ok": True, "start_commit": start, "output": output, "work_branch": work, "work_branch_existed": existed}
+
+
 def clone(body: JsonObject) -> JsonObject:
     """Clone the repository into the empty workspace and switch to the work branch."""
     url = check_url(text_field(body, "url"))
     source = check_branch(text_field(body, "source_branch"), "source_branch")
     work = check_branch(text_field(body, "work_branch"), "work_branch")
+    raw_commit = text_field(body, "source_commit", required=False)
+    source_commit = check_commit_hash(raw_commit, "source_commit") if raw_commit.strip() else ""
     name = text_field(body, "author_name", required=False) or DEFAULT_AUTHOR[0]
     email = text_field(body, "author_email", required=False) or DEFAULT_AUTHOR[1]
     if work == source:
         raise RefusalError(f"The work branch {work!r} is the same as the source branch. Choose another name for the work branch.")
     if has_clone():
-        state = load_state()
-        code, head, _ = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
-        if state.get("url") == url and state.get("work_branch") == work and code == 0:
-            return {
-                "ok": True,
-                "start_commit": state.get("start_commit") or head.strip(),
-                "output": f"The repository is already cloned and on the work branch {work}.",
-            }
-        raise RefusalError(
-            "The pod already holds a clone of another repository or work branch. Use a new pod for this repository and work branch."
-        )
+        return existing_clone_result(url, source, source_commit, work)
     os.makedirs(WORKSPACE, exist_ok=True)
     if os.listdir(WORKSPACE):
         raise RefusalError("/workspace is not empty and holds no clone. Use a new pod.")
@@ -291,22 +360,7 @@ def clone(body: JsonObject) -> JsonObject:
         empty_workspace()
         return {"ok": False, "error": clone_error(output, source), "output": output}
     give_to_work_user(WORKSPACE)
-
-    code, _, _ = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{work}^{{commit}}"], WORKSPACE, as_work=True)
-    existed = code == 0
-    checkout = ["checkout", "-b", work, "--track", "origin/" + work] if existed else ["checkout", "-b", work]
-    steps = [checkout, ["config", "user.name", name], ["config", "user.email", email]]
-    for step in steps:
-        code, out, err = git(step, WORKSPACE, as_work=True)
-        output += out + err
-        if code != 0:
-            return {"ok": False, "error": f"The clone worked, but git {step[0]} failed: {last_line(out + err)}", "output": output}
-    code, head, err = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
-    if code != 0:
-        return {"ok": False, "error": f"The clone has no commit: {last_line(err)}", "output": output}
-    start = head.strip()
-    save_state({"url": url, "source_branch": source, "work_branch": work, "start_commit": start})
-    return {"ok": True, "start_commit": start, "output": output, "work_branch": work, "work_branch_existed": existed}
+    return finish_clone(url, source, source_commit, work, name, email, output)
 
 
 def clone_error(output: str, source: str) -> str:
@@ -463,7 +517,8 @@ def protect(body: JsonObject) -> JsonObject:
     paths = text_list(body.get("paths"))
     if paths is None or not all(item.strip() for item in paths):
         raise RefusalError('The field paths must be a list of glob patterns, for example ["tests/**", "verify.sh"].')
-    need_clone()
+    if not os.path.isdir(WORKSPACE):
+        raise RefusalError("The workspace directory does not exist.")
     for pattern in paths:
         if normal_pattern(pattern).split("/")[0] == ".git" or ".." in pattern.split("/"):
             raise RefusalError(f"The pattern {pattern!r} is not allowed: .git and paths outside /workspace cannot be protected.")

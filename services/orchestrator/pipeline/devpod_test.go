@@ -923,8 +923,12 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 	def := func(steps ...Step) *Definition { return &Definition{Name: "w", Steps: steps} }
 	inner := Step{ID: "sub", Service: WorkflowService, Workflow: "inner"}
 	talk := Step{ID: "talk", Service: InteractiveService, Agent: "helper@v1"}
+	emptyPod := Step{ID: "pod", Service: DevPodService}
 	for name, d := range map[string]*Definition{
 		"pod":              def(pod, agentStep("code", "pod"), command, stop),
+		"pinned full sha":  def(change(pod, func(s *Step) { s.SourceCommit = "0123456789abcdef0123456789abcdef01234567" }), agentStep("code", "pod"), command, stop),
+		"pinned short sha": def(change(pod, func(s *Step) { s.SourceCommit = "AbCdEf1" }), agentStep("code", "pod"), command, stop),
+		"empty pod":        def(emptyPod, agentStep("code", "pod"), command, stop),
 		"named pod":        def(change(pod, func(s *Step) { s.Name = "payment-date"; s.WorkBranch = "agent/payment-date" }), agentStep("code", "pod")),
 		"command options":  def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Timeout = "10m"; s.AllowFailure = true })),
 		"back to agent":    def(pod, agentStep("code", "pod"), command, gate("code", "verify"), change(stop, func(s *Step) { s.DependsOn = []string{"review"} })),
@@ -941,39 +945,50 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		def  *Definition
 		want string
 	}{
-		"two pods":            {def(pod, change(pod, func(s *Step) { s.ID = "second" })), "a workflow has only one"},
-		"no repository":       {def(change(pod, func(s *Step) { s.Repository = "" })), "needs the repository"},
-		"no source branch":    {def(change(pod, func(s *Step) { s.SourceBranch = "" })), "needs a source_branch"},
-		"no work branch":      {def(change(pod, func(s *Step) { s.WorkBranch = "" })), "needs a work_branch"},
-		"bad placeholder":     {def(change(pod, func(s *Step) { s.WorkBranch = "agent/{run}" })), "needs a work_branch"},
-		"work equals source":  {def(change(pod, func(s *Step) { s.WorkBranch = "main" })), "must differ from the source_branch"},
-		"bad pod name":        {def(change(pod, func(s *Step) { s.Name = "my pod" })), "name"},
-		"pod with agent":      {def(change(pod, func(s *Step) { s.Agent = "coder@v1" })), "takes only repository"},
-		"empty protected":     {def(change(pod, func(s *Step) { s.Protected = []string{" "} })), "empty protected path"},
-		"rule tool":           {def(change(pod, func(s *Step) { s.Rules = []Rule{{Tool: "read_file", Message: "no"}} })), "tool must be write_file, edit_file, or run_command"},
-		"rule message":        {def(change(pod, func(s *Step) { s.Rules = []Rule{{Tool: "edit_file"}} })), "needs a message"},
-		"rule expression":     {def(change(pod, func(s *Step) { s.Rules = []Rule{{Tool: "run_command", Matches: "(", Message: "no"}} })), "not a regular expression"},
-		"pod after a merge":   {def(work("a"), Step{ID: "collect", Service: MergeService, DependsOn: []string{"a"}}, change(pod, func(s *Step) { s.DependsOn = []string{"collect"} })), `cannot come after the merge step "collect"`},
-		"command no pod":      {def(agentStep("code"), command), "must depend on the devpod step"},
-		"command beside pod":  {def(pod, agentStep("code"), command), "must depend on the devpod step"},
-		"stop beside pod":     {def(pod, agentStep("code"), change(stop, func(s *Step) { s.DependsOn = []string{"code"} })), "must depend on the devpod step"},
-		"command no command":  {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Command = " " })), "needs the command it runs"},
-		"command too long":    {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Timeout = "11m" })), "must not be longer than"},
-		"repository on agent": {def(change(agentStep("code"), func(s *Step) { s.Repository = "claims-build" })), "only a devpod step"},
-		"rules on agent":      {def(change(agentStep("code"), func(s *Step) { s.Rules = []Rule{{Tool: "edit_file", Message: "no"}} })), "only a devpod step"},
-		"command on agent":    {def(change(agentStep("code"), func(s *Step) { s.Command = "ls" })), "only a command step"},
-		"allow on gate":       {def(Step{ID: "review", Service: GateService, AllowFailure: true}), "only a command step"},
-		"limit without edge":  {def(agentStep("code"), Step{ID: "review", Service: GateService, DependsOn: []string{"code"}, MaxRejections: 2}), "only a gate step with on_reject"},
-		"limit on agent":      {def(change(agentStep("code"), func(s *Step) { s.MaxRejections = 2 })), "only a gate step with on_reject"},
-		"negative limit":      {def(agentStep("code"), change(gate("code", "code"), func(s *Step) { s.MaxRejections = -1 })), "max_rejections must be a positive whole number"},
-		"back to unknown":     {def(agentStep("code"), gate("gone", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to itself":      {def(agentStep("code"), gate("review", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to no ancestor": {def(agentStep("code"), agentStep("other"), gate("other", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to plain step":  {def(work("code"), gate("code", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to gate":        {def(Step{ID: "first", Service: GateService}, gate("first", "first")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to command":     {def(pod, agentStep("code", "pod"), command, gate("verify", "verify")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to pod":         {def(pod, agentStep("code", "pod"), gate("pod", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
-		"back to stop":        {def(pod, agentStep("code", "pod"), command, stop, gate("stop", "stop")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"two pods":              {def(pod, change(pod, func(s *Step) { s.ID = "second" })), "a workflow has only one"},
+		"bad repository":        {def(change(pod, func(s *Step) { s.Repository = "bad repo" })), "needs the repository"},
+		"branches no repo":      {def(change(pod, func(s *Step) { s.Repository = "" })), "without a repository"},
+		"source no repo":        {def(change(pod, func(s *Step) { s.Repository = ""; s.WorkBranch = "" })), "without a repository"},
+		"commit no repo":        {def(change(emptyPod, func(s *Step) { s.SourceCommit = "0123456" })), "without a repository"},
+		"work no repo":          {def(change(pod, func(s *Step) { s.Repository = ""; s.SourceBranch = "" })), "without a repository"},
+		"no source branch":      {def(change(pod, func(s *Step) { s.SourceBranch = "" })), "needs a source_branch"},
+		"commit without source": {def(change(pod, func(s *Step) { s.SourceBranch = ""; s.SourceCommit = "0123456" })), "needs a source_branch"},
+		"commit too short":      {def(change(pod, func(s *Step) { s.SourceCommit = "012345" })), "7-64 character hexadecimal"},
+		"commit too long":       {def(change(pod, func(s *Step) { s.SourceCommit = strings.Repeat("a", 65) })), "7-64 character hexadecimal"},
+		"commit non hex":        {def(change(pod, func(s *Step) { s.SourceCommit = "HEAD~10" })), "7-64 character hexadecimal"},
+		"commit branch name":    {def(change(pod, func(s *Step) { s.SourceCommit = "mainline" })), "7-64 character hexadecimal"},
+		"commit on agent":       {def(change(agentStep("code"), func(s *Step) { s.SourceCommit = "0123456" })), "only a devpod step"},
+		"commit on command":     {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.SourceCommit = "0123456" })), "only a devpod step"},
+		"no work branch":        {def(change(pod, func(s *Step) { s.WorkBranch = "" })), "needs a work_branch"},
+		"bad placeholder":       {def(change(pod, func(s *Step) { s.WorkBranch = "agent/{run}" })), "needs a work_branch"},
+		"work equals source":    {def(change(pod, func(s *Step) { s.WorkBranch = "main" })), "must differ from the source_branch"},
+		"bad pod name":          {def(change(pod, func(s *Step) { s.Name = "my pod" })), "name"},
+		"pod with agent":        {def(change(pod, func(s *Step) { s.Agent = "coder@v1" })), "takes only repository"},
+		"empty protected":       {def(change(pod, func(s *Step) { s.Protected = []string{" "} })), "empty protected path"},
+		"rule tool":             {def(change(pod, func(s *Step) { s.Rules = []Rule{{Tool: "read_file", Message: "no"}} })), "tool must be write_file, edit_file, or run_command"},
+		"rule message":          {def(change(pod, func(s *Step) { s.Rules = []Rule{{Tool: "edit_file"}} })), "needs a message"},
+		"rule expression":       {def(change(pod, func(s *Step) { s.Rules = []Rule{{Tool: "run_command", Matches: "(", Message: "no"}} })), "not a regular expression"},
+		"pod after a merge":     {def(work("a"), Step{ID: "collect", Service: MergeService, DependsOn: []string{"a"}}, change(pod, func(s *Step) { s.DependsOn = []string{"collect"} })), `cannot come after the merge step "collect"`},
+		"command no pod":        {def(agentStep("code"), command), "must depend on the devpod step"},
+		"command beside pod":    {def(pod, agentStep("code"), command), "must depend on the devpod step"},
+		"stop beside pod":       {def(pod, agentStep("code"), change(stop, func(s *Step) { s.DependsOn = []string{"code"} })), "must depend on the devpod step"},
+		"command no command":    {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Command = " " })), "needs the command it runs"},
+		"command too long":      {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Timeout = "11m" })), "must not be longer than"},
+		"repository on agent":   {def(change(agentStep("code"), func(s *Step) { s.Repository = "claims-build" })), "only a devpod step"},
+		"rules on agent":        {def(change(agentStep("code"), func(s *Step) { s.Rules = []Rule{{Tool: "edit_file", Message: "no"}} })), "only a devpod step"},
+		"command on agent":      {def(change(agentStep("code"), func(s *Step) { s.Command = "ls" })), "only a command step"},
+		"allow on gate":         {def(Step{ID: "review", Service: GateService, AllowFailure: true}), "only a command step"},
+		"limit without edge":    {def(agentStep("code"), Step{ID: "review", Service: GateService, DependsOn: []string{"code"}, MaxRejections: 2}), "only a gate step with on_reject"},
+		"limit on agent":        {def(change(agentStep("code"), func(s *Step) { s.MaxRejections = 2 })), "only a gate step with on_reject"},
+		"negative limit":        {def(agentStep("code"), change(gate("code", "code"), func(s *Step) { s.MaxRejections = -1 })), "max_rejections must be a positive whole number"},
+		"back to unknown":       {def(agentStep("code"), gate("gone", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to itself":        {def(agentStep("code"), gate("review", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to no ancestor":   {def(agentStep("code"), agentStep("other"), gate("other", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to plain step":    {def(work("code"), gate("code", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to gate":          {def(Step{ID: "first", Service: GateService}, gate("first", "first")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to command":       {def(pod, agentStep("code", "pod"), command, gate("verify", "verify")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to pod":           {def(pod, agentStep("code", "pod"), gate("pod", "code")), "on_reject must name an agent, interactive, team, or workflow step"},
+		"back to stop":          {def(pod, agentStep("code", "pod"), command, stop, gate("stop", "stop")), "on_reject must name an agent, interactive, team, or workflow step"},
 		"back to merge": {
 			def(work("a"), Step{ID: "collect", Service: MergeService, DependsOn: []string{"a"}}, agentStep("code", "collect"), gate("collect", "code")),
 			"on_reject must name an agent, interactive, team, or workflow step",
@@ -1095,6 +1110,57 @@ func TestStopAndReleaseTreatAMissingPodAsDone(t *testing.T) {
 	}
 	if _, err := (&Activities{Store: store}).RunCommand(ctx, &CommandRequest{Pod: testPod, Command: "ls"}); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("no connector service: %v", err)
+	}
+}
+
+func TestCreateDevPodWithoutRepositorySkipsGitRevParse(t *testing.T) {
+	store := listStore{newSyncStore()}
+	connectors := &fakeConnectors{exec: map[string]PodExecResult{}}
+	a := &Activities{Store: store, Connectors: connectors}
+	res, err := a.CreateDevPod(context.Background(), &CreateDevPodRequest{
+		TraceID:  podRun,
+		Step:     "pod",
+		Artifact: "runs/" + podRun + "/pod",
+	})
+	if err != nil {
+		t.Fatalf("CreateDevPod without repository failed: %v", err)
+	}
+	if res.Pod.Repository != "" || res.Pod.SourceBranch != "" || res.Pod.SourceCommit != "" || res.Pod.WorkBranch != "" {
+		t.Fatalf("unexpected git fields on empty pod: %+v", res.Pod)
+	}
+	if connectors.called("exec") != 0 {
+		t.Fatalf("unexpected git rev-parse exec calls: %v", connectors.calls)
+	}
+}
+
+func TestCreateDevPodForwardsSourceCommit(t *testing.T) {
+	store := listStore{newSyncStore()}
+	connectors := &fakeConnectors{exec: map[string]PodExecResult{}}
+	a := &Activities{Store: store, Connectors: connectors}
+	const wantCommit = "0123456789abcdef0123456789abcdef01234567"
+	res, err := a.CreateDevPod(context.Background(), &CreateDevPodRequest{
+		TraceID:      podRun,
+		Step:         "pod",
+		Repository:   "claims-build",
+		SourceBranch: "main",
+		SourceCommit: "  0123456789ABCDEF0123456789abcdef01234567 ",
+		WorkBranch:   podBranch,
+		Artifact:     "runs/" + podRun + "/pod",
+		Metadata:     "runs/" + podRun + "/metadata.json",
+	})
+	if err != nil {
+		t.Fatalf("CreateDevPod with source_commit failed: %v", err)
+	}
+	if len(connectors.created) != 1 || connectors.created[0].SourceCommit != wantCommit {
+		t.Fatalf("created pod = %+v, want SourceCommit=%s", connectors.created, wantCommit)
+	}
+	if res.Pod.SourceCommit != wantCommit {
+		t.Fatalf("pod metadata source_commit = %q, want %q", res.Pod.SourceCommit, wantCommit)
+	}
+	raw, err := store.Get(context.Background(), "runs/"+podRun+"/pod")
+	var out DevPodOutput
+	if err != nil || json.Unmarshal(raw, &out) != nil || out.SourceCommit != wantCommit {
+		t.Fatalf("artifact = %q (%v), want source_commit=%q", string(raw), err, wantCommit)
 	}
 }
 

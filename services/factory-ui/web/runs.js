@@ -239,8 +239,10 @@ const RunsLogic = (() => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const word = (value) => (typeof value === "string" ? value : "");
     if (service === "devpod") {
-      const from = [word(raw.source_branch) ? `From ${raw.source_branch}` : "", word(raw.start_commit) ? `at ${raw.start_commit.slice(0, 8)}` : ""].filter(Boolean).join(" ");
-      return { lines: [[word(raw.repository), word(raw.work_branch)].filter(Boolean).join(" · "), [from, raw.reused === true ? "continued in the live dev pod" : ""].filter(Boolean).join(", ")].filter(Boolean), command: "", output: "" };
+      const where = [word(raw.repository), word(raw.work_branch)].filter(Boolean).join(" · ") || "No repository";
+      const commit = word(raw.start_commit) || word(raw.source_commit);
+      const from = [word(raw.source_branch) ? `From ${raw.source_branch}` : "", commit ? `at ${commit.slice(0, 8)}` : ""].filter(Boolean).join(" ");
+      return { lines: [where, [from, raw.reused === true ? "continued in the live dev pod" : ""].filter(Boolean).join(", ")].filter(Boolean), command: "", output: "" };
     }
     if (service === "command") {
       const output = [word(raw.stdout), word(raw.stderr)].filter((part) => part.trim()).join(word(raw.stdout).endsWith("\n") ? "" : "\n");
@@ -536,14 +538,15 @@ const RunsLogic = (() => {
   // opens the read-only view of the pod. A pod that is gone is said to be gone.
   function podSection(pod, live) {
     if (!pod) return null;
-    const name = [pod.repository, pod.workBranch].filter(Boolean).join(" · ");
+    const branch = pod.sourceCommit && pod.sourceBranch ? `${pod.repository} · ${pod.workBranch} @ ${pod.sourceCommit.slice(0, 7)}` : [pod.repository, pod.workBranch].filter(Boolean).join(" · ");
+    const name = branch || "No repository";
     const gone = live && !live.has(pod.id);
     return h("div", { className: "section" },
       h("h3", { className: "section-title" }, "Dev pod"),
       h("div", { className: "run-pod" },
         h("span", { className: "run-pod-name", dataset: { full: name } }, name),
         gone ? h("span", { className: "muted" }, "No longer exists")
-          : h("a", { className: "step-output step-action", href: ConnectorsLogic.podHash(pod.id), title: "Opens the pod's files, its commit log and its diff against the source branch" }, "View files")));
+          : h("a", { className: "step-output step-action", href: ConnectorsLogic.podHash(pod.id), title: pod.repository ? "Opens the pod's files, its commit log and its diff against the source branch" : "Opens the pod's files" }, "View files")));
   }
 
   // pullRequestSection shows the pull request record of the run: its title, its branch, its

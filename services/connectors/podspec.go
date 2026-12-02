@@ -40,7 +40,7 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 	}
 	helperMounts := []map[string]any{workspace}
 	volumes := []map[string]any{{"name": "workspace", "emptyDir": map[string]any{}}}
-	if repo.Credential != credentialNone {
+	if repo != nil && repo.Credential != credentialNone {
 		helperMounts = append(helperMounts, map[string]any{"name": "credential", "mountPath": "/credential", "readOnly": true})
 		volumes = append(volumes, map[string]any{"name": "credential", "secret": map[string]any{
 			"secretName": credentialSecret(repo.Name), "defaultMode": 0o400,
@@ -79,7 +79,7 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 			"enableServiceLinks":            false,
 			"restartPolicy":                 "Always",
 			"terminationGracePeriodSeconds": 5,
-			"securityContext":               map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}},
+			"securityContext":               map[string]any{"fsGroup": 1000, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
 			// Names of factory services, such as the demo Git host, resolve as they do in the
 			// factory's own namespace.
 			"dnsConfig":  map[string]any{"searches": []string{s.cfg.factoryNamespace + ".svc.cluster.local"}},
@@ -122,6 +122,9 @@ func (s *service) networkPolicy(id string, repo *repository) map[string]any {
 // cluster (a name without a dot, or name.namespace[.svc...]) is matched by the pods that carry
 // its name as app.kubernetes.io/name; any other host by the addresses it resolves to now.
 func (s *service) repositoryEgress(repo *repository) map[string]any {
+	if repo == nil {
+		return nil
+	}
 	host, port, err := repositoryHost(repo.URL)
 	if err != nil {
 		return nil

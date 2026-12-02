@@ -325,6 +325,9 @@ func (g githubProvider) comment(ctx context.Context, repo *repository, pr *pullR
 
 // gitTool handles the tools that publish the work.
 func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, error) {
+	if p.Repository == "" {
+		return nil, fmt.Errorf("refused: %s requires a Git repository, and this dev pod has none", in.Tool)
+	}
 	stored, err := s.loadRepository(ctx, p.Repository)
 	if err != nil {
 		return nil, fmt.Errorf("%s failed: the repository %q of this dev pod could not be read (%v). Try again; if it keeps failing, call report_blocked with the reason", in.Tool, p.Repository, err)

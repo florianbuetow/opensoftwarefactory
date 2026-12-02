@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var testConnectorRuntime = connectorRuntimeConfig{ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20, WorkPort: 8080, HelperPort: 8081}
+var testConnectorRuntime = connectorRuntimeConfig{ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20, WorkPort: 8080, HelperPort: 8081, DevPodIdleMinutes: 30}
 
 const (
 	testNamespace = "opensoftwarefactory-devpods"
@@ -421,6 +421,7 @@ func (w *world) start(registry string) *service {
 		sweep: time.Hour, startTimeout: 2 * time.Second, poll: 5 * time.Millisecond,
 		viewerMaxRows: testConnectorRuntime.ViewerMaxRows, viewerMaxBytes: testConnectorRuntime.ViewerMaxBytes,
 		workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort,
+		defaultIdleMinutes: testConnectorRuntime.DevPodIdleMinutes,
 	}
 	kubeURL, err := url.Parse(w.kube.srv.URL)
 	if err != nil {

@@ -296,6 +296,10 @@ func (s *service) viewGit(w http.ResponseWriter, r *http.Request, args func(*dev
 	if !ok {
 		return
 	}
+	if p.Repository == "" {
+		s.fail(w, 422, errors.New("this dev pod has no repository"))
+		return
+	}
 	out, err := s.helper(r.Context(), p.ID, "/git", map[string]any{"args": args(&p)})
 	if err != nil {
 		s.podFailure(w, err)

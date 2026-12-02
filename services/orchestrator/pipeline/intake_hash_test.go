@@ -17,6 +17,8 @@ const (
 	pinnedEmptyStepsHash = "3ac3080ac8ef78135b916c17e3ad6dc79429dbf670f52368829f646ce47c3293"
 	// Recorded when Definition.Groups was added, for the full definition with a group.
 	pinnedFullWithGroupsHash = "625179992dd4a61affb94239e922b145461ee3eb0f9a95a8a565d36c34283149"
+	// Recorded when Step.SourceCommit was added, for the full definition with source_commit.
+	pinnedFullWithSourceCommitHash = "4e21be789152a75fc041459d795ee6130a8cdd7d437996209e391d42962a714a"
 )
 
 // fullDefinition sets every field of Definition, Step, Point, and Rule to a value that is
@@ -46,6 +48,7 @@ func fullDefinition() Definition {
 				MaxRejections:   3,
 				Repository:      "claims-build",
 				SourceBranch:    "main",
+				SourceCommit:    "0123456789abcdef0123456789abcdef01234567",
 				WorkBranch:      "agent/change-{run}",
 				Name:            "payment-date",
 				Protected:       []string{"tests/**", "verify.sh"},
@@ -76,16 +79,20 @@ func hashInput() *IntakeInput {
 
 func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 	full := fullDefinition()
-	// The fields that existed when the hashes were first pinned: a definition without groups
-	// must hash as it always did, so pinnedFullHash stays as recorded.
-	before := full
+	// The fields that existed when the hashes were first pinned: omitting newer fields must
+	// hash as it always did, so pinnedFullHash and pinnedFullWithGroupsHash stay as recorded.
+	withoutSourceCommit := full
+	withoutSourceCommit.Steps = append([]Step(nil), full.Steps...)
+	withoutSourceCommit.Steps[0].SourceCommit = ""
+	before := withoutSourceCommit
 	before.Groups = nil
 	for name, tc := range map[string]struct {
 		def  *Definition
 		want string
 	}{
 		"every field before groups": {&before, pinnedFullHash},
-		"every field":               {&full, pinnedFullWithGroupsHash},
+		"every field before commit": {&withoutSourceCommit, pinnedFullWithGroupsHash},
+		"every field":               {&full, pinnedFullWithSourceCommitHash},
 		"name only":                 {&Definition{Name: "group/score", Version: 3}, pinnedMinimalHash},
 		"empty steps":               {&Definition{Name: "group/score", Steps: []Step{}}, pinnedEmptyStepsHash},
 	} {

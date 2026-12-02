@@ -440,15 +440,19 @@ const WorkflowLogic = (() => {
   const RULE_TOOLS = ["write_file", "edit_file", "run_command"];
   // What each kind has beyond the fields of every step, and the fields only these kinds have.
   const POD_FIELDS = {
-    devpod: ["repository", "source_branch", "work_branch", "name", "protected", "rules", "timeout", "max_attempts"],
+    devpod: ["repository", "source_branch", "source_commit", "work_branch", "name", "protected", "rules", "timeout", "max_attempts"],
     command: ["command", "timeout", "allow_failure"],
     "devpod-stop": [],
   };
-  const POD_ONLY = ["repository", "source_branch", "work_branch", "name", "protected", "rules", "command", "allow_failure"];
+  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "name", "protected", "rules", "command", "allow_failure"];
 
   // podSubtitle is the second line of a dev pod, command or stop tile.
   function podSubtitle(s) {
-    if (s.service === "devpod") return s.repository ? `${s.repository} · ${s.work_branch || DEFAULT_WORK_BRANCH}` : "No repository";
+    if (s.service === "devpod") {
+      if (!s.repository) return "No repository";
+      const commit = String(s.source_commit || "").trim();
+      return `${s.repository} · ${s.work_branch || DEFAULT_WORK_BRANCH}${commit ? ` @ ${commit.slice(0, 7)}` : ""}`;
+    }
     if (s.service === "command") return String(s.command || "").trim() || "No command";
     return "Deletes the dev pod";
   }
@@ -496,11 +500,16 @@ const WorkflowLogic = (() => {
     // The steps this one comes after, directly or through others.
     const before = () => [...new Set(deps.flatMap((dep) => [dep, ...ancestors(w, dep)]))].map((id) => byId.get(id)).filter(Boolean);
     if (s.service === "devpod") {
-      const source = String(s.source_branch || "").trim(), work = String(s.work_branch || "").trim();
-      if (!s.repository) problems.push("A dev pod needs a repository");
-      if (!source) problems.push("A dev pod needs a source branch");
-      if (!work) problems.push("A dev pod needs a work branch");
-      else if (work === source) problems.push("The work branch must differ from the source branch");
+      const source = String(s.source_branch || "").trim(), commit = String(s.source_commit || "").trim(), work = String(s.work_branch || "").trim();
+      if (!s.repository) {
+        if (source || work) problems.push("Source and work branches require a repository");
+        if (commit) problems.push("Source commit requires a repository");
+      } else {
+        if (!source) problems.push("A dev pod needs a source branch");
+        if (commit && !/^[0-9a-fA-F]{7,64}$/.test(commit)) problems.push("Source commit must be a 7-64 character hexadecimal commit hash");
+        if (!work) problems.push("A dev pod needs a work branch");
+        else if (work === source) problems.push("The work branch must differ from the source branch");
+      }
       const other = (w?.steps || []).find((o) => o !== s && o.id !== s.id && o.service === "devpod");
       if (other) problems.push(`A workflow has only one dev pod step, and ${name(other.id)} is another`);
       const node = before().find(isNode);
@@ -1633,13 +1642,25 @@ const WorkflowLogic = (() => {
       L.dropForeignFields(s);
       if (v === "devpod") podDefaults(s);
     },
-    // A dev pod step: a chosen repository brings its default branch as the source branch.
+    // A dev pod step: a chosen repository brings its default branch as the source branch and
+    // the default work branch; changing or clearing it drops repository-specific source_commit
+    // and clearing it removes both branches.
     repository(s, v) {
-      if (v) s.repository = v; else delete s.repository;
-      const repo = state.repos.find((r) => r.name === v);
-      if (repo && !s.source_branch) s.source_branch = repo.defaultBranch;
+      if (s.repository !== v) delete s.source_commit;
+      if (v) {
+        s.repository = v;
+        const repo = state.repos.find((r) => r.name === v);
+        if (repo && !s.source_branch) s.source_branch = repo.defaultBranch;
+        if (!s.work_branch) s.work_branch = L.DEFAULT_WORK_BRANCH;
+      } else {
+        delete s.repository;
+        delete s.source_branch;
+        delete s.source_commit;
+        delete s.work_branch;
+      }
     },
     source_branch(s, v) { if (v) s.source_branch = v; else delete s.source_branch; },
+    source_commit(s, v) { if (v) s.source_commit = v; else delete s.source_commit; },
     work_branch(s, v) { if (v) s.work_branch = v; else delete s.work_branch; },
     name(s, v) { if (v) s.name = v; else delete s.name; },
     protected(s, v) { const paths = L.linesOf(v); if (paths.length) s.protected = paths; else delete s.protected; },
@@ -1679,12 +1700,13 @@ const WorkflowLogic = (() => {
     attempts(s, v) { const n = parseInt(v, 10); if (n >= 0) s.max_attempts = n + 1; else delete s.max_attempts; },
   };
 
-  // podDefaults gives a new dev pod step what it starts with: the default work branch and, as
-  // a new agent step gets the first agent, the first repository with its default branch.
+  // podDefaults leaves a new dev pod without a repository, since adding one is optional;
+  // when a repository is already set, it fills any missing default branches.
   function podDefaults(s) {
+    if (!s.repository) return;
     if (!s.work_branch) s.work_branch = L.DEFAULT_WORK_BRANCH;
-    const first = state.repos[0];
-    if (!s.repository && first) { s.repository = first.name; if (!s.source_branch) s.source_branch = first.defaultBranch; }
+    const repo = state.repos.find((r) => r.name === s.repository);
+    if (repo && !s.source_branch) s.source_branch = repo.defaultBranch;
   }
 
   // editRules changes the rules of a dev pod step; a step without rules stores none.
@@ -1772,14 +1794,15 @@ const WorkflowLogic = (() => {
       onReject = h("select", {}, h("option", { value: "" }, "Nobody: a rejection ends the run"),
         ...listed.map((t) => h("option", { value: t, selected: t === s.on_reject }, targets.includes(t) ? titleCase(t) : `${titleCase(t)} (not allowed)`)));
     }
-    // A dev pod step clones one of the repositories of the Connectors page.
+    // A dev pod step optionally clones one of the repositories of the Connectors page.
     let repository = null;
     if (s.service === "devpod") {
       const names = state.repos.map((r) => r.name);
       if (s.repository && !names.includes(s.repository)) names.unshift(s.repository);
-      repository = h("select", { title: state.reposError || undefined }, s.repository ? null : h("option", { value: "" }, "Not set"),
+      repository = h("select", { title: state.reposError || undefined }, h("option", { value: "", selected: !s.repository }, "No repository"),
         ...names.map((n) => h("option", { value: n, selected: n === s.repository }, state.reposLoaded && !state.repos.some((r) => r.name === n) ? `${n} (missing)` : n)));
     }
+    const showBranches = !!(s.repository || s.source_branch || s.source_commit || s.work_branch);
     // A command is one line of shell: its box wraps and grows with it, like a gate's question.
     const command = s.service === "command" ? h("textarea", { rows: 1, className: "code", value: s.command ?? "", placeholder: "Not set", spellcheck: false }) : null;
     const allowFailure = s.service === "command" ? h("input", { type: "checkbox", checked: s.allow_failure === true }) : null;
@@ -1818,11 +1841,12 @@ const WorkflowLogic = (() => {
         s.service === "interactive" ? field("Main agent", "agent", agent, false, "The agent the first chat tab opens with") : null,
         more ? field("Agents", "agents", more, false, "Further agents a new chat tab can be opened with") : null,
         activity ? field("Activity", "activity", activity) : null,
-        repository ? field("Repository", "repository", repository, false, "The Git repository the dev pod clones, one of those on the Connectors page") : null,
-        repository ? field("Source branch", "source_branch", input(s.source_branch, { placeholder: "Not set", spellcheck: false }), false, "The branch the work starts from") : null,
-        repository ? field("Work branch", "work_branch", input(s.work_branch, { placeholder: L.DEFAULT_WORK_BRANCH, spellcheck: false }), false, "The branch the agents commit to, never the source or the default branch; {trace_id} stands for the full trace ID") : null,
+        repository ? field("Repository", "repository", repository, false, "Optional Git repository the dev pod clones, one of those on the Connectors page") : null,
+        repository && showBranches ? field("Source branch", "source_branch", input(s.source_branch, { placeholder: "Not set", spellcheck: false }), false, "The branch the work starts from") : null,
+        repository && showBranches ? field("Source commit", "source_commit", input(s.source_commit, { placeholder: "Latest", spellcheck: false }), false, "Optional commit hash on the source branch to base the work branch on") : null,
+        repository && showBranches ? field("Work branch", "work_branch", input(s.work_branch, { placeholder: L.DEFAULT_WORK_BRANCH, spellcheck: false }), false, "The branch the agents commit to, never the source or the default branch; {trace_id} stands for the full trace ID") : null,
         repository ? field("Name", "name", input(s.name, { placeholder: "No name", spellcheck: false }), false, "A later run with the same repository and name continues in the live dev pod of that name; without a name every run gets a new dev pod") : null,
-        field("Service", "service", service, false, "agent runs an agent; gate waits for a person; interactive opens a chat session with its agents; route starts the workflow named in the route field of its input; workflow runs another workflow; team lets a lead agent and its members work together; merge waits for a result from every source and forwards them together; batch collects results and forwards them together once it holds its size; devpod starts a dev pod with a clone of a repository on a work branch; command runs one command in the dev pod without a model; devpod-stop deletes the dev pod; any other name is a Temporal task queue"),
+        field("Service", "service", service, false, "agent runs an agent; gate waits for a person; interactive opens a chat session with its agents; route starts the workflow named in the route field of its input; workflow runs another workflow; team lets a lead agent and its members work together; merge waits for a result from every source and forwards them together; batch collects results and forwards them together once it holds its size; devpod starts a dev pod, optionally with a clone of a repository on a work branch; command runs one command in the dev pod without a model; devpod-stop deletes the dev pod; any other name is a Temporal task queue"),
         s.service === "merge" ? h("div", { className: "field-pair" },
           field("Capacity", "capacity", digits("capacity", String(state.editorDefaults.capacity)), true, "How many entries may wait for a missing source at the same time; one more fails the run"),
           timeoutField("Seconds an entry may wait for its missing sources, counted from its first result; after that the run fails")) : null,
@@ -1852,7 +1876,7 @@ const WorkflowLogic = (() => {
     if (allowFailure) { allowFailure.id = fid("allow_failure"); allowFailure.dataset.field = "allow_failure"; }
     // Name fields are as wide as their text, also while typing.
     const one = question || command; // the one sentence or line that wraps and grows
-    const fitted = [id, agent, activity, service, nested, nestedVersion, lead, onReject, repository, ...["source_branch", "work_branch", "name"].map((name) => form.querySelector(`[data-field="${name}"]`))].filter(Boolean);
+    const fitted = [id, agent, activity, service, nested, nestedVersion, lead, onReject, repository, ...["source_branch", "source_commit", "work_branch", "name"].map((name) => form.querySelector(`[data-field="${name}"]`))].filter(Boolean);
     const grow = (el) => { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; };
     requestAnimationFrame(() => { for (const el of fitted) if (el.isConnected) fitWidth(el); if (one?.isConnected) grow(one); });
     form.addEventListener("input", (ev) => { if (fitted.includes(ev.target)) fitWidth(ev.target); if (ev.target === one) grow(one); });
@@ -2068,7 +2092,7 @@ const WorkflowLogic = (() => {
       const newer = m.kind === "workflow" && !gone ? pinNewest(WorkflowRef.nameOf(m.ref)) : "";
       const on = picked === m;
       const tile = h("button", {
-        type: "button", className: `team-member${on ? " picked" : ""}${m.lead ? " lead" : ""}${gone ? " missing" : ""}`,
+        type: "button", className: `team-member${on ? " picked" : ""}${m.lead ? " lead" : ""}${m.kind === "workflow" ? " workflow" : ""}${gone ? " missing" : ""}`,
         "aria-pressed": String(on), dataset: { member: m.name },
         "aria-label": `${m.name}${word ? `, ${word.toLowerCase()}` : ""}`,
         title: inspect ? `Show the definition of ${m.ref}` : L.memberTip(m, picked, pairs),
@@ -2520,7 +2544,7 @@ const WorkflowLogic = (() => {
           ["Add service", () => addStep("service"), "", "Adds a custom service node without connections"],
           ["Add merge", () => addStep("merge"), "", "Adds a merge node: it waits for a result from every source and forwards them together"],
           ["Add batch", () => addStep("batch"), "", "Adds a batch node: it collects results and forwards them together once it holds its size"],
-          ["Add dev pod", () => addStep("devpod"), "", "Adds a dev pod node: it starts a sandbox with a clone of a repository on a work branch"],
+          ["Add dev pod", () => addStep("devpod"), "", "Adds a dev pod node: it starts a sandbox, optionally with a clone of a repository on a work branch"],
           ["Add command", () => addStep("command"), "", "Adds a command node: it runs one command in the dev pod, without a model"],
           ["Add stop dev pod", () => addStep("devpod-stop"), "", "Adds a node that deletes the dev pod"],
         ]],
@@ -2590,7 +2614,7 @@ const WorkflowLogic = (() => {
     for (let n = 2; step(id); n++) id = `${s.id}-copy-${n}`;
     const copy = { id, service: s.service };
     for (const k of ["activity", "agent", "agents", "question", "timeout", "max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",
-      "repository", "source_branch", "work_branch", "name", "protected", "rules", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
+      "repository", "source_branch", "source_commit", "work_branch", "name", "protected", "rules", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
     copy.position = { x: s.position.x + 40, y: s.position.y + 40 };
     workflow().steps.push(copy);
     state.selected = id;

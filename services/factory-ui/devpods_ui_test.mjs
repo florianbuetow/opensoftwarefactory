@@ -88,16 +88,16 @@ test("the kinds are offered in the canvas menu and the Service suggestions", () 
   assert.match(workflows, /\["Add dev pod", \(\) => addStep\("devpod"\), "", "[^"]+"\]/);
   assert.match(workflows, /\["Add command", \(\) => addStep\("command"\), "", "[^"]+"\]/);
   assert.match(workflows, /\["Add stop dev pod", \(\) => addStep\("devpod-stop"\), "", "[^"]+"\]/);
-  assert.match(workflows, /devpod starts a dev pod with a clone of a repository on a work branch; command runs one command in the dev pod without a model; devpod-stop deletes the dev pod/);
+  assert.match(workflows, /devpod starts a dev pod, optionally with a clone of a repository on a work branch; command runs one command in the dev pod without a model; devpod-stop deletes the dev pod/);
 });
 
 test("a step keeps only the fields of its kind", () => {
   const { dropForeignFields } = editor();
   const all = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 }, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, size: 3,
-    repository: "r", source_branch: "main", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
+    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
   const kept = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 } };
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod" })), { ...kept, timeout: "5m", max_attempts: 2,
-    repository: "r", source_branch: "main", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
+    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "command" })), { ...kept, timeout: "5m", command: "ls", allow_failure: true, service: "command" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod-stop" })), { ...kept, service: "devpod-stop" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "agent" })), { ...kept, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, service: "agent" });
@@ -130,7 +130,16 @@ test("what the orchestrator would refuse about the dev pod steps shows as proble
   assert.deepEqual(of(w.steps[4]), ["A command step must come after the dev pod step"]);
   assert.deepEqual(of(w.steps[5]), ["A stop step must come after the dev pod step"]);
   assert.deepEqual(of({ id: "c", service: "command", depends_on: ["pod"], command: "  " }), ["A command step needs a command"]);
-  assert.deepEqual(of({ id: "p", service: "devpod" }, { steps: [{ id: "p", service: "devpod" }] }), ["A dev pod needs a repository", "A dev pod needs a source branch", "A dev pod needs a work branch"]);
+  assert.deepEqual(of({ id: "p", service: "devpod" }, { steps: [{ id: "p", service: "devpod" }] }), []);
+  assert.deepEqual(of({ id: "p", service: "devpod", source_branch: "main" }, { steps: [{ id: "p", service: "devpod", source_branch: "main" }] }), ["Source and work branches require a repository"]);
+  assert.deepEqual(of({ id: "p", service: "devpod", source_commit: "0123456" }, { steps: [{ id: "p", service: "devpod", source_commit: "0123456" }] }), ["Source commit requires a repository"]);
+  assert.deepEqual(of({ ...pod, source_commit: "0123456" }), [], "7-char hex hash valid");
+  assert.deepEqual(of({ ...pod, source_commit: "0123456789ABCDEF0123456789abcdef01234567" }), [], "40-char hex hash valid");
+  assert.deepEqual(of({ ...pod, source_commit: "main" }), ["Source commit must be a 7-64 character hexadecimal commit hash"]);
+  assert.deepEqual(of({ ...pod, source_commit: "123456" }), ["Source commit must be a 7-64 character hexadecimal commit hash"]);
+  assert.deepEqual(of({ id: "p", service: "devpod", repository: "claims-build", source_commit: "0123456", work_branch: "agent/x" },
+    { steps: [{ id: "p", service: "devpod", repository: "claims-build", source_commit: "0123456", work_branch: "agent/x" }] }), ["A dev pod needs a source branch"]);
+  assert.deepEqual(of({ id: "p", service: "devpod", repository: "claims-build" }, { steps: [{ id: "p", service: "devpod", repository: "claims-build" }] }), ["A dev pod needs a source branch", "A dev pod needs a work branch"]);
   assert.deepEqual(of({ ...pod, work_branch: "main" }), ["The work branch must differ from the source branch"]);
   // A second dev pod step, named as the page names steps.
   const second = { id: "pod-2", service: "devpod", repository: "r", source_branch: "main", work_branch: "agent/x" };
@@ -348,10 +357,10 @@ test("a round of a pass is kept under its pass, and the pass keeps its newest re
 
 test("the run status about dev pods, pull requests, rounds and Blocked is read in one place", async () => {
   const { runExtras } = runsLogic();
-  const status = { status: "Blocked", error: "The test service is down", dev_pod: { id: "pod-1a2b", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-1a2b3c4d" },
+  const status = { status: "Blocked", error: "The test service is down", dev_pod: { id: "pod-1a2b", repository: "claims-build", source_branch: "main", source_commit: "0123456", work_branch: "agent/pay-1a2b3c4d" },
     pull_request: "runs/t/pull-request.json", rounds: { build: 2, check: 2, review: 1 } };
   assert.deepEqual(plain(runExtras(status)), {
-    devPod: { id: "pod-1a2b", repository: "claims-build", sourceBranch: "main", workBranch: "agent/pay-1a2b3c4d" },
+    devPod: { id: "pod-1a2b", repository: "claims-build", sourceBranch: "main", sourceCommit: "0123456", workBranch: "agent/pay-1a2b3c4d" },
     pullRequest: "runs/t/pull-request.json", roundCounts: { build: 2, check: 2 }, blocked: "The test service is down",
   });
   assert.deepEqual(plain(runExtras({ status: "Failed", error: "boom" })), { devPod: null, pullRequest: "", roundCounts: {}, blocked: "" }, "a failed run is not blocked");
@@ -437,7 +446,11 @@ test("a dev pod, command or stop step shows its document: the command with its e
   const { stepDocument } = runsLogic();
   assert.deepEqual(plain(stepDocument("devpod", JSON.stringify({ pod: "pod-1", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-1a2b3c4d", start_commit: "0123456789abcdef", reused: false }))),
     { lines: ["claims-build · agent/pay-1a2b3c4d", "From main at 01234567"], command: "", output: "" });
+  assert.deepEqual(plain(stepDocument("devpod", JSON.stringify({ pod: "pod-1", repository: "claims-build", source_branch: "main", source_commit: "abcdef1", work_branch: "agent/pay-1a2b3c4d", reused: false })).lines),
+    ["claims-build · agent/pay-1a2b3c4d", "From main at abcdef1"]);
   assert.deepEqual(plain(stepDocument("devpod", JSON.stringify({ repository: "r", source_branch: "main", work_branch: "w", reused: true })).lines), ["r · w", "From main, continued in the live dev pod"]);
+  assert.deepEqual(plain(stepDocument("devpod", JSON.stringify({ pod: "pod-1", reused: false })).lines), ["No repository"]);
+  assert.deepEqual(plain(stepDocument("devpod", JSON.stringify({ pod: "pod-1", reused: true })).lines), ["No repository", "continued in the live dev pod"]);
   assert.deepEqual(plain(stepDocument("command", JSON.stringify({ command: "./verify.sh", exit_code: 1, stdout: "2 tests\n", stderr: "FAILED\n" }))),
     { lines: ["Exit code 1"], command: "./verify.sh", output: "2 tests\nFAILED\n" });
   assert.deepEqual(plain(stepDocument("command", JSON.stringify({ command: "true", exit_code: 0, stdout: "", stderr: "" }))), { lines: ["Exit code 0"], command: "true", output: "" });

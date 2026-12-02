@@ -58,6 +58,7 @@ type DevPod struct {
 	ID           string `json:"id"`
 	Repository   string `json:"repository"`
 	SourceBranch string `json:"source_branch"`
+	SourceCommit string `json:"source_commit,omitempty"`
 	WorkBranch   string `json:"work_branch"`
 }
 
@@ -66,6 +67,7 @@ type DevPodOutput struct {
 	Pod          string `json:"pod"`
 	Repository   string `json:"repository"`
 	SourceBranch string `json:"source_branch"`
+	SourceCommit string `json:"source_commit,omitempty"`
 	WorkBranch   string `json:"work_branch"`
 	StartCommit  string `json:"start_commit"`
 	Reused       bool   `json:"reused"`
@@ -83,6 +85,7 @@ type CommandOutput struct {
 type CreatePod struct {
 	Repository   string   `json:"repository"`
 	SourceBranch string   `json:"source_branch"`
+	SourceCommit string   `json:"source_commit,omitempty"`
 	WorkBranch   string   `json:"work_branch"`
 	Name         string   `json:"name,omitempty"`
 	Run          string   `json:"run"`
@@ -305,6 +308,7 @@ type CreateDevPodRequest struct {
 	Step         string   `json:"step"`
 	Repository   string   `json:"repository"`
 	SourceBranch string   `json:"source_branch"`
+	SourceCommit string   `json:"source_commit,omitempty"`
 	WorkBranch   string   `json:"work_branch"`
 	Name         string   `json:"name,omitempty"`
 	Protected    []string `json:"protected,omitempty"`
@@ -327,13 +331,14 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 	if err != nil {
 		return DevPodResult{}, err
 	}
-	if req.WorkBranch == req.SourceBranch {
+	if req.Repository != "" && req.WorkBranch == req.SourceBranch {
 		return DevPodResult{}, temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("the work branch %q must differ from the source branch", req.WorkBranch), "InvalidWorkBranch", nil,
 		)
 	}
+	sourceCommit := strings.ToLower(strings.TrimSpace(req.SourceCommit))
 	created, err := c.CreatePod(ctx, &CreatePod{
-		Repository: req.Repository, SourceBranch: req.SourceBranch, WorkBranch: req.WorkBranch, Name: req.Name,
+		Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch, Name: req.Name,
 		Run: req.TraceID, Protected: req.Protected, Rules: req.Rules,
 	})
 	if err != nil {
@@ -345,17 +350,17 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 	if err = c.Hold(ctx, created.ID, req.TraceID); err != nil {
 		return DevPodResult{}, connectorFailure(fmt.Errorf("holding dev pod %q: %w", created.ID, err))
 	}
-	if created.StartCommit == "" {
+	if req.Repository != "" && created.StartCommit == "" {
 		// An answer without the commit: ask the pod where its work branch stands.
 		if head, execErr := c.Exec(ctx, created.ID, PodExec{Command: "git rev-parse HEAD", TimeoutSeconds: 30}); execErr == nil && head.ExitCode == 0 {
 			created.StartCommit = strings.TrimSpace(head.Stdout)
 		}
 	}
-	pod := DevPod{ID: created.ID, Repository: req.Repository, SourceBranch: req.SourceBranch, WorkBranch: req.WorkBranch}
+	pod := DevPod{ID: created.ID, Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch}
 	meta := Meta{Creator: sessionCreator, TraceID: req.TraceID}
 	out := DevPodOutput{
-		Pod: pod.ID, Repository: pod.Repository, SourceBranch: pod.SourceBranch, WorkBranch: pod.WorkBranch,
-		StartCommit: created.StartCommit, Reused: created.Reused,
+		Pod: pod.ID, Repository: pod.Repository, SourceBranch: pod.SourceBranch, SourceCommit: pod.SourceCommit,
+		WorkBranch: pod.WorkBranch, StartCommit: created.StartCommit, Reused: created.Reused,
 	}
 	err = a.putJSON(ctx, req.Artifact, out, meta)
 	if err != nil {
@@ -527,7 +532,7 @@ type PublishInfo struct {
 }
 
 // PublishQuestion is the question a person is asked about a publish request.
-func PublishQuestion(r PublishRequest, pod DevPod) string {
+func PublishQuestion(r PublishRequest, pod *DevPod) string {
 	if r.Kind == PublishPullRequest {
 		return fmt.Sprintf("Publish branch %s of %s and open the pull request '%s'?", pod.WorkBranch, pod.Repository, r.Title)
 	}

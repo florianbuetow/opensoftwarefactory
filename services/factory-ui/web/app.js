@@ -1132,16 +1132,19 @@ const publishStep = (name) => PUBLISH_PART.exec(String(name))?.[1] || "";
 
 // runExtras is the one place that reads what the run status says about dev pods and rounds.
 // The answer of GET /api/orchestrator/runs/<trace> has, when they exist:
-//   "dev_pod": { "id", "repository", "source_branch", "work_branch" }   the run's dev pod
-//   "pull_request": "<object ID of pull-request.json>"                  the stored pull request record
-//   "rounds": { "<step>": <how often the step ran> }                    steps that ran again after a rejection
+//   "dev_pod": { "id", "repository", "source_branch", "source_commit", "work_branch" }   the run's dev pod
+//   "pull_request": "<object ID of pull-request.json>"                                   the stored pull request record
+//   "rounds": { "<step>": <how often the step ran> }                                     steps that ran again after a rejection
 // and the status value "Blocked" with the agent's reason in "error".
 function runExtras(st) {
   const pod = st?.dev_pod && typeof st.dev_pod === "object" && st.dev_pod.id ? st.dev_pod : null;
   const roundCounts = {};
   for (const [step, n] of Object.entries(st?.rounds && typeof st.rounds === "object" ? st.rounds : {})) if (Number(n) > 1) roundCounts[step] = Math.floor(Number(n));
   return {
-    devPod: pod ? { id: String(pod.id), repository: String(pod.repository || ""), sourceBranch: String(pod.source_branch || ""), workBranch: String(pod.work_branch || "") } : null,
+    devPod: pod ? {
+      id: String(pod.id), repository: String(pod.repository || ""),
+      sourceBranch: String(pod.source_branch || ""), sourceCommit: String(pod.source_commit || ""), workBranch: String(pod.work_branch || ""),
+    } : null,
     pullRequest: typeof st?.pull_request === "string" ? st.pull_request : "",
     roundCounts,
     blocked: st?.status === "Blocked" ? String(st.error || "") : "",

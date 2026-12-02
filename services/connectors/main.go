@@ -29,23 +29,24 @@ import (
 
 // config holds the settings read from the environment.
 type config struct {
-	podNamespace     string        // namespace of the dev pods
-	factoryNamespace string        // namespace of the factory services
-	image            string        // image of both containers of a dev pod
-	pullPolicy       string        // image pull policy of a dev pod
-	sweep            time.Duration // how often idle pods are looked for
-	idleOverride     time.Duration // when > 0, replaces every repository's idle_minutes
-	holdTTL          time.Duration // when > 0, a hold ends this long after its last renewal
-	startTimeout     time.Duration // how long a new pod may take to answer
-	poll             time.Duration // pause between two looks at a starting pod
-	skillTimeout     int           // default limit for a skill script
-	skillOutputLines int           // retained lines per skill script stream
-	skillOutputBytes int           // retained bytes per skill script stream
-	skillArgsChars   int           // maximum characters in all skill call arguments
-	viewerMaxRows    int
-	viewerMaxBytes   int
-	workPort         int
-	helperPort       int
+	podNamespace       string        // namespace of the dev pods
+	factoryNamespace   string        // namespace of the factory services
+	image              string        // image of both containers of a dev pod
+	pullPolicy         string        // image pull policy of a dev pod
+	sweep              time.Duration // how often idle pods are looked for
+	idleOverride       time.Duration // when > 0, replaces every repository's idle_minutes
+	holdTTL            time.Duration // when > 0, a hold ends this long after its last renewal
+	startTimeout       time.Duration // how long a new pod may take to answer
+	poll               time.Duration // pause between two looks at a starting pod
+	skillTimeout       int           // default limit for a skill script
+	skillOutputLines   int           // retained lines per skill script stream
+	skillOutputBytes   int           // retained bytes per skill script stream
+	skillArgsChars     int           // maximum characters in all skill call arguments
+	viewerMaxRows      int
+	viewerMaxBytes     int
+	workPort           int
+	helperPort         int
+	defaultIdleMinutes int
 }
 
 type service struct {
@@ -226,23 +227,24 @@ func configFromEnv(runtime connectorRuntimeConfig) config {
 		factory = "opensoftwarefactory"
 	}
 	return config{
-		podNamespace:     env("DEVPOD_NAMESPACE", "opensoftwarefactory-devpods"),
-		factoryNamespace: factory,
-		image:            env("DEVPOD_IMAGE", "opensoftwarefactory-devpod:local"),
-		pullPolicy:       env("DEVPOD_IMAGE_PULL_POLICY", "Never"),
-		sweep:            seconds("DEVPOD_SWEEP_SECONDS", 60),
-		idleOverride:     seconds("DEVPOD_IDLE_SECONDS", 0),
-		holdTTL:          seconds("DEVPOD_HOLD_SECONDS", 0),
-		startTimeout:     seconds("DEVPOD_START_SECONDS", 180),
-		poll:             time.Second,
-		skillTimeout:     positiveInt("SKILL_SCRIPT_TIMEOUT_SECONDS", 180),
-		skillOutputLines: positiveInt("SKILL_OUTPUT_MAX_LINES", 1000),
-		skillOutputBytes: positiveInt("SKILL_OUTPUT_MAX_BYTES", 10240),
-		skillArgsChars:   positiveInt("SKILL_ARGS_MAX_CHARS", 1000),
-		viewerMaxRows:    runtime.ViewerMaxRows,
-		viewerMaxBytes:   runtime.ViewerMaxBytes,
-		workPort:         runtime.WorkPort,
-		helperPort:       runtime.HelperPort,
+		podNamespace:       env("DEVPOD_NAMESPACE", "opensoftwarefactory-devpods"),
+		factoryNamespace:   factory,
+		image:              env("DEVPOD_IMAGE", "opensoftwarefactory-devpod:local"),
+		pullPolicy:         env("DEVPOD_IMAGE_PULL_POLICY", "Never"),
+		sweep:              seconds("DEVPOD_SWEEP_SECONDS", 60),
+		idleOverride:       seconds("DEVPOD_IDLE_SECONDS", 0),
+		holdTTL:            seconds("DEVPOD_HOLD_SECONDS", 0),
+		startTimeout:       seconds("DEVPOD_START_SECONDS", 180),
+		poll:               time.Second,
+		skillTimeout:       positiveInt("SKILL_SCRIPT_TIMEOUT_SECONDS", 180),
+		skillOutputLines:   positiveInt("SKILL_OUTPUT_MAX_LINES", 1000),
+		skillOutputBytes:   positiveInt("SKILL_OUTPUT_MAX_BYTES", 10240),
+		skillArgsChars:     positiveInt("SKILL_ARGS_MAX_CHARS", 1000),
+		viewerMaxRows:      runtime.ViewerMaxRows,
+		viewerMaxBytes:     runtime.ViewerMaxBytes,
+		workPort:           runtime.WorkPort,
+		helperPort:         runtime.HelperPort,
+		defaultIdleMinutes: runtime.DevPodIdleMinutes,
 	}
 }
 

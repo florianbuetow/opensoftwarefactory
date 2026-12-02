@@ -55,12 +55,12 @@ const ConnectorsLogic = (() => {
   }
 
   // devPods reads GET /api/connectors/devpods: an array (or { devpods: [...] }) of
-  //   { id, repository, name, source_branch, work_branch, runs: [<run ID>], last_activity, expires, phase }
+  //   { id, repository, name, source_branch, source_commit, work_branch, runs: [<run ID>], last_activity, expires, phase }
   // runs are the open runs that hold the pod; expires is when it is deleted without one.
   function devPods(answer) {
     return items(answer, "devpods").filter((p) => p.id).map((p) => ({
       id: text(p.id), repository: text(p.repository), name: text(p.name),
-      sourceBranch: text(p.source_branch), workBranch: text(p.work_branch),
+      sourceBranch: text(p.source_branch), sourceCommit: text(p.source_commit), workBranch: text(p.work_branch),
       runs: (Array.isArray(p.runs) ? p.runs : []).map(text).filter(Boolean),
       lastActivity: time(p.last_activity), expires: time(p.expires), phase: text(p.phase) || "Unknown",
     }));
@@ -157,7 +157,10 @@ const ConnectorsLogic = (() => {
   function destroyQuestion(pod, runLabel = (trace) => trace) {
     const held = (pod.runs || []).length;
     const warning = held === 1 ? ` Warning: a run still uses it (${runLabel(pod.runs[0])}).` : held ? ` Warning: ${held} runs still use it.` : "";
-    return `Destroy the dev pod on ${pod.workBranch || pod.repository}?${warning} Work that was not pushed is lost.`;
+    const target = pod.workBranch || pod.repository ? ` on ${pod.workBranch || pod.repository}` : pod.name ? ` ${pod.name}` : "";
+    const subject = target ? `the dev pod${target}` : "this dev pod";
+    const loss = pod.repository || pod.workBranch ? "Work that was not pushed is lost." : "Its files are lost.";
+    return `Destroy ${subject}?${warning} ${loss}`;
   }
 
   // childPath joins a folder of the pod and a name in it; the root is "" or ".".
@@ -339,17 +342,17 @@ const ConnectorsLogic = (() => {
       const tr = h("tr", {},
         h("td", {}, statusChip(L.phaseState(pod.phase), pod.phase)),
         h("td", {}, pod.name || h("span", { className: "muted", title: "The workflow gave this dev pod no name" }, "Unnamed")),
-        h("td", {}, pod.repository),
-        h("td", { className: "name-cell", dataset: { full: pod.workBranch } }, pod.workBranch),
+        h("td", {}, pod.repository || h("span", { className: "muted" }, "None")),
+        h("td", { className: "name-cell", dataset: pod.workBranch ? { full: pod.workBranch } : undefined }, pod.workBranch || h("span", { className: "muted" }, "None")),
         h("td", { className: "opt" }, runs.length ? runs : h("span", { className: "muted" }, "No runs")),
         h("td", { title: pod.expires && !pod.runs.length ? fullTime(pod.expires) : pod.runs.length ? "Kept while a run that uses it is open" : undefined }, left),
         h("td", { className: "fit connector-actions" },
-          h("a", { className: "step-action", href: L.podHash(pod.id), title: "Opens the pod's files, its commit log and its diff against the source branch" }, "View files"),
-          h("button", { type: "button", className: "danger", title: "Deletes the dev pod now; work that was not pushed is lost", onclick: destroy }, "Destroy")));
+          h("a", { className: "step-action", href: L.podHash(pod.id), title: pod.repository ? "Opens the pod's files, its commit log and its diff against the source branch" : "Opens the pod's files" }, "View files"),
+          h("button", { type: "button", className: "danger", title: pod.repository ? "Deletes the dev pod now; work that was not pushed is lost" : "Deletes the dev pod now; its files are lost", onclick: destroy }, "Destroy")));
       tr.addEventListener("contextmenu", (ev) => openMenu(ev, [
-        ["View files", () => { location.hash = L.podHash(pod.id); }, "", "Opens the pod's files, its commit log and its diff against the source branch"],
+        ["View files", () => { location.hash = L.podHash(pod.id); }, "", pod.repository ? "Opens the pod's files, its commit log and its diff against the source branch" : "Opens the pod's files"],
         "-",
-        ["Destroy", destroy, "danger", "Deletes the dev pod now; work that was not pushed is lost"],
+        ["Destroy", destroy, "danger", pod.repository ? "Deletes the dev pod now; work that was not pushed is lost" : "Deletes the dev pod now; its files are lost"],
       ]));
       return tr;
     }), { name: 3, optional: [4] });
@@ -418,10 +421,16 @@ const ConnectorsLogic = (() => {
   function metaLine() {
     const p = state.pod;
     const sep = () => h("span", { className: "sep" }, "·");
+    if (!p) return h("div", { className: "run-meta" }, statusChip("idle", "Unknown"));
+    const tip = p.repository ? DESTROY_TIP : "Shuts the dev pod down now; its files are lost";
+    const info = p.repository
+      ? [sep(), h("span", {}, h("span", { className: "muted" }, "Repository "), p.repository),
+        sep(), h("span", { title: p.sourceCommit ? `Created from ${p.sourceBranch} at ${p.sourceCommit}` : `Created from ${p.sourceBranch}` }, h("span", { className: "muted" }, "Work branch "), p.workBranch),
+        ...(p.sourceCommit ? [sep(), h("span", { title: `Pinned commit on ${p.sourceBranch}: ${p.sourceCommit}` }, h("span", { className: "muted" }, "Commit "), p.sourceCommit.slice(0, 7))] : [])]
+      : [...(p.name ? [sep(), h("span", {}, p.name)] : []), sep(), h("span", { className: "muted" }, "No repository")];
     return h("div", { className: "run-meta" },
-      p ? [statusChip(L.phaseState(p.phase), p.phase), sep(), h("span", {}, h("span", { className: "muted" }, "Repository "), p.repository),
-        sep(), h("span", { title: `Created from ${p.sourceBranch}` }, h("span", { className: "muted" }, "Work branch "), p.workBranch),
-        h("button", { type: "button", className: "danger pod-destroy", title: DESTROY_TIP, onclick: () => destroyPod(p) }, "Destroy")] : statusChip("idle", "Unknown"));
+      statusChip(L.phaseState(p.phase), p.phase), ...info,
+      h("button", { type: "button", className: "danger pod-destroy", title: tip, onclick: () => destroyPod(p) }, "Destroy"));
   }
 
   // destroyPod shuts a dev pod down after asking (see ConnectorsLogic.destroyQuestion).
@@ -450,10 +459,6 @@ const ConnectorsLogic = (() => {
   const GIT = "@git", AGENT = "@agent", FILES = "@files", POD = (id) => `pod:${id}`;
   async function loadTree(seq) {
     const p = state.pod;
-    const views = [
-      { id: DIFF, label: p?.sourceBranch ? `Diff against ${p.sourceBranch}` : "Diff", kind: "view", title: "The pod's changes compared with its source branch, as git shows them; not a file" },
-      { id: LOG, label: "Commit log", kind: "view", title: "The commits on the work branch, as git lists them; not a file" },
-    ];
     let files = [], agents = [], problem = "";
     try {
       const list = L.fileList(await api("GET", `${API}/${enc(state.id)}/files?path=.`));
@@ -464,25 +469,40 @@ const ConnectorsLogic = (() => {
     if (seq !== state.seq) return;
     tree.invalidate();
     // The sidebar lists every live dev pod, so another one is a click away; the pod on show is
-    // open and holds the three groups. A pod that is not on show is a plain row that opens it.
-    const groups = [
-      { id: GIT, label: "Git", kind: "dir", title: "Views of the pod's git history", children: views },
+    // open and holds the groups (Git only when the pod has a repository). A pod that is not on
+    // show is a plain row that opens it.
+    const groups = [];
+    if (p?.repository) {
+      const views = [
+        { id: DIFF, label: p.sourceBranch ? `Diff against ${p.sourceBranch}` : "Diff", kind: "view", title: "The pod's changes compared with its source branch, as git shows them; not a file" },
+        { id: LOG, label: "Commit log", kind: "view", title: "The commits on the work branch, as git lists them; not a file" },
+      ];
+      groups.push({ id: GIT, label: "Git", kind: "dir", title: "Views of the pod's git history", children: views });
+    }
+    groups.push(
       { id: AGENT, label: "Agent", kind: "dir", title: "The files in the top folder that instruct agents working in this repository", children: agents },
       { id: FILES, label: "Filesystem", kind: "dir", title: "Every folder and file in the pod's working copy", children: files },
-    ];
+    );
+    if (!p?.repository && state.want.view !== "file") {
+      const first = files.find((f) => f.kind === "file");
+      if (first) state.want = { view: "file", path: first.id };
+    }
     const pods = state.pods.some((q) => q.id === state.id) ? state.pods : [...state.pods, ...(p ? [p] : [])];
     tree.setRoots(pods.map((q) => (q.id === state.id
       ? { id: POD(q.id), pod: q.id, label: podLabel(q), kind: "pod", full: podLabel(q), title: podTip(q, "The dev pod on show"), children: groups }
       : { id: POD(q.id), pod: q.id, label: podLabel(q), kind: "pod", full: podLabel(q), title: podTip(q, "Opens this dev pod") })));
     if (problem) setStatus(`Cannot list the files: ${problem}`, "error");
-    for (const group of [GIT, AGENT, FILES]) await tree.reveal([POD(state.id), group]);
+    for (const group of (p?.repository ? [GIT, AGENT, FILES] : [AGENT, FILES])) await tree.reveal([POD(state.id), group]);
     await revealSelection();
   }
 
   // revealSelection opens the folders above the shown file and marks its row.
   async function revealSelection() {
     const { view, path } = state.want;
-    if (view !== "file") { await tree.reveal([POD(state.id), GIT]); tree.select(view === "log" ? LOG : DIFF); return; }
+    if (view !== "file") {
+      if (state.pod?.repository) { await tree.reveal([POD(state.id), GIT]); tree.select(view === "log" ? LOG : DIFF); }
+      return;
+    }
     if (state.agentPick === path) { await tree.reveal([POD(state.id), AGENT]); tree.select(`${AGENT}/${path}`); return; }
     const parts = path.split("/");
     await tree.reveal([POD(state.id), FILES, ...parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"))]);
@@ -518,6 +538,13 @@ const ConnectorsLogic = (() => {
   // loadView reads what the hash names and shows it; a quiet reload redraws only what changed.
   async function loadView(seq, quiet = false) {
     const { view, path } = state.want;
+    if (view !== "file" && !state.pod?.repository) {
+      const key = JSON.stringify(["no-repo", state.pod]);
+      if (key === state.shown) return;
+      state.shown = key;
+      fill(detail, h("div", { className: "section" }, metaLine(), emptyPanel("No files")));
+      return;
+    }
     const url = view === "file" ? `${API}/${enc(state.id)}/file?path=${enc(path)}` : `${API}/${enc(state.id)}/${view}`;
     let answer;
     try { answer = await api("GET", url); }
@@ -563,27 +590,29 @@ const ConnectorsLogic = (() => {
   // branch. The repository it works on is never part of that name: it has its own column and
   // its own labelled place in the pod's status line.
   const podLabel = (p) => p.name || p.workBranch || p.id;
-  const podTip = (p, lead) => `${lead} · Repository ${p.repository}`;
+  const podTip = (p, lead) => (p.repository ? `${lead} · Repository ${p.repository}` : `${lead} · No repository`);
   const VIEW_TIP = "Opens the pod's files, its commit log and its diff against the source branch";
   function podList(pods) {
     const now = Date.now();
     return dataTable(["State", "Name", "Repository", "Work branch", "Runs", "Expires", ""], pods.map((pod) => {
       const stop = (ev) => ev.stopPropagation();
       const runs = pod.runs.flatMap((trace, i) => [i ? ", " : null, h("a", { href: `#runs/${enc(trace)}`, title: "Opens the run in Runs", onclick: stop, onkeydown: stop }, runLabel(trace))]);
+      const viewTip = pod.repository ? VIEW_TIP : "Opens the pod's files";
+      const destroyTip = pod.repository ? DESTROY_TIP : "Shuts the dev pod down now; its files are lost";
       const tr = h("tr", {},
         h("td", {}, statusChip(L.phaseState(pod.phase), pod.phase)),
         h("td", {}, pod.name || h("span", { className: "muted", title: "The workflow gave this dev pod no name" }, "Unnamed")),
-        h("td", {}, pod.repository),
-        h("td", { className: "name-cell", dataset: { full: pod.workBranch } }, pod.workBranch),
+        h("td", {}, pod.repository || h("span", { className: "muted" }, "None")),
+        h("td", { className: "name-cell", dataset: pod.workBranch ? { full: pod.workBranch } : undefined }, pod.workBranch || h("span", { className: "muted" }, "None")),
         h("td", { className: "opt" }, runs.length ? runs : h("span", { className: "muted" }, "No runs")),
         h("td", { title: pod.expires && !pod.runs.length ? fullTime(pod.expires) : pod.runs.length ? "Kept while a run that uses it is open" : undefined }, L.timeLeft(pod, now)),
         h("td", { className: "fit connector-actions" },
-          h("a", { className: "step-action", href: L.podHash(pod.id), title: VIEW_TIP, onclick: stop, onkeydown: stop }, "View files"),
-          h("button", { type: "button", className: "danger", title: DESTROY_TIP, onclick: (ev) => { ev.stopPropagation(); destroyPod(pod); }, onkeydown: stop }, "Destroy")));
+          h("a", { className: "step-action", href: L.podHash(pod.id), title: viewTip, onclick: stop, onkeydown: stop }, "View files"),
+          h("button", { type: "button", className: "danger", title: destroyTip, onclick: (ev) => { ev.stopPropagation(); destroyPod(pod); }, onkeydown: stop }, "Destroy")));
       tr.addEventListener("contextmenu", (ev) => openMenu(ev, [
-        ["View files", () => { location.hash = L.podHash(pod.id); }, "", VIEW_TIP],
+        ["View files", () => { location.hash = L.podHash(pod.id); }, "", viewTip],
         "-",
-        ["Destroy", () => destroyPod(pod), "danger", DESTROY_TIP],
+        ["Destroy", () => destroyPod(pod), "danger", destroyTip],
       ]));
       return clickableRow(tr, () => { location.hash = L.podHash(pod.id); });
     }), { name: 3, optional: [4] });

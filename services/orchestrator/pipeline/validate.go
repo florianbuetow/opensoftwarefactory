@@ -148,8 +148,8 @@ func validate(d *Definition, limits *OperationalLimits) error {
 				}
 			}
 		}
-		if s.Service != DevPodService && (s.Repository != "" || s.SourceBranch != "" || s.WorkBranch != "" || s.Name != "" || len(s.Protected) > 0 || len(s.Rules) > 0) {
-			return fmt.Errorf("workflow %q: step %q sets repository, source_branch, work_branch, name, protected, or rules, which only a devpod step can have", d.Name, s.ID)
+		if s.Service != DevPodService && (s.Repository != "" || s.SourceBranch != "" || s.SourceCommit != "" || s.WorkBranch != "" || s.Name != "" || len(s.Protected) > 0 || len(s.Rules) > 0) {
+			return fmt.Errorf("workflow %q: step %q sets repository, source_branch, source_commit, work_branch, name, protected, or rules, which only a devpod step can have", d.Name, s.ID)
 		}
 		if s.Service != CommandService && (s.Command != "" || s.AllowFailure) {
 			return fmt.Errorf("workflow %q: step %q sets command or allow_failure, which only a command step can have", d.Name, s.ID)
@@ -336,6 +336,7 @@ func between(d *Definition, target, gate string) []string {
 var (
 	repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$`)
 	branchPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
+	commitHashPattern = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 )
 
 // validateGroups checks the labelled parts of a graph: each has a one-line label of at
@@ -369,26 +370,35 @@ func validateGroups(d *Definition, maxLabel int) error {
 	return nil
 }
 
-// validateDevPod checks a devpod step: a repository, a source branch, a work branch that
-// differs from it, and well-formed protected paths and rules.
+// validateDevPod checks a devpod step: an optional repository with its source and work branches,
+// and well-formed name, protected paths, and rules.
 func validateDevPod(workflow string, s *Step) error {
-	if !repositoryPattern.MatchString(s.Repository) {
-		return fmt.Errorf("workflow %q: devpod step %q needs the repository it clones, such as claims-build", workflow, s.ID)
-	}
-	if !branchPattern.MatchString(s.SourceBranch) {
-		return fmt.Errorf("workflow %q: devpod step %q needs a source_branch such as main", workflow, s.ID)
-	}
-	if !branchPattern.MatchString(WorkBranchName(s.WorkBranch, "00000000-0000-7000-8000-000000000000")) {
-		return fmt.Errorf("workflow %q: devpod step %q needs a work_branch such as agent/change-%s", workflow, s.ID, TraceIDPlaceholder)
-	}
-	if s.WorkBranch == s.SourceBranch {
-		return fmt.Errorf("workflow %q: devpod step %q: the work_branch must differ from the source_branch %q", workflow, s.ID, s.SourceBranch)
+	if s.Repository == "" {
+		if s.SourceBranch != "" || s.SourceCommit != "" || s.WorkBranch != "" {
+			return fmt.Errorf("workflow %q: devpod step %q sets source_branch, source_commit, or work_branch without a repository", workflow, s.ID)
+		}
+	} else {
+		if !repositoryPattern.MatchString(s.Repository) {
+			return fmt.Errorf("workflow %q: devpod step %q needs the repository it clones, such as claims-build", workflow, s.ID)
+		}
+		if !branchPattern.MatchString(s.SourceBranch) {
+			return fmt.Errorf("workflow %q: devpod step %q needs a source_branch such as main", workflow, s.ID)
+		}
+		if s.SourceCommit != "" && !commitHashPattern.MatchString(s.SourceCommit) {
+			return fmt.Errorf("workflow %q: devpod step %q: source_commit %q must be a 7-64 character hexadecimal commit hash", workflow, s.ID, s.SourceCommit)
+		}
+		if !branchPattern.MatchString(WorkBranchName(s.WorkBranch, "00000000-0000-7000-8000-000000000000")) {
+			return fmt.Errorf("workflow %q: devpod step %q needs a work_branch such as agent/change-%s", workflow, s.ID, TraceIDPlaceholder)
+		}
+		if s.WorkBranch == s.SourceBranch {
+			return fmt.Errorf("workflow %q: devpod step %q: the work_branch must differ from the source_branch %q", workflow, s.ID, s.SourceBranch)
+		}
 	}
 	if s.Name != "" && !repositoryPattern.MatchString(s.Name) {
 		return fmt.Errorf("workflow %q: devpod step %q: name %q must be letters, digits, dots, dashes, and underscores", workflow, s.ID, s.Name)
 	}
 	if s.Agent != "" || len(s.Agents) > 0 || s.Question != "" || s.Activity != "" || s.Workflow != "" || len(s.Workflows) > 0 || len(s.Channels) > 0 || s.MaxTurns != 0 {
-		return fmt.Errorf("workflow %q: devpod step %q takes only repository, source_branch, work_branch, name, protected, rules, depends_on, timeout, and max_attempts", workflow, s.ID)
+		return fmt.Errorf("workflow %q: devpod step %q takes only repository, source_branch, source_commit, work_branch, name, protected, rules, depends_on, timeout, and max_attempts", workflow, s.ID)
 	}
 	for _, path := range s.Protected {
 		if strings.TrimSpace(path) == "" {

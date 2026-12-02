@@ -84,6 +84,9 @@ class HelperCase(unittest.TestCase):
         body.update(changes)
         return githelper.clone(body)
 
+    def clone_with(self, changes: JsonObject) -> JsonObject:
+        return self.clone(**changes)
+
     def commit(self, name: str = "notes.txt", content: str = "a note\n", message: str = "Add a note") -> str:
         with open(os.path.join(self.workspace, name), "w") as handle:
             handle.write(content)
@@ -170,13 +173,116 @@ class CloneTest(HelperCase):
         self.refused(self.clone_with, {"url": "ssh://example.com/a.git"}, "not supported")
         self.refused(self.clone_with, {"url": "--upload-pack=id"}, "not valid")
 
-    def clone_with(self, changes: JsonObject) -> JsonObject:
-        return self.clone(**changes)
-
     def test_workspace_with_other_files_is_refused(self):
         with open(os.path.join(self.workspace, "stray.txt"), "w") as handle:
             handle.write("x")
         self.refused(self.clone_with, {}, "not empty")
+
+
+class CloneSourceCommitTest(HelperCase):
+    def setUp(self):
+        super().setUp()
+        # Add commits on main (first -> second -> third) and a side branch (first -> side).
+        seed = os.path.join(self.base, "seed-extra")
+        run("git", "clone", "-q", self.origin, seed, cwd=self.base)
+        with open(os.path.join(seed, "second.txt"), "w") as handle:
+            handle.write("two\n")
+        run("git", "add", "-A", cwd=seed)
+        run("git", "commit", "-q", "-m", "Second commit", cwd=seed)
+        self.second = run("git", "rev-parse", "HEAD", cwd=seed)
+        with open(os.path.join(seed, "third.txt"), "w") as handle:
+            handle.write("three\n")
+        run("git", "add", "-A", cwd=seed)
+        run("git", "commit", "-q", "-m", "Third commit", cwd=seed)
+        self.third = run("git", "rev-parse", "HEAD", cwd=seed)
+        run("git", "push", "-q", "origin", "main", cwd=seed)
+
+        run("git", "checkout", "-q", "-b", "feature", self.first, cwd=seed)
+        with open(os.path.join(seed, "side.txt"), "w") as handle:
+            handle.write("side\n")
+        run("git", "add", "-A", cwd=seed)
+        run("git", "commit", "-q", "-m", "Side commit", cwd=seed)
+        self.side = run("git", "rev-parse", "HEAD", cwd=seed)
+        run("git", "push", "-q", "origin", "feature", cwd=seed)
+
+    def test_clone_pins_work_branch_to_ancestor_commit(self):
+        result = self.clone(source_commit=self.second)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["start_commit"], self.second)
+        self.assertFalse(result["work_branch_existed"])
+        self.assertEqual(run("git", "rev-parse", "HEAD", cwd=self.workspace), self.second)
+        self.assertEqual(run("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=self.workspace), "agent/work-1")
+        self.assertTrue(os.path.exists(os.path.join(self.workspace, "second.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.workspace, "third.txt")))
+
+        # Edits/commits on top diff from the pinned commit rather than main HEAD.
+        new_commit = self.commit(name="notes.txt", content="edit on pinned\n", message="Work on pinned")
+        patched = githelper.patch({"base": result["start_commit"]})
+        self.assertTrue(patched["ok"], patched)
+        self.assertIn("Work on pinned", patched["patch"])
+        self.assertEqual([c["hash"] for c in patched["commits"]], [new_commit])
+
+    def test_clone_accepts_abbreviated_commit_hash(self):
+        result = self.clone(source_commit=self.first[:7].upper())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["start_commit"], self.first)
+        self.assertEqual(run("git", "rev-parse", "HEAD", cwd=self.workspace), self.first)
+        self.assertFalse(os.path.exists(os.path.join(self.workspace, "second.txt")))
+
+    def test_clone_rejects_commit_on_other_branch(self):
+        result = self.clone(source_branch="main", source_commit=self.side)
+        self.assertFalse(result["ok"])
+        self.assertIn("not an ancestor of source branch", result["error"])
+        self.assertEqual(os.listdir(self.workspace), [])
+
+    def test_clone_rejects_unknown_or_tree_hash_and_invalid_syntax(self):
+        self.refused(self.clone_with, {"source_commit": "HEAD~1"}, "hexadecimal")
+        self.refused(self.clone_with, {"source_commit": "12345"}, "hexadecimal")
+        self.refused(self.clone_with, {"source_commit": "zzzzzzz"}, "hexadecimal")
+
+        missing = self.clone(source_commit="0" * 40)
+        self.assertFalse(missing["ok"])
+        self.assertIn("was not found as a commit", missing["error"])
+        self.assertEqual(os.listdir(self.workspace), [])
+
+        tree_sha = run("git", "rev-parse", f"{self.second}^{{tree}}", cwd=self.origin)
+        tree_result = self.clone(source_commit=tree_sha)
+        self.assertFalse(tree_result["ok"])
+        self.assertIn("was not found as a commit", tree_result["error"])
+        self.assertEqual(os.listdir(self.workspace), [])
+
+    def test_clone_existing_remote_work_branch_checks_ancestor(self):
+        # Push a remote work_branch based on second commit.
+        self.clone(source_commit=self.second)
+        pushed_commit = self.commit(content="remote work\n", message="Remote commit")
+        self.assertTrue(githelper.push({"branch": "agent/work-1"})["ok"])
+
+        # Re-cloning onto a fresh workspace with same source_commit succeeds (tracks remote branch).
+        shutil.rmtree(self.workspace)
+        os.makedirs(self.workspace)
+        shutil.rmtree(githelper.STATE_DIR)
+        ok_res = self.clone(source_commit=self.second)
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertTrue(ok_res["work_branch_existed"])
+        self.assertEqual(ok_res["start_commit"], pushed_commit)
+
+        # Re-cloning onto a fresh workspace requiring third commit (not in remote branch) fails cleanly.
+        shutil.rmtree(self.workspace)
+        os.makedirs(self.workspace)
+        shutil.rmtree(githelper.STATE_DIR)
+        bad_res = self.clone(source_commit=self.third)
+        self.assertFalse(bad_res["ok"])
+        self.assertIn("does not contain source_commit", bad_res["error"])
+        self.assertEqual(os.listdir(self.workspace), [])
+
+    def test_clone_idempotent_repeat_checks_source_commit(self):
+        first_res = self.clone(source_commit=self.second[:8])
+        self.assertTrue(first_res["ok"])
+        again = self.clone(source_commit=self.second[:8].upper())
+        self.assertTrue(again["ok"])
+        self.assertEqual(again["start_commit"], self.second)
+        self.refused(self.clone_with, {"source_commit": self.first}, "already holds a clone")
+        self.refused(self.clone_with, {}, "already holds a clone")
 
 
 class CredentialTest(HelperCase):
@@ -471,14 +577,25 @@ class ProtectTest(HelperCase):
 
     def test_protect_checks_its_input(self):
         self.refused(githelper.protect, {"paths": "tests/**"}, "list of glob patterns")
-        self.refused(githelper.protect, {"paths": ["tests/**"]}, "no clone yet")
-        self.clone()
         self.refused(githelper.protect, {"paths": [".git/**"]}, "not allowed")
         self.refused(githelper.protect, {"paths": ["./.git/hooks"]}, "not allowed")
         self.refused(githelper.protect, {"paths": ["../x"]}, "not allowed")
 
+    def test_protect_works_without_a_clone(self):
+        os.makedirs(os.path.join(self.workspace, "notes"))
+        with open(os.path.join(self.workspace, "notes", "locked.txt"), "w") as handle:
+            handle.write("x\n")
+        with (
+            mock.patch.object(githelper.os, "geteuid", return_value=0),
+            mock.patch.object(githelper, "apply_protection") as apply_mock,
+        ):
+            result = githelper.protect({"paths": ["notes/**", "missing.txt"]})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["protected"], ["notes", "notes/locked.txt"])
+        self.assertEqual(result["unmatched"], ["missing.txt"])
+        apply_mock.assert_called_once_with(self.workspace, ["notes"], ["notes/locked.txt"], [""])
+
     def test_protect_without_root_says_so(self):
-        self.clone()
         with mock.patch.object(githelper.os, "geteuid", return_value=githelper.WORK_UID):
             self.refused(githelper.protect, {"paths": ["verify.sh"]}, "does not run as root")
 

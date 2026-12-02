@@ -1223,3 +1223,165 @@ func TestGitHostPullRequestLifecycle(t *testing.T) {
 		t.Fatalf("get_pull_request = %v", got)
 	}
 }
+
+func TestDevPodWithoutRepository(t *testing.T) {
+	w := newWorld(t)
+	// Branches without a repository are refused.
+	for _, body := range []map[string]any{
+		{"source_branch": "main", "run": "r1"},
+		{"work_branch": "agent/x", "run": "r1"},
+	} {
+		status, out := w.call("POST", "/api/devpods", body)
+		if status != 400 || !strings.Contains(as[string](t, out["error"]), "require repository") {
+			t.Fatalf("%v: status %d: %v", body, status, out)
+		}
+	}
+
+	status, out := w.call("POST", "/api/devpods", map[string]any{
+		"run": "run-1", "name": "scratch",
+		"protected": []string{"locked/**"},
+		"rules":     []map[string]any{{"tool": "write_file", "path": "src/**", "matches": "secret", "message": "Blocked by rule."}},
+	})
+	if status != 200 || out["reused"] != false || out["repository"] != "" || out["source_branch"] != "" || out["work_branch"] != "" || out["start_commit"] != "" {
+		t.Fatalf("status %d: %v", status, out)
+	}
+	id := as[string](t, out["id"])
+	if got, want := w.pod.called(), []string{"protect"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls into the pod = %v, want %v", got, want)
+	}
+
+	// Pod spec has fsGroup 1000 and no credential volume; NetworkPolicy has DNS-only egress.
+	podJSON, _ := json.Marshal(w.kube.pods["devpod-"+id])
+	mustContain(t, string(podJSON), `"fsGroup":1000`)
+	if strings.Contains(string(podJSON), `"credential"`) {
+		t.Fatalf("pod without repository mounted a credential: %s", podJSON)
+	}
+	policyJSON, _ := json.Marshal(w.kube.policies["devpod-"+id])
+	mustContain(t, string(policyJSON), `{"port":53,"protocol":"UDP"}`)
+	var pol struct {
+		Spec struct{ Egress []any }
+	}
+	_ = json.Unmarshal(policyJSON, &pol)
+	if len(pol.Spec.Egress) != 1 {
+		t.Fatalf("expected DNS-only egress, got %s", policyJSON)
+	}
+
+	// Idle expiration uses configured defaultIdleMinutes (30 min).
+	pods := w.list("/api/devpods")
+	if len(pods) != 1 || pods[0]["repository"] != "" || pods[0]["expires"] != "2026-11-17T09:30:00Z" {
+		t.Fatalf("listed = %v", pods)
+	}
+
+	// File operations and commands work without a git clone or git author setup.
+	if ok, _, msg := w.tool(id, "run-1", builder, "write_file", map[string]any{"path": "notes.txt", "content": "hello"}); !ok {
+		t.Fatalf("write_file failed: %s", msg)
+	}
+	if ok, _, msg := w.tool(id, "run-1", builder, "run_command", map[string]any{"command": "./verify.sh"}); !ok {
+		t.Fatalf("run_command failed: %s", msg)
+	}
+	if w.pod.count("run:git config") != 0 {
+		t.Fatalf("git config ran without repository: %v", w.pod.called())
+	}
+
+	// Git tools and git viewer endpoints are refused clearly.
+	for _, tool := range []string{"push_branch", "create_pull_request", "update_pull_request", "get_pull_request", "comment_on_pull_request"} {
+		if ok, _, msg := w.tool(id, "run-1", builder, tool, map[string]any{"title": "T", "body": "B"}); ok || !strings.Contains(msg, "requires a Git repository") {
+			t.Fatalf("%s: ok %v: %s", tool, ok, msg)
+		}
+	}
+	for _, endpoint := range []string{"/log", "/diff"} {
+		if st, errBody := w.call("GET", "/api/devpods/"+id+endpoint, nil); st != 422 || !strings.Contains(as[string](t, errBody["error"]), "no repository") {
+			t.Fatalf("%s: status %d: %v", endpoint, st, errBody)
+		}
+	}
+
+	// Reuse by name with no repository, and no collision with a named pod that has a repository.
+	status, reused := w.call("POST", "/api/devpods", map[string]any{"run": "run-2", "name": "scratch"})
+	if status != 200 || reused["id"] != id || reused["reused"] != true {
+		t.Fatalf("reuse: status %d: %v", status, reused)
+	}
+	w.repository("claims-build", nil)
+	withRepo := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/a", "run": "run-3", "name": "scratch"})
+	if withRepo == id {
+		t.Fatal("named pod without repository collided with named pod with repository")
+	}
+}
+
+func TestDevPodWithSourceCommit(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", nil)
+
+	// Validation refusals: missing repo, missing source_branch, invalid commit format.
+	for _, body := range []map[string]any{
+		{"source_commit": "0123456", "run": "r1"},
+		{"repository": "claims-build", "work_branch": "agent/a", "source_commit": "0123456", "run": "r1"},
+		{"repository": "claims-build", "source_branch": "main", "work_branch": "agent/a", "source_commit": "12345", "run": "r1"},
+		{"repository": "claims-build", "source_branch": "main", "work_branch": "agent/a", "source_commit": "HEAD~1", "run": "r1"},
+		{"repository": "claims-build", "source_branch": "main", "work_branch": "agent/a", "source_commit": strings.Repeat("a", 65), "run": "r1"},
+	} {
+		status, out := w.call("POST", "/api/devpods", body)
+		if status != 400 {
+			t.Fatalf("%v: status %d: %v", body, status, out)
+		}
+	}
+
+	// Valid pinned commit creates the pod, forwards source_commit to /clone, and exposes it.
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	status, created := w.call("POST", "/api/devpods", map[string]any{
+		"repository": "claims-build", "source_branch": "main", "source_commit": "  0123456789ABCDEF0123456789abcdef01234567 ",
+		"work_branch": "agent/pinned", "name": "pinned", "run": "run-1",
+	})
+	if status != 200 || created["source_commit"] != commit || created["start_commit"] != fakeStartCommit {
+		t.Fatalf("create pinned: status %d: %v", status, created)
+	}
+	id := as[string](t, created["id"])
+	if got := w.pod.bodies["/clone"]["source_commit"]; got != commit {
+		t.Fatalf("/clone source_commit = %v, want %s", got, commit)
+	}
+	status, detail := w.call("GET", "/api/devpods/"+id, nil)
+	if status != 200 || detail["source_commit"] != commit {
+		t.Fatalf("detail: status %d: %v", status, detail)
+	}
+	if pods := w.list("/api/devpods"); len(pods) != 1 || pods[0]["source_commit"] != commit {
+		t.Fatalf("list = %v", pods)
+	}
+
+	// Reuse succeeds when source_commit matches, and refuses with 409 when it differs or is omitted.
+	status, reused := w.call("POST", "/api/devpods", map[string]any{
+		"repository": "claims-build", "source_branch": "main", "source_commit": strings.ToUpper(commit),
+		"work_branch": "agent/pinned", "name": "pinned", "run": "run-2",
+	})
+	if status != 200 || reused["id"] != id || reused["reused"] != true {
+		t.Fatalf("reuse matching source_commit: status %d: %v", status, reused)
+	}
+	for _, mismatch := range []map[string]any{
+		{"repository": "claims-build", "source_branch": "main", "source_commit": "abcdef1", "work_branch": "agent/pinned", "name": "pinned", "run": "run-3"},
+		{"repository": "claims-build", "source_branch": "main", "work_branch": "agent/pinned", "name": "pinned", "run": "run-3"},
+	} {
+		st, errBody := w.call("POST", "/api/devpods", mismatch)
+		if st != 409 || !strings.Contains(as[string](t, errBody["error"]), "source commit") {
+			t.Fatalf("%v: status %d: %v", mismatch, st, errBody)
+		}
+	}
+
+	// Unpinned named pod rejects reuse with a source_commit.
+	_ = w.devpod(map[string]any{"repository": "claims-build", "source_branch": "main", "work_branch": "agent/tip", "name": "tip", "run": "run-4"})
+	st, errBody := w.call("POST", "/api/devpods", map[string]any{
+		"repository": "claims-build", "source_branch": "main", "source_commit": "abcdef1",
+		"work_branch": "agent/tip", "name": "tip", "run": "run-5",
+	})
+	if st != 409 || !strings.Contains(as[string](t, errBody["error"]), "source commit") {
+		t.Fatalf("unpinned vs pinned reuse: status %d: %v", st, errBody)
+	}
+
+	// Clone rejection removes the failed pod cleanly.
+	w.pod.failClone = true
+	beforePods := len(w.kube.pods)
+	st, _ = w.call("POST", "/api/devpods", map[string]any{
+		"repository": "claims-build", "source_branch": "main", "source_commit": "abcdef1",
+		"work_branch": "agent/fail", "run": "run-6",
+	})
+	if st != 502 || len(w.kube.pods) != beforePods {
+		t.Fatalf("failed clone cleanup: status %d, pods %d != %d", st, len(w.kube.pods), beforePods)
+	}
+}

@@ -16,8 +16,9 @@ type rawEventViewerSettings struct {
 }
 
 type rawDevPodSettings struct {
-	WorkPort   *int `yaml:"work_port"`
-	HelperPort *int `yaml:"helper_port"`
+	WorkPort    *int `yaml:"work_port"`
+	HelperPort  *int `yaml:"helper_port"`
+	IdleMinutes *int `yaml:"idle_minutes"`
 }
 
 type connectorFileConfig struct {
@@ -26,10 +27,11 @@ type connectorFileConfig struct {
 }
 
 type connectorRuntimeConfig struct {
-	ViewerMaxRows  int
-	ViewerMaxBytes int
-	WorkPort       int
-	HelperPort     int
+	ViewerMaxRows     int
+	ViewerMaxBytes    int
+	WorkPort          int
+	HelperPort        int
+	DevPodIdleMinutes int
 }
 
 func loadConnectorConfig(path string) (_ connectorFileConfig, err error) {
@@ -74,6 +76,10 @@ func (c connectorFileConfig) HelperPort() (int, error) {
 	return requiredConnectorInt(c.DevPod.HelperPort, "devpod.helper_port")
 }
 
+func (c connectorFileConfig) DevPodIdleMinutes() (int, error) {
+	return requiredConnectorInt(c.DevPod.IdleMinutes, "devpod.idle_minutes")
+}
+
 func (c connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 	viewerMaxRows, err := c.ViewerMaxRows()
 	if err != nil {
@@ -88,6 +94,10 @@ func (c connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 		return connectorRuntimeConfig{}, err
 	}
 	helperPort, err := c.HelperPort()
+	if err != nil {
+		return connectorRuntimeConfig{}, err
+	}
+	idleMinutes, err := c.DevPodIdleMinutes()
 	if err != nil {
 		return connectorRuntimeConfig{}, err
 	}
@@ -106,5 +116,14 @@ func (c connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 	if workPort == helperPort {
 		return connectorRuntimeConfig{}, fmt.Errorf("devpod.work_port and devpod.helper_port must differ")
 	}
-	return connectorRuntimeConfig{ViewerMaxRows: viewerMaxRows, ViewerMaxBytes: viewerMaxBytes, WorkPort: workPort, HelperPort: helperPort}, nil
+	if idleMinutes <= 0 {
+		return connectorRuntimeConfig{}, fmt.Errorf("devpod.idle_minutes must be positive")
+	}
+	return connectorRuntimeConfig{
+		ViewerMaxRows:     viewerMaxRows,
+		ViewerMaxBytes:    viewerMaxBytes,
+		WorkPort:          workPort,
+		HelperPort:        helperPort,
+		DevPodIdleMinutes: idleMinutes,
+	}, nil
 }

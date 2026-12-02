@@ -150,7 +150,7 @@ func (s *service) agentCommand(ctx context.Context, p *devPod, in toolInput) (an
 
 // setAuthor makes the agent, with its version, the author of the commits it creates.
 func (s *service) setAuthor(ctx context.Context, p *devPod, agent string) {
-	if agent == p.Author || !agentRef.MatchString(agent) {
+	if p.Repository == "" || agent == p.Author || !agentRef.MatchString(agent) {
 		return
 	}
 	out, err := s.runCommand(ctx, p.ID, fmt.Sprintf("git config user.name '%s' && git config user.email '%s'", agent, authorEmail), 30)

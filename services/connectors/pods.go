@@ -49,6 +49,7 @@ type devPod struct {
 	Repository      string               `json:"repository"`
 	Name            string               `json:"name"`
 	SourceBranch    string               `json:"source_branch"`
+	SourceCommit    string               `json:"source_commit,omitempty"`
 	WorkBranch      string               `json:"work_branch"`
 	StartCommit     string               `json:"start_commit"`
 	State           string               `json:"state"`
@@ -78,6 +79,7 @@ type podView struct {
 	Repository   string    `json:"repository"`
 	Name         string    `json:"name"`
 	SourceBranch string    `json:"source_branch"`
+	SourceCommit string    `json:"source_commit,omitempty"`
 	WorkBranch   string    `json:"work_branch"`
 	LastActivity time.Time `json:"last_activity"`
 	Expires      time.Time `json:"expires"`
@@ -103,6 +105,7 @@ type podDetail struct {
 var (
 	segment    = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$`)
 	branchName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
+	commitHash = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 	podID      = regexp.MustCompile(`^[a-f0-9]{10}$`)
 )
 
@@ -201,7 +204,7 @@ func (s *service) idle(p *devPod) time.Duration {
 
 func (s *service) view(p *devPod, phase string) podView {
 	return podView{
-		ID: p.ID, Repository: p.Repository, Name: p.Name, SourceBranch: p.SourceBranch, WorkBranch: p.WorkBranch,
+		ID: p.ID, Repository: p.Repository, Name: p.Name, SourceBranch: p.SourceBranch, SourceCommit: p.SourceCommit, WorkBranch: p.WorkBranch,
 		Runs: s.heldBy(p), LastActivity: p.LastActivity, Expires: p.LastActivity.Add(s.idle(p)), Phase: phase,
 	}
 }
@@ -280,6 +283,7 @@ func (s *service) getPod(w http.ResponseWriter, r *http.Request) {
 type createInput struct {
 	Repository   string   `json:"repository"`
 	SourceBranch string   `json:"source_branch"`
+	SourceCommit string   `json:"source_commit"`
 	WorkBranch   string   `json:"work_branch"`
 	Name         string   `json:"name"`
 	Run          string   `json:"run"`
@@ -293,6 +297,7 @@ type createResult struct {
 	ID           string `json:"id"`
 	Repository   string `json:"repository"`
 	SourceBranch string `json:"source_branch"`
+	SourceCommit string `json:"source_commit,omitempty"`
 	WorkBranch   string `json:"work_branch"`
 	StartCommit  string `json:"start_commit"`
 	Reused       bool   `json:"reused"`
@@ -300,25 +305,37 @@ type createResult struct {
 
 func result(p *devPod, reused bool) createResult {
 	return createResult{
-		ID: p.ID, Repository: p.Repository, SourceBranch: p.SourceBranch, WorkBranch: p.WorkBranch,
-		StartCommit: p.StartCommit, Reused: reused,
+		ID: p.ID, Repository: p.Repository, SourceBranch: p.SourceBranch, SourceCommit: p.SourceCommit,
+		WorkBranch: p.WorkBranch, StartCommit: p.StartCommit, Reused: reused,
 	}
 }
 
 func (in *createInput) check() error {
 	in.Repository, in.SourceBranch, in.WorkBranch = strings.TrimSpace(in.Repository), strings.TrimSpace(in.SourceBranch), strings.TrimSpace(in.WorkBranch)
+	in.SourceCommit = strings.ToLower(strings.TrimSpace(in.SourceCommit))
 	in.Name, in.Run = strings.TrimSpace(in.Name), strings.TrimSpace(in.Run)
-	if in.Repository == "" {
-		return statusError(400, "repository is required")
-	}
 	if !segment.MatchString(in.Run) {
 		return statusError(400, "run is required: the ID of the run that uses the dev pod")
 	}
-	if !branchName.MatchString(in.WorkBranch) {
-		return statusError(400, "work_branch is required and may hold letters, digits, '.', '_', '-' and '/'")
-	}
-	if in.SourceBranch != "" && !branchName.MatchString(in.SourceBranch) {
-		return statusError(400, "source_branch may hold letters, digits, '.', '_', '-' and '/'")
+	if in.Repository == "" {
+		if in.SourceBranch != "" || in.SourceCommit != "" || in.WorkBranch != "" {
+			return statusError(400, "source_branch, source_commit, and work_branch require repository")
+		}
+	} else {
+		if !branchName.MatchString(in.WorkBranch) {
+			return statusError(400, "work_branch is required and may hold letters, digits, '.', '_', '-' and '/'")
+		}
+		if in.SourceBranch != "" && !branchName.MatchString(in.SourceBranch) {
+			return statusError(400, "source_branch may hold letters, digits, '.', '_', '-' and '/'")
+		}
+		if in.SourceCommit != "" {
+			if in.SourceBranch == "" {
+				return statusError(400, "source_commit requires source_branch")
+			}
+			if !commitHash.MatchString(in.SourceCommit) {
+				return statusError(400, "source_commit must be a 7-64 character hexadecimal commit hash")
+			}
+		}
 	}
 	for _, pattern := range in.Protected {
 		if strings.TrimSpace(pattern) == "" {
@@ -343,23 +360,27 @@ func (s *service) createPod(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, err)
 		return
 	}
-	repo, err := s.loadRepository(r.Context(), in.Repository)
-	if errors.Is(err, errNotFound) {
-		s.fail(w, 404, fmt.Errorf("repository %q does not exist; add it on the Connectors page", in.Repository))
-		return
+	var repo *repository
+	if in.Repository != "" {
+		loaded, err := s.loadRepository(r.Context(), in.Repository)
+		if errors.Is(err, errNotFound) {
+			s.fail(w, 404, fmt.Errorf("repository %q does not exist; add it on the Connectors page", in.Repository))
+			return
+		}
+		if err != nil {
+			s.fail(w, 502, err)
+			return
+		}
+		repo = &loaded
+		if in.SourceBranch == "" {
+			in.SourceBranch = repo.DefaultBranch
+		}
+		if in.WorkBranch == in.SourceBranch || in.WorkBranch == repo.DefaultBranch {
+			s.fail(w, 409, fmt.Errorf("the work branch %q is the source branch or the repository's default branch; a dev pod always works on a branch of its own, so choose another work branch", in.WorkBranch))
+			return
+		}
 	}
-	if err != nil {
-		s.fail(w, 502, err)
-		return
-	}
-	if in.SourceBranch == "" {
-		in.SourceBranch = repo.DefaultBranch
-	}
-	if in.WorkBranch == in.SourceBranch || in.WorkBranch == repo.DefaultBranch {
-		s.fail(w, 409, fmt.Errorf("the work branch %q is the source branch or the repository's default branch; a dev pod always works on a branch of its own, so choose another work branch", in.WorkBranch))
-		return
-	}
-	res, err := s.create(r.Context(), &repo, &in)
+	res, err := s.create(r.Context(), repo, &in)
 	if err != nil {
 		s.fail(w, 502, err)
 		return
@@ -369,15 +390,22 @@ func (s *service) createPod(w http.ResponseWriter, r *http.Request) {
 
 // create returns the live pod of the same repository and name, or builds a new one.
 func (s *service) create(ctx context.Context, repo *repository, in *createInput) (createResult, error) {
+	repoName, idleMinutes := "", s.cfg.defaultIdleMinutes
+	if repo != nil {
+		repoName, idleMinutes = repo.Name, repo.IdleMinutes
+	}
 	deadline := s.now().Add(s.cfg.startTimeout + 15*time.Minute)
 	for {
 		s.createMu.Lock()
-		existing, found := s.named(repo.Name, in.Name)
+		existing, found := s.named(repoName, in.Name)
 		if found && existing.State == stateNew {
 			// Another request is building this pod: wait for it instead of building a second one.
 			s.createMu.Unlock()
 			if s.now().After(deadline) {
-				return createResult{}, fmt.Errorf("dev pod %q of %s is still being created", in.Name, repo.Name)
+				if repoName == "" {
+					return createResult{}, fmt.Errorf("dev pod %q is still being created", in.Name)
+				}
+				return createResult{}, fmt.Errorf("dev pod %q of %s is still being created", in.Name, repoName)
 			}
 			select {
 			case <-ctx.Done():
@@ -402,9 +430,9 @@ func (s *service) create(ctx context.Context, repo *repository, in *createInput)
 		}
 		now := s.now()
 		p := &devPod{
-			ID: randomHex(5), Repository: repo.Name, Name: in.Name, SourceBranch: in.SourceBranch, WorkBranch: in.WorkBranch,
+			ID: randomHex(5), Repository: repoName, Name: in.Name, SourceBranch: in.SourceBranch, SourceCommit: in.SourceCommit, WorkBranch: in.WorkBranch,
 			State: stateNew, Created: now, Protected: orEmpty(in.Protected), Rules: orEmpty(in.Rules), Users: []string{in.Run},
-			Holds: map[string]time.Time{in.Run: now}, LastActivity: now, IdleSeconds: repo.IdleMinutes * 60,
+			Holds: map[string]time.Time{in.Run: now}, LastActivity: now, IdleSeconds: idleMinutes * 60,
 			Blocked: []blockedReport{}, PublishRequests: []publishRequest{},
 		}
 		s.mu.Lock()
@@ -452,6 +480,13 @@ func (s *service) named(repo, name string) (devPod, bool) {
 // reuse lets another run continue in a live pod. Rules given with the request replace the
 // pod's rules; protected paths are added, because a protection cannot be taken back.
 func (s *service) reuse(ctx context.Context, existing *devPod, repo *repository, in *createInput) (createResult, error) {
+	if !strings.EqualFold(existing.SourceCommit, in.SourceCommit) {
+		return createResult{}, statusError(409, "dev pod %q was created with source commit %q, not %q", existing.Name, existing.SourceCommit, in.SourceCommit)
+	}
+	idleMinutes := s.cfg.defaultIdleMinutes
+	if repo != nil {
+		idleMinutes = repo.IdleMinutes
+	}
 	added := []string{}
 	for _, pattern := range in.Protected {
 		if !contains(existing.Protected, pattern) {
@@ -472,7 +507,7 @@ func (s *service) reuse(ctx context.Context, existing *devPod, repo *repository,
 			p.Users = append(p.Users, in.Run)
 		}
 		p.Holds[in.Run] = s.now()
-		p.IdleSeconds = repo.IdleMinutes * 60
+		p.IdleSeconds = idleMinutes * 60
 		return nil
 	})
 	if err != nil {
@@ -490,8 +525,9 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-// build starts the pod and prepares its workspace: clone, setup command, protected paths,
-// and only then the network policy, because the setup command may use the internet.
+// build starts the pod and prepares its workspace: optional clone and setup command,
+// protected paths, and only then the network policy, because the setup command may use the
+// internet.
 func (s *service) build(ctx context.Context, id string, repo *repository) error {
 	p, _ := s.pod(id)
 	tokens := map[string]string{"work-token": randomHex(24), "helper-token": randomHex(24)}
@@ -505,33 +541,41 @@ func (s *service) build(ctx context.Context, id string, repo *repository) error 
 	if err := s.waitReady(ctx, id); err != nil {
 		return err
 	}
-	cloned, err := s.helper(ctx, id, "/clone", map[string]any{
-		"url": repo.URL, "source_branch": p.SourceBranch, "work_branch": p.WorkBranch,
-		"author_name": "Factory agent", "author_email": authorEmail,
-	})
-	if err != nil {
-		return fmt.Errorf("cloning %s: %w", repo.URL, err)
-	}
-	if strings.TrimSpace(repo.SetupCommand) != "" {
-		out, runErr := s.runCommand(ctx, id, repo.SetupCommand, 600)
-		if runErr != nil {
-			return fmt.Errorf("running the setup command: %w", runErr)
+	startCommit := ""
+	if repo != nil {
+		cloneReq := map[string]any{
+			"url": repo.URL, "source_branch": p.SourceBranch, "work_branch": p.WorkBranch,
+			"author_name": "Factory agent", "author_email": authorEmail,
 		}
-		if out.ExitCode != 0 {
-			return fmt.Errorf("the setup command %q ended with exit code %d: %s", repo.SetupCommand, out.ExitCode, tail(out.Stdout+"\n"+out.Stderr, 2000))
+		if p.SourceCommit != "" {
+			cloneReq["source_commit"] = p.SourceCommit
+		}
+		cloned, err := s.helper(ctx, id, "/clone", cloneReq)
+		if err != nil {
+			return fmt.Errorf("cloning %s: %w", repo.URL, err)
+		}
+		startCommit = cloned.StartCommit
+		if strings.TrimSpace(repo.SetupCommand) != "" {
+			out, runErr := s.runCommand(ctx, id, repo.SetupCommand, 600)
+			if runErr != nil {
+				return fmt.Errorf("running the setup command: %w", runErr)
+			}
+			if out.ExitCode != 0 {
+				return fmt.Errorf("the setup command %q ended with exit code %d: %s", repo.SetupCommand, out.ExitCode, tail(out.Stdout+"\n"+out.Stderr, 2000))
+			}
 		}
 	}
 	if len(p.Protected) > 0 {
-		if _, err = s.helper(ctx, id, "/protect", map[string]any{"paths": p.Protected}); err != nil {
+		if _, err := s.helper(ctx, id, "/protect", map[string]any{"paths": p.Protected}); err != nil {
 			return fmt.Errorf("protecting paths: %w", err)
 		}
 	}
-	err = s.kube.ApplyNetworkPolicy(ctx, podName(id), s.networkPolicy(id, repo))
+	err := s.kube.ApplyNetworkPolicy(ctx, podName(id), s.networkPolicy(id, repo))
 	if err != nil {
 		return err
 	}
 	_, err = s.change(ctx, id, func(p *devPod) error {
-		p.State, p.StartCommit, p.LastActivity = stateReady, cloned.StartCommit, s.now()
+		p.State, p.StartCommit, p.LastActivity = stateReady, startCommit, s.now()
 		return nil
 	})
 	return err

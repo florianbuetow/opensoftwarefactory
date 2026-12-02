@@ -81,12 +81,13 @@ type Step struct {
 	// OnReject names the agent, interactive, team, or workflow step a gate sends its
 	// rejections back to; that step and the steps between it and the gate then run again.
 	OnReject string `yaml:"on_reject,omitempty" json:"on_reject,omitempty"`
-	// Repository, SourceBranch, WorkBranch, Name, Protected, and Rules configure a devpod
-	// step. The work branch may hold {trace_id}, the full trace ID. A name
-	// reuses the live pod of the same repository and name. The agents cannot change the
-	// protected paths, and a rule blocks a tool call with a message.
+	// Repository, SourceBranch, SourceCommit, WorkBranch, Name, Protected, and Rules configure a
+	// devpod step. The work branch may hold {trace_id}, the full trace ID. A name reuses the
+	// live pod of the same repository and name. The agents cannot change the protected paths,
+	// and a rule blocks a tool call with a message.
 	Repository   string   `yaml:"repository,omitempty" json:"repository,omitempty"`
 	SourceBranch string   `yaml:"source_branch,omitempty" json:"source_branch,omitempty"`
+	SourceCommit string   `yaml:"source_commit,omitempty" json:"source_commit,omitempty"`
 	WorkBranch   string   `yaml:"work_branch,omitempty" json:"work_branch,omitempty"`
 	Name         string   `yaml:"name,omitempty" json:"name,omitempty"`
 	Protected    []string `yaml:"protected,omitempty" json:"protected,omitempty"`
@@ -718,8 +719,8 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 	// ask opens a decision for a person about the first of the publish requests an agent of
 	// the step made in the dev pod, and delivers the step's output once all are decided. A
 	// rejected request is not published; the run goes on either way.
-	var ask func(s *Step, g int, p DevPod, produced []Item, requests []PublishRequest)
-	ask = func(s *Step, g int, p DevPod, produced []Item, requests []PublishRequest) {
+	var ask func(s *Step, g int, p *DevPod, produced []Item, requests []PublishRequest)
+	ask = func(s *Step, g int, p *DevPod, produced []Item, requests []PublishRequest) {
 		if len(requests) == 0 {
 			deliver(s.ID, produced)
 			return
@@ -774,7 +775,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				}
 				return
 			}
-			ask(s, g, *p, produced, requests)
+			ask(s, g, p, produced, requests)
 		})
 	}
 
@@ -1091,7 +1092,8 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			case DevPodService:
 				create := CreateDevPodRequest{
 					TraceID: in.TraceID, Step: s.ID, Repository: s.Repository, SourceBranch: s.SourceBranch,
-					WorkBranch: WorkBranchName(s.WorkBranch, in.TraceID), Name: s.Name, Protected: s.Protected, Rules: s.Rules,
+					SourceCommit: s.SourceCommit, WorkBranch: WorkBranchName(s.WorkBranch, in.TraceID),
+					Name: s.Name, Protected: s.Protected, Rules: s.Rules,
 					Artifact: output, Metadata: ArtifactID(RunPrefix(in.TraceID), MetadataFile),
 				}
 				// The answer comes once the clone and the setup command are done.
