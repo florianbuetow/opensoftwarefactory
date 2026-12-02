@@ -8,7 +8,14 @@ import path from "node:path";
 
 const BASE = process.env.FACTORY_UI || "http://localhost:8082";
 const CREATOR = "factory-test";
-const workflowsUnderTest = ["test/one-step", "test/waits-for-person", "test/team-turn-timeout", "test/persistent-shutdown"];
+const workflowsUnderTest = [
+  "test/one-step",
+  "test/waits-for-person",
+  "test/team-turn-timeout",
+  "test/persistent-shutdown",
+  "test/github-issue-to-pr",
+  "test/github-pr-review",
+];
 
 export async function api(method, route, body, base = BASE) {
   const res = await fetch(`${base}${route}`, {
@@ -177,6 +184,53 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   } finally {
     await call("DELETE", `/api/mcp-gateway/api/services/${probeService}`).catch(() => {});
   }
+  // GitHub Connector & MCP: verify UI bundles, GitHub status, github-mcp allow/deny gating, and GitHub Intake binding lifecycle.
+  assert.match(await text("/connectors.js"), /Sync now/, "connectors.js is missing GitHub sync controls: run just update-ui");
+  assert.match(await text("/intake.js"), /GITHUB_EVENTS/, "intake.js is missing GitHub trigger support: run just update-ui");
+  assert.match(await text("/workflows.js"), /\{event\.repository\}/, "workflows.js is missing event DevPod templates: run just update-ui");
+  const ghStatus = await call("GET", "/api/connectors/git/github/status");
+  assert.equal(typeof ghStatus?.configured, "boolean", "GitHub status endpoint must report configured flag");
+  const ghRepos = await call("GET", "/api/connectors/git/repositories");
+  assert.ok(Array.isArray(ghRepos), "connectors repositories endpoint must return a list");
+  const probeRepo = ghRepos.find((r) => r.name)?.name || "claims-build";
+  const ghBinding = await call("POST", "/api/connectors/intake/bindings", JSON.stringify({
+    name: "E2E GitHub probe",
+    source: "github",
+    workflow: "test/github-issue-to-pr",
+    workflow_version: 1,
+    enabled: false,
+    github: { repositories: [probeRepo], event_types: ["mention.factory"] },
+  }));
+  assert.ok(ghBinding?.id, "GitHub Intake binding creation did not return an id");
+  try {
+    const bindingStatus = await call("GET", `/api/connectors/intake/bindings/${encodeURIComponent(ghBinding.id)}/status`);
+    assert.equal(typeof bindingStatus?.pending, "number", "GitHub Intake binding status must return JetStream pending count");
+  } finally {
+    await call("DELETE", `/api/connectors/intake/bindings/${encodeURIComponent(ghBinding.id)}`).catch(() => {});
+  }
+  const ghMcpService = "e2e-github-mcp-probe";
+  await call("PUT", `/api/mcp-gateway/api/services/${ghMcpService}`, JSON.stringify({
+    mcpconfig: {
+      transport: "streamable-http",
+      url: "http://github-mcp:8082/mcp",
+      headers: { Authorization: "Bearer ghs_e2e_probe_000000000000000000000000" },
+    },
+    allowlist: ["issue_read"],
+    denylist: ["merge_pull_request", "delete_file"],
+  }));
+  try {
+    const upstream = (await call("GET", `/api/mcp-gateway/api/services/${ghMcpService}/tools`)).tools || [];
+    const byName = Object.fromEntries(upstream.map((t) => [t.name, t.status]));
+    assert.equal(byName.issue_read, "allowed", `expected github-mcp issue_read allowed, got ${JSON.stringify(byName)}`);
+    assert.equal(byName.pull_request_read, "unlisted", `expected github-mcp pull_request_read unlisted, got ${JSON.stringify(byName)}`);
+    assert.equal(byName.merge_pull_request, "denied", `expected github-mcp merge_pull_request denied, got ${JSON.stringify(byName)}`);
+    assert.equal(byName.delete_file, "denied", `expected github-mcp delete_file denied, got ${JSON.stringify(byName)}`);
+    const filtered = await tools(ghMcpService, BASE, "mcp-gateway");
+    assert.deepEqual(filtered.map((t) => t.name), ["issue_read"], "MCP gateway tools/list must expose only allowed github-mcp tools");
+    log("github-mcp: live github-mcp tool discovery and allow/deny gating verified");
+  } finally {
+    await call("DELETE", `/api/mcp-gateway/api/services/${ghMcpService}`).catch(() => {});
+  }
   // Runs: the trace of an event is read from the telemetry store; a trace that is not there is
   // an empty answer, never an error.
   const hourAgo = new Date(Date.now() - 3600000).toISOString(), nowISO = new Date().toISOString();
@@ -305,6 +359,37 @@ export async function run({ call = api, log = console.log } = {}) {
     } finally {
       await call("DELETE", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}`).catch(() => {});
     }
+
+    // Dynamic DevPod workflows triggered from an event payload ({event.*} templates and read_only mode).
+    const repos = await call("GET", "/api/connectors/git/repositories");
+    const repo = (repos || []).find((r) => r.name === "claims-build") || (repos || []).find((r) => r.name);
+    assert.ok(repo?.name, "a connected repository is required for GitHub dynamic DevPod E2E checks");
+    const branch = repo.default_branch || "main";
+    const startEventWorkflow = async (workflow, eventPayload, expectedArtifact) => {
+      const eventId = `e2e-gh-${workflow.replace(/[^a-z0-9]/gi, "-")}-${Date.now()}`;
+      const binding = { id: "e2e-github-trigger", revision: "e2e-1", source: "github", workflow, workflow_version: 1 };
+      const r = await call("POST", "/api/orchestrator/intake/runs", JSON.stringify({
+        binding_id: binding.id,
+        binding_revision: binding.revision,
+        event_id: eventId,
+        workflow,
+        workflow_version: 1,
+        binding,
+        event: eventPayload,
+      }));
+      started.push(r.trace_id);
+      log(`started ${workflow} (intake): ${r.trace_id}`);
+      const res = await waitFor(workflow, async () => {
+        const st = await call("GET", `/api/orchestrator/runs/${r.trace_id}`);
+        return { done: st.status !== "Running", status: st.status };
+      });
+      assert.equal(res.status, "Completed", `${workflow} ended ${res.status}`);
+      const objs = await call("GET", `/api/blobs/list/runs/${r.trace_id}`);
+      assert.ok((objs.objects || []).some((o) => o.id === `runs/${r.trace_id}/${expectedArtifact}`), `${workflow} stored ${expectedArtifact}`);
+      log(`${workflow}: Completed with DevPod checkout on ${repo.name}:${branch}`);
+    };
+    await startEventWorkflow("test/github-issue-to-pr", { repository: repo.name, source_branch: branch, issue_number: 1 }, "implement");
+    await startEventWorkflow("test/github-pr-review", { repository: repo.name, head_branch: branch, head_sha: "" }, "review");
   } finally {
     // Tear down: every run this check started is removed, whatever happened above.
     for (const trace of started) {
