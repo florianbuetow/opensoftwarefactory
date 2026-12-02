@@ -927,6 +927,7 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .team-channel-hit:hover + .team-channel { stroke: var(--failed); }
 /* A tile is centred on its point by margins, not a transform: the pressed state of every button sets a transform, which would move the tile away under the pointer and lose the click. */
 .team-member { position: absolute; z-index: 1; margin: -22px 0 0 calc(max(26%, 96px) / -2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: max(26%, 96px); min-width: 0; height: 44px; padding: 0 6px; border-radius: 8px; background: var(--node-fill); font-weight: 600; line-height: 1.2; }
+.team-member.workflow { border-style: dotted; }
 .team-member:hover { border-color: var(--muted); background: var(--node-fill); }
 .team-member.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .team-member.missing { border-color: var(--failed); }
@@ -980,7 +981,10 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .team-agent-definition-body .file-head:first-of-type { margin-top: 0; }
 .team-response { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; max-width: 75ch; }
 .team-turn-failed { margin: -8px; padding: 8px; border-left: 3px solid var(--failed); border-radius: 4px; background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }
+.teamview-member-workflow { border: 1px dotted var(--line); }
+.teamview-member-workflow[aria-selected="true"] { border-color: var(--accent); }
 .teamview-member-failed { background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }
+.teamview-member-failed.teamview-member-workflow { border-color: var(--failed); }
 .teamview-member-failed .row-title { color: var(--danger-text); font-weight: 600; }
 .team-failure { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--failed); border-radius: 6px; background: color-mix(in srgb, var(--failed) 8%, var(--panel)); color: var(--danger-text); }
 /* A message names its sender, marks the lead, and says when it was sent. */

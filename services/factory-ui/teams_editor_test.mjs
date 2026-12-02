@@ -444,9 +444,20 @@ test("the styles of the new nodes sit in one marked block at the end of the styl
   const at = style.indexOf("/* workflow editor: team and workflow nodes */");
   assert.ok(at > 0);
   const block = style.slice(at);
-  for (const selector of [".tile .band", ".tile .band-line", ".wf-path", ".team-member", ".team-channel.default", ".nested-steps"]) {
+  for (const selector of [".tile .band", ".tile .band-line", ".wf-path", ".team-member", ".team-member.workflow", ".team-channel.default", ".nested-steps"]) {
     assert.ok(block.includes(selector), selector);
   }
+});
+
+test("workflow team members are styled with a dotted border while agent members stay solid", () => {
+  const workflowRule = /\n\.team-member\.workflow \{([^}]*)\}/.exec(style)?.[1] || "";
+  assert.match(workflowRule, /border-style:\s*dotted/);
+  for (const selector of [".team-member", ".team-member:hover", ".team-member.picked", ".team-member.missing"]) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rule = new RegExp(`\\n${escaped} \\{([^}]*)\\}`).exec(style)?.[1] || "";
+    assert.doesNotMatch(rule, /border-style/, `${selector} keeps the member kind's border-style`);
+  }
+  assert.match(source, /className:\s*`team-member\$\{on \? " picked" : ""\}\$\{m\.lead \? " lead" : ""\}\$\{m\.kind === "workflow" \? " workflow" : ""\}\$\{gone \? " missing" : ""\}`/);
 });
 
 test("a member tile stays under the pointer while it is pressed, so the click arrives", () => {

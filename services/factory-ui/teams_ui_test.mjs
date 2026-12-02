@@ -843,3 +843,86 @@ test("a decision shows its gate's place in the workflow and says what Approve an
   assert.match(decisions, /runWorkflow\(c\.workflow, version\),/);
   assert.match(decisions, /if \(out\.next\.includes\(s\.id\)\) g\.classList\.add\("next-approve"\);/);
 });
+
+test("the team viewer sidebar marks workflow members with a Workflow label and dotted border while preserving Lead and Failed states", () => {
+  const css = read("style.css");
+  const wfRule = /\n\.teamview-member-workflow \{([^}]*)\}/.exec(css)?.[1] || "";
+  assert.match(wfRule, /border:\s*1px dotted var\(--line\)/);
+  assert.match(css, /\.teamview-member-workflow\[aria-selected="true"\] \{ border-color: var\(--accent\); \}/);
+  assert.match(css, /\.teamview-member-failed\.teamview-member-workflow \{ border-color: var\(--failed\); \}/);
+
+  const renderListSource = teams.slice(teams.indexOf("  function renderList(force = false) {"), teams.indexOf("  // ---- Channel logs ----"));
+  const mkNode = (tag) => {
+    const node = {
+      tag, children: [], attrs: {}, dataset: {}, className: "", hidden: false,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      addEventListener() {},
+      contains() { return false; },
+      replaceChildren(...items) { this.children = items.flat().filter(Boolean); },
+      get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent)).join(""); },
+    };
+    return node;
+  };
+  const h = (tag, props = {}, ...children) => {
+    const node = mkNode(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === "dataset") Object.assign(node.dataset, v);
+      else if (k.includes("-")) node.setAttribute(k, v);
+      else node[k] = v;
+    }
+    node.children = children.flat().filter(Boolean);
+    return node;
+  };
+  const ctx = {};
+  vm.runInNewContext(`
+    ${read("workflowref.js")}
+    ${teams.slice(0, teams.indexOf("// ---- Running teams"))}
+    const mkNode = ${mkNode.toString()};
+    const h = ${h.toString()};
+    const listState = mkNode("div"), channelList = mkNode("ul"), memberList = mkNode("ul"), membersTitle = mkNode("h3");
+    const fill = () => {};
+    const errorPanel = (msg) => h("div", { className: "error-panel" }, msg);
+    const emptyPanel = (msg) => h("div", { className: "empty-panel" }, msg);
+    const statusChip = (kind, word, tip) => h("span", { className: "chip chip-" + kind, title: tip || "" }, word || kind);
+    const document = { activeElement: null };
+    const state = {
+      team: "teams/t-1/team", loaded: true, error: "", listKey: null, finished: false,
+      info: {
+        lead: "lead",
+        members: [
+          { name: "lead", kind: "agent", ref: "demo/lead@v1" },
+          { name: "coder", kind: "agent", ref: "demo/coder@v1" },
+          { name: "docs-team", kind: "workflow", ref: "docs-team@v2" },
+          { name: "broken-flow", kind: "workflow", ref: "broken-flow@v1" },
+        ],
+      },
+      docs: new Map(),
+      logs: new Map(),
+      controller: { activeTab: () => "member:docs-team" },
+    };
+    const channels = () => [];
+    const teamRunning = () => false;
+    const teamFailure = () => ({ error: 'turn of team member "broken-flow" failed', location: { member: "broken-flow" } });
+    const failureReason = () => "workflow member failed";
+    const tabId = (id) => "channel:" + id;
+    const openChannel = () => {};
+    const openMember = () => {};
+    ${renderListSource}
+    renderList(true);
+    globalThis.rows = memberList.children;
+  `, ctx);
+
+  const byName = Object.fromEntries(ctx.rows.map((r) => [r.dataset.member, r]));
+  assert.equal(byName.lead.className, "");
+  assert.deepEqual(plain(byName.lead.children.map((c) => c.textContent)), ["lead", "Lead"]);
+
+  assert.equal(byName.coder.className, "");
+  assert.deepEqual(plain(byName.coder.children.map((c) => c.textContent)), ["coder"]);
+
+  assert.equal(byName["docs-team"].className, "teamview-member-workflow");
+  assert.equal(byName["docs-team"].attrs["aria-selected"], "true");
+  assert.deepEqual(plain(byName["docs-team"].children.map((c) => c.textContent)), ["docs-team", "Workflow"]);
+
+  assert.equal(byName["broken-flow"].className, "teamview-member-workflow teamview-member-failed");
+  assert.deepEqual(plain(byName["broken-flow"].children.map((c) => c.textContent)), ["broken-flow", "Workflow", "Failed"]);
+});

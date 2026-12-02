@@ -511,10 +511,11 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     const focused = memberList.contains(document.activeElement) ? document.activeElement.dataset.member : "";
     memberList.replaceChildren(...people.map((m) => {
       const row = h("li", { role: "option", tabIndex: 0, dataset: { member: m.name },
-        className: m.failure ? "teamview-member-failed" : "",
+        className: [m.kind === "workflow" ? "teamview-member-workflow" : "", m.failure ? "teamview-member-failed" : ""].filter(Boolean).join(" "),
         "aria-selected": String(active === `member:${m.name}`), title: [m.ref, m.description].filter(Boolean).join(" · ") },
         h("div", { className: "row-title", dataset: { full: m.name } }, m.name),
         m.lead ? h("span", { className: "teamview-count" }, "Lead") : null,
+        m.kind === "workflow" ? h("span", { className: "teamview-count" }, "Workflow") : null,
         m.failure ? statusChip("failed", "Failed", m.failure.error || `Turn ${m.failure.turn} failed`) : null);
       row.addEventListener("click", () => openMember(m.name));
       row.addEventListener("keydown", (event) => {
