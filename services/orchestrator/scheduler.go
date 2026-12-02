@@ -695,7 +695,7 @@ func (s *schedulerService) triggerSlot(ctx context.Context, sched *Schedule, st 
 
 func isFailureStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed", "cancelled", "terminated", "timed out", "timed_out":
+	case statusFailed, statusCancelled, statusTerminated, "timed out", statusTimedOut:
 		return true
 	default:
 		return false

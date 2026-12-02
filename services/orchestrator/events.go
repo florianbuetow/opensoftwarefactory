@@ -436,18 +436,25 @@ func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) []WorkflowEvent 
 	return out
 }
 
+const (
+	statusFailed     = pipeline.RunFailed
+	statusCancelled  = pipeline.RunCancelled
+	statusTerminated = "terminated"
+	statusTimedOut   = "timed_out"
+)
+
 func workflowOutcome(status enumspb.WorkflowExecutionStatus) string {
 	switch status {
 	case enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED:
-		return "completed"
+		return pipeline.RunCompleted
 	case enumspb.WORKFLOW_EXECUTION_STATUS_FAILED:
-		return "failed"
+		return statusFailed
 	case enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED:
-		return "cancelled"
+		return statusCancelled
 	case enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED:
-		return "terminated"
+		return statusTerminated
 	case enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT:
-		return "timed_out"
+		return statusTimedOut
 	case enumspb.WORKFLOW_EXECUTION_STATUS_CONTINUED_AS_NEW:
 		return "continued_as_new"
 	default:

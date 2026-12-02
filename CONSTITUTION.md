@@ -124,6 +124,12 @@ On first arrival of an `(event, binding)` pair, the orchestrator claims a new ru
 
 On startup, services (registry for agents and configs, connectors for repositories) copy a seed into storage only when that version does not already exist. Existing user edits are never overwritten.
 
+## Intervals are configured in seconds and shown in minutes
+
+Internal intervals and durations are always configured and stored in seconds. The UI only displays and accepts intervals in minutes.
+
+Why: keeping one canonical internal unit (seconds) avoids unit mismatches across backend configs and APIs, while presenting minutes in the UI keeps operator-facing controls simple and consistent.
+
 ## Appendix: one-line summary
 
 - Simplicity is the highest priority. See "Simplicity is the highest priority".
@@ -151,3 +157,4 @@ On startup, services (registry for agents and configs, connectors for repositori
 - MCP tools are allowlist-gated. See "MCP tools are allowlist-gated".
 - Intake is idempotent per event and binding. See "Intake is idempotent per event and binding".
 - Seeds never overwrite existing versions. See "Seeds never overwrite existing versions".
+- Intervals are configured in seconds and shown in minutes. See "Intervals are configured in seconds and shown in minutes".
