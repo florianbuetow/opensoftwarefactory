@@ -135,7 +135,7 @@ cluster-clear:
     blob=services/blobstore/data
     paths="$blob/traces $blob/transactions $blob/host-log-archive services/openobserve/data services/llm-gateway/logs"
     for kind in runs workflow-executions workflow-events-open workflow-event-publications intake-claims \
-        intake-receipts measurements measurement-costs measurement-operations measurement-delivery-receipts \
+        intake-receipts schedule-claims schedule-state measurements measurement-costs measurement-operations measurement-delivery-receipts \
         measurement-projections measurement-projection-snapshots gateway-measurements user-sessions evaluation-sets; do
         paths="$paths $blob/meta/$kind $blob/objects/$kind"
     done
@@ -1040,6 +1040,7 @@ test:
     node --check scripts/create-measurements-stream.js
     node --check scripts/verify-factory-measurements.js
     node --check scripts/verify-workflow-events.js
+    node --check scripts/verify-scheduler.js
     node --test --test-reporter=dot scripts/jetstream.test.js
     node --test --test-reporter=dot scripts/seeds.test.js
     node --check scripts/auxiliary-targets.test.js

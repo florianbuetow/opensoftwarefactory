@@ -15,3 +15,7 @@ pipeline:
   default_command_timeout: 2m
   max_command_timeout: 10m
   max_group_label: 80
+scheduler:
+  tick_interval: 10s
+  due_grace_window: 1m
+  max_history_entries: 50

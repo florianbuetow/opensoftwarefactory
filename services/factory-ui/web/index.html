@@ -44,6 +44,20 @@
       <div class="panel-body" id="intake-main"></div>
     </div>
   </section>
+  <!-- Schedules: recurring workflow triggers – the selected schedule -->
+  <section class="page page-cluster page-intake page-schedules" id="tab-schedules" hidden>
+    <div class="panel list-panel">
+      <div class="panel-head"><h2>Schedules</h2><span id="schedule-new-slot"></span></div>
+      <div class="panel-body">
+        <ul id="schedule-list" class="rows" role="listbox" aria-label="Schedules"></ul>
+        <div id="schedule-empty"></div>
+      </div>
+    </div>
+    <div class="panel content-panel">
+      <div class="panel-head"></div>
+      <div class="panel-body" id="schedule-main"></div>
+    </div>
+  </section>
   <section class="page page-overview" id="tab-overview" hidden></section>
   <section class="page page-measurements" id="tab-metrics" hidden></section>
   <section class="page page-measurements" id="tab-judges" hidden></section>
@@ -251,6 +265,7 @@
 <script src="measurement-controls.js"></script>
 <script src="events.js"></script>
 <script src="intake.js"></script>
+<script src="schedules.js"></script>
 <script src="pricing.js"></script>
 <script src="metrics.js"></script>
 <script src="overview.js"></script>

@@ -54,8 +54,14 @@ test("event viewer bounds retained rows and closes only its viewer session", asy
   assert.equal(first.children[1].title, "group/work", "its stored name is the tooltip");
   assert.equal(first.children[2].children[0], "Title(completed)");
   assert.deepEqual(feed.parentElement.children[0].children.map(n => n.children[0]), ["Time", "Workflow", "Outcome"], "the feed has a heading row");
+  const layout = feed.parentElement.parentElement;
+  assert.equal(layout.className, "event-layout");
+  assert.equal(layout.children[1].className, "event-detail", "detail sits beside the event table on the right");
+  const detailContent = f.nodes.find(n => n.className === "event-detail-content");
+  assert.equal(detailContent.hidden, true);
   first.onclick();
   assert.equal(first.attrs["aria-pressed"], "true", "the chosen event is marked");
+  assert.equal(detailContent.hidden, false, "clicking an event displays details in the right panel");
   f.context.tabs.events.hide(); await settle();
   assert.ok(f.requests.some(([m, p]) => m === "DELETE" && p.endsWith("/viewer")));
   assert.ok(f.requests.every(([, p]) => !p.includes("intake")));

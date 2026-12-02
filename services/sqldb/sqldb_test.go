@@ -564,3 +564,30 @@ func TestBackfillLoopAndErrorPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestListRunsFiltersBySource(t *testing.T) {
+	srv := newTestServer(t, "")
+	for _, r := range []RunRow{
+		{TraceID: "t1", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T08:00:00Z", Status: "Completed", StartedBy: "scheduler", Source: "schedule:s1"},
+		{TraceID: "t2", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T09:00:00Z", Status: "Failed", StartedBy: "scheduler", Source: "schedule:s1", Error: "step failed"},
+		{TraceID: "t3", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T10:00:00Z", Status: "Completed", StartedBy: "scheduler", Source: "schedule:s2"},
+		{TraceID: "t4", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T11:00:00Z", Status: "Completed", StartedBy: "flo", Source: ""},
+	} {
+		if code, body := doJSON(t, http.MethodPut, srv.URL+"/api/runs/"+r.TraceID, r); code != http.StatusOK {
+			t.Fatalf("put %s = %d %s", r.TraceID, code, body)
+		}
+	}
+	code, data := doJSON(t, http.MethodGet, srv.URL+"/api/runs?source=schedule:s1", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get runs by source = %d %s", code, data)
+	}
+	var out struct {
+		Runs []RunRow `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Runs) != 2 || out.Runs[0].TraceID != "t2" || out.Runs[1].TraceID != "t1" {
+		t.Fatalf("filtered runs = %+v", out.Runs)
+	}
+}

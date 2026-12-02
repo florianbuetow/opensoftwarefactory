@@ -11,7 +11,7 @@ const measurementUI = {
     const page = $(`tab-${id}`), body = h("div", { className: "panel-body measurement-body" });
     const section = id === "metrics" || id === "pricing" ? "metrics" : "evaluations";
     // Graphs and Prices are named by their tab; a heading under it would say the same again.
-    const title = { judges: "Judge configuration", events: "Events" }[id];
+    const title = { judges: "Judge configuration", events: "Eventlog" }[id];
     if (navigation) page.classList.add("page-sectioned");
     page.replaceChildren(...(navigation ? [this.nav(section, id)] : []),
       h("div", { className: "panel content-panel" }, title ? h("div", { className: "panel-head" }, h("h2", {}, title)) : null, body));

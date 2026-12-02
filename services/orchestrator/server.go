@@ -44,15 +44,17 @@ type RunStatus struct {
 
 // RunRecord is stored as runs/<trace>/run.json when a run starts.
 type RunRecord struct {
-	TraceID           string    `json:"trace_id"`
-	ExecutionID       string    `json:"execution_id,omitempty"`
-	ParentExecutionID string    `json:"parent_execution_id,omitempty"`
-	Workflow          string    `json:"workflow"`
-	Started           time.Time `json:"started"`
-	StartedBy         string    `json:"started_by"`
-	InputArtifact     string    `json:"input_artifact"`
-	Source            string    `json:"source,omitempty"`
-	WorkflowVersion   int       `json:"workflow_version"`
+	Started           time.Time  `json:"started"`
+	ScheduledDueAt    *time.Time `json:"scheduled_due_at,omitempty"`
+	TraceID           string     `json:"trace_id"`
+	ExecutionID       string     `json:"execution_id,omitempty"`
+	ParentExecutionID string     `json:"parent_execution_id,omitempty"`
+	Workflow          string     `json:"workflow"`
+	StartedBy         string     `json:"started_by"`
+	InputArtifact     string     `json:"input_artifact"`
+	Source            string     `json:"source,omitempty"`
+	TriggerKind       string     `json:"trigger_kind,omitempty"`
+	WorkflowVersion   int        `json:"workflow_version"`
 }
 
 type runStartObligation struct {
@@ -146,6 +148,8 @@ type server struct {
 	agents                 func(ctx context.Context, ref string) (AgentSettings, error)
 	logger                 *slog.Logger
 	events                 *eventService
+	scheduler              *schedulerService
+	now                    func() time.Time
 	httpClient             *http.Client
 	agentURL               string
 	sqldbURL               string
@@ -153,6 +157,16 @@ type server struct {
 	metadataSchemaVersion  int
 	recalculationBatchSize int
 	limits                 pipeline.OperationalLimits
+}
+
+func (s *server) withScheduler(fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.scheduler == nil {
+			s.fail(w, http.StatusServiceUnavailable, errors.New("scheduler is unavailable"))
+			return
+		}
+		fn(w, r)
+	}
 }
 
 func (s *server) routes() http.Handler {
@@ -168,6 +182,14 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/workflows/{name}", s.deleteWorkflow)
 	mux.HandleFunc("POST /api/workflows/{name}/runs", s.startRun)
 	mux.HandleFunc("POST /api/intake/runs", s.startIntakeRun)
+	mux.HandleFunc("GET /api/schedules", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.listSchedulesHandler(w, r) }))
+	mux.HandleFunc("POST /api/schedules", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.postScheduleHandler(w, r) }))
+	mux.HandleFunc("POST /api/schedules/preview", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.previewScheduleHandler(w, r) }))
+	mux.HandleFunc("GET /api/schedules/{id}", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.getScheduleHandler(w, r) }))
+	mux.HandleFunc("PUT /api/schedules/{id}", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.putScheduleHandler(w, r) }))
+	mux.HandleFunc("DELETE /api/schedules/{id}", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.deleteScheduleHandler(w, r) }))
+	mux.HandleFunc("POST /api/schedules/{id}/run", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.runScheduleNowHandler(w, r) }))
+	mux.HandleFunc("GET /api/schedules/{id}/runs", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.getScheduleRunsHandler(w, r) }))
 	mux.HandleFunc("POST /api/measurement-recalculations", s.startMeasurementRecalculation)
 	mux.HandleFunc("GET /api/workflow-events/status", s.workflowEventStatus)
 	mux.HandleFunc("GET /api/runs/{trace}", s.getRun)
@@ -247,43 +269,57 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	runCtx, span := startRunSpan(r.Context(), "orchestrator.start_run", traceID, def.Name)
-	defer span.End()
-	prefix := pipeline.RunPrefix(traceID)
-	input := pipeline.ArtifactID(prefix, pipeline.InputSource)
 	startedBy := strings.TrimSpace(r.Header.Get("X-Creator"))
 	if startedBy == "" {
 		startedBy = "orchestrator"
 	}
-	if err = s.blobs.Put(runCtx, input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+	run, err := s.launchWorkflowRun(r.Context(), c, &def, traceID, body, startedBy, r.URL.Query().Get("input"), "", nil)
+	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
+	}
+	s.logger.Info("run started", "workflow", def.Name, "version", def.Version, "trace_id", traceID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"trace_id": traceID, "execution_id": run.ExecutionID, "workflow": def.Name, "workflow_version": def.Version, "input_artifact": run.InputArtifact})
+}
+
+func (s *server) currentTime() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.Definition, traceID string, body []byte, startedBy, source, triggerKind string, scheduledDueAt *time.Time) (RunRecord, error) {
+	runCtx, span := startRunSpan(ctx, "orchestrator.start_run", traceID, def.Name)
+	defer span.End()
+	prefix := pipeline.RunPrefix(traceID)
+	input := pipeline.ArtifactID(prefix, pipeline.InputSource)
+	if err := s.blobs.Put(runCtx, input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+		return RunRecord{}, err
 	}
 	// The run record lets the UI name runs by workflow and time instead of trace ID.
 	run := RunRecord{
-		TraceID: traceID, Workflow: def.Name, WorkflowVersion: def.Version, Started: time.Now().UTC(), StartedBy: startedBy,
-		InputArtifact: input, Source: r.URL.Query().Get("input"),
+		TraceID: traceID, Workflow: def.Name, WorkflowVersion: def.Version, Started: s.currentTime(), StartedBy: startedBy,
+		InputArtifact: input, Source: source, TriggerKind: triggerKind, ScheduledDueAt: scheduledDueAt,
 	}
 	record, _ := json.MarshalIndent(run, "", "  ")
-	if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
-		s.fail(w, http.StatusBadGateway, err)
-		return
+	if err := s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+		return RunRecord{}, err
 	}
 	// The metadata records what produces the run, so the run can be evaluated later.
-	runMeta := s.runMetadata(runCtx, c, &def, &run)
+	runMeta := s.runMetadata(runCtx, c, def, &run)
 	metadata, _ := json.MarshalIndent(runMeta, "", "  ")
-	if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
-		s.fail(w, http.StatusBadGateway, err)
-		return
+	if err := s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+		return RunRecord{}, err
 	}
 	runInputs := []pipeline.Item{{Source: pipeline.InputSource, Artifact: input, Round: 1}}
 	obligationID := runStartObligationPrefix + "/" + traceID + ".json"
 	obligationData, _ := json.MarshalIndent(runStartObligation{Run: run, Metadata: runMeta}, "", "  ")
-	if err = s.blobs.Put(runCtx, obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
-		s.fail(w, http.StatusBadGateway, fmt.Errorf("persisting run acceptance obligation: %w", err))
-		return
+	if err := s.blobs.Put(runCtx, obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
+		return RunRecord{}, fmt.Errorf("persisting run acceptance obligation: %w", err)
 	}
-	runInput := &pipeline.Input{TraceID: traceID, Definition: def, Inputs: runInputs, Prefix: prefix, Limits: s.limits}
+	runInput := &pipeline.Input{TraceID: traceID, Definition: *def, Inputs: runInputs, Prefix: prefix, Limits: s.limits}
+	var err error
 	if starter, ok := s.runner.(executionStarter); ok {
 		run.ExecutionID, err = starter.StartExecution(runCtx, runInput)
 	} else {
@@ -295,15 +331,14 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 		}); ok {
 			_ = remover.Delete(runCtx, obligationID)
 		}
-		s.fail(w, http.StatusBadGateway, err)
-		return
+		return RunRecord{}, err
 	}
 	s.syncRunStart(runCtx, &run)
 	if run.ExecutionID != "" {
 		finalized := true
 		eventObligated := s.events == nil
 		if s.events != nil {
-			if eventErr := s.events.acceptExecution(runCtx, &knownOpenExecution{WorkflowID: traceID, ExecutionID: run.ExecutionID, TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), AcceptedAt: run.Started}); eventErr != nil {
+			if eventErr := s.events.acceptExecution(runCtx, &knownOpenExecution{WorkflowID: traceID, ExecutionID: run.ExecutionID, TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(def), AcceptedAt: run.Started}); eventErr != nil {
 				s.logger.Warn("persisting workflow event obligation failed", "trace_id", traceID, "execution_id", run.ExecutionID, "error", eventErr)
 			} else {
 				eventObligated = true
@@ -334,8 +369,7 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 			_ = remover.Delete(runCtx, obligationID)
 		}
 	}
-	s.logger.Info("run started", "workflow", def.Name, "version", def.Version, "trace_id", traceID)
-	writeJSON(w, http.StatusAccepted, map[string]any{"trace_id": traceID, "execution_id": run.ExecutionID, "workflow": def.Name, "workflow_version": def.Version, "input_artifact": input})
+	return run, nil
 }
 
 func (s *server) getRun(w http.ResponseWriter, r *http.Request) {

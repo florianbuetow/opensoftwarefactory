@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+CREATE INDEX IF NOT EXISTS idx_runs_source_started ON runs(source, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS measurements (
 	id                    TEXT PRIMARY KEY,

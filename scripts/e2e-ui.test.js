@@ -29,6 +29,13 @@ function factory({ failOneStep = false, deleteFails = false } = {}) {
       return { failed_step: "review", failed_team_member: "echo", failed_agent: "test/echo@v1" };
     const list = /^\/api\/blobs\/list\/runs\/(.+)$/.exec(route);
     if (list) return { objects: [{ id: `runs/${list[1]}/answer` }] };
+    if (method === "POST" && route === "/api/orchestrator/schedules") return { id: "sched-1" };
+    if (method === "POST" && route === "/api/orchestrator/schedules/sched-1/run") { const trace = `t${++next}`; runs.set(trace, "test/one-step"); return { trace_id: trace }; }
+    if (method === "GET" && route === "/api/orchestrator/schedules/sched-1/runs") {
+      const trace = [...runs.entries()].filter(([, w]) => w === "test/one-step").pop()?.[0] || "t1";
+      return { runs: [{ trace_id: trace, status: failOneStep ? "Failed" : "Completed" }] };
+    }
+    if (method === "DELETE" && route === "/api/orchestrator/schedules/sched-1") return null;
     throw new Error(`unexpected ${method} ${route}`);
   };
   return { call, calls, runs };
@@ -38,7 +45,13 @@ test("the live check runs only the test workflows and leaves no test run behind"
   const f = factory();
   await run({ call: f.call, log: () => {} });
   const started = f.calls.filter((c) => c.startsWith("POST "));
-  assert.deepEqual(started, ["POST /api/orchestrator/workflows/test%2Fone-step/runs", "POST /api/orchestrator/workflows/test%2Fwaits-for-person/runs", "POST /api/orchestrator/workflows/test%2Fteam-turn-timeout/runs"]);
+  assert.deepEqual(started, [
+    "POST /api/orchestrator/workflows/test%2Fone-step/runs",
+    "POST /api/orchestrator/workflows/test%2Fwaits-for-person/runs",
+    "POST /api/orchestrator/workflows/test%2Fteam-turn-timeout/runs",
+    "POST /api/orchestrator/schedules",
+    "POST /api/orchestrator/schedules/sched-1/run",
+  ]);
   assert.deepEqual([...f.runs.keys()], ["theirs"], "its own runs and the stray test run are gone; the operator's run stays");
   assert.ok(!f.calls.some((c) => c.startsWith("POST ") && c.includes("default")), "it never starts another workflow");
   assert.ok(!f.calls.includes("DELETE /api/orchestrator/runs/theirs"), "it never removes another workflow's run");

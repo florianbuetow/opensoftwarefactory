@@ -29,6 +29,9 @@ func TestLoadServiceConfig(t *testing.T) {
 	if settings.RecalculationBatchSize != 100 {
 		t.Fatalf("recalculation batch size = %d", settings.RecalculationBatchSize)
 	}
+	if settings.Scheduler.TickInterval != 10*time.Second || settings.Scheduler.DueGraceWindow != time.Minute || settings.Scheduler.MaxHistoryEntries != 50 {
+		t.Fatalf("scheduler settings = %+v", settings.Scheduler)
+	}
 }
 
 func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
@@ -57,6 +60,9 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 		{"maximum command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.maxCommandTimeout(); return err }, "pipeline.max_command_timeout"},
 		{"group label limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxGroupLabel(); return err }, "pipeline.max_group_label"},
 		{"recalculation batch size", func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = nil; return c }, func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.recalculationBatchSize(); return err }, "recalculation.batch_size"},
+		{"scheduler tick interval", func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = &empty; return c }, func(c serviceConfig) error { _, err := c.schedulerTickInterval(); return err }, "scheduler.tick_interval"},
+		{"scheduler grace window", func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = &empty; return c }, func(c serviceConfig) error { _, err := c.schedulerDueGraceWindow(); return err }, "scheduler.due_grace_window"},
+		{"scheduler history entries", func(c serviceConfig) serviceConfig { c.Scheduler.MaxHistoryEntries = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.MaxHistoryEntries = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerMaxHistoryEntries(); return err }, "scheduler.max_history_entries"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

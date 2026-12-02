@@ -12,11 +12,12 @@ let activeTab = null;
 
 // Routable pages and their navigation metadata.
 const PAGES = [
-  { name: "intake", title: "Intake", icon: "connector", tip: "Triggers that start workflows from connector events" },
+  { name: "intake", title: "Triggers", icon: "connector", tip: "Triggers that start workflows from connector events" },
+  { name: "schedules", title: "Schedules", icon: "history", tip: "Recurring workflows on a schedule" },
   { name: "workflows", title: "Workflows", icon: "workflow", tip: "Workflow graphs" },
   { name: "runs", title: "Runs", icon: "run", tip: "Every run, newest first" },
   { name: "devpods", title: "Dev Pods", icon: "cluster", tip: "The dev pods of runs: their files, commit log, and diff" },
-  { name: "events", title: "Events", icon: "history", tip: "Workflow event history" },
+  { name: "events", title: "Eventlog", icon: "eventlog", tip: "Workflow event history" },
   { name: "decisions", title: "Decisions", icon: "gate", tip: "Gates waiting for a person" },
   { name: "sessions", title: "Sessions", icon: "chat", tip: "Interactive sessions waiting for a person" },
   { name: "agents", title: "Agents", icon: "agent", tip: "Versioned agent definitions" },
@@ -39,7 +40,8 @@ Object.assign(SUBPAGES, { judges: { name: "judges", title: "Judges", menu: "eval
 // Top-level navigation groups and their destination pages.
 const NAV_GROUPS = [
   { name: "Main", icon: "metrics", pages: ["overview", "metrics", "cluster", "system-diagram"] },
-  { name: "Factory", icon: "workflow", pages: ["intake", "workflows", "agents", "runs", "devpods", "evaluations", "events"] },
+  { name: "Automation", icon: "history", pages: ["intake", "schedules", "events"] },
+  { name: "Factory", icon: "workflow", pages: ["workflows", "agents", "runs", "devpods", "evaluations"] },
   { name: "Tasks", icon: "gate", pages: ["decisions", "sessions"] },
   { name: "Connectors", icon: "connector", pages: ["connectors", "mcp-gateway", "tools"] },
   { name: "Context", icon: "memory", pages: ["policies", "skills", "artifacts"], planned: [{ before: "artifacts", title: "Memory", note: "Planned feature", icon: "memory" }] },
@@ -79,6 +81,9 @@ const ICONS = {
   down: '<path d="M4 6l4 4 4-4"/>',
   close: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
   expand: '<path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L9 7M2.5 13.5L7 9"/>',
+  eventlog: '<path d="M6 4h7.5M6 8h7.5M6 12h7.5"/><circle cx="3" cy="4" r=".75" fill="currentColor"/><circle cx="3" cy="8" r=".75" fill="currentColor"/><circle cx="3" cy="12" r=".75" fill="currentColor"/>',
+  eye: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
+  eyeOff: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/><path d="M2.5 2.5l11 11"/>',
 };
 
 // icon returns an inline SVG element for a name in ICONS.
@@ -1519,6 +1524,7 @@ const PANELS = {
   cluster: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   connectors: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   intake: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
+  schedules: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   devpods: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
 };
 const MIN_MAIN = 280;

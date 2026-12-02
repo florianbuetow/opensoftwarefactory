@@ -8,17 +8,25 @@
   const status = h("p", { className: "muted", role: "status" });
   const list = h("div", { className: "event-feed", tabIndex: 0, "aria-label": "Workflow events" });
   const detailView = textView("{}", { forceJSON: true });
-  const detail = h("div", { className: "measurement-json", hidden: true },
-    h("div", { className: "content-format" }, detailView.toggle), detailView.body);
+  const detailEmpty = emptyPanel("Select an event to inspect");
+  const detailTitle = h("h3", { className: "event-detail-title" });
+  const detailMeta = h("div", { className: "event-detail-meta" });
+  const detailContent = h("div", { className: "event-detail-content", hidden: true },
+    h("div", { className: "event-detail-head" }, detailTitle, h("div", { className: "content-format" }, detailView.toggle)),
+    detailMeta,
+    h("div", { className: "measurement-json" }, detailView.body));
+  const detail = h("aside", { className: "event-detail", "aria-label": "Event detail" }, detailEmpty, detailContent);
   const follow = h("button", { type: "button", onclick: () => { state.following = !state.following; follow.textContent = state.following ? "Pause" : "Follow"; if (state.following) poll(); } }, "Pause");
   const form = h("form", { className: "measurement-filters", onsubmit: e => { e.preventDefault(); open(false); } },
     measurementUI.field("Search", query), measurementUI.field("From time", start), measurementUI.field("From sequence", sequence),
     h("button", { type: "submit", className: "primary" }, "Rewind"), follow,
     h("button", { type: "button", onclick: () => { start.value = ""; sequence.value = ""; open(true); } }, "Live"));
-  // The feed is a table: a heading row, then one row per event with its time, workflow and outcome.
+  // The feed is a table on the left: a heading row, then one row per event; details open beside it on the right.
   const table = h("div", { className: "event-table" },
     h("div", { className: "event-feed-head", "aria-hidden": "true" }, h("span", {}, "Time"), h("span", {}, "Workflow"), h("span", {}, "Outcome")), list);
-  body.append(form, status, table, detail);
+  const layout = h("div", { className: "event-layout" }, table, detail);
+  body.classList?.add("event-body");
+  body.append(form, status, layout);
   const when = (iso) => { const at = new Date(iso); return iso && Number.isFinite(+at) ? at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "Unknown time"; };
   const named = (id) => typeof titleCase === "function" ? titleCase(id) : id;
   const OUTCOMES = { completed: "done", succeeded: "done", done: "done", failed: "failed", error: "failed", running: "running", started: "running", waiting: "waiting", canceled: "idle", cancelled: "idle" };
@@ -28,11 +36,29 @@
     return state && typeof statusChip === "function" ? statusChip(state, named(word)) : named(word);
   }
   let chosen = "";
+  function showDetail(event) {
+    if (!event) {
+      chosen = "";
+      detailEmpty.hidden = false;
+      detailContent.hidden = true;
+      return;
+    }
+    chosen = event.id;
+    detailEmpty.hidden = true;
+    detailContent.hidden = false;
+    detailTitle.textContent = event.workflow ? named(event.workflow) : "Unknown workflow";
+    const meta = [outcome(event)];
+    if (event.type) meta.push(h("span", { className: "muted" }, event.type));
+    if (event.occurred_at) meta.push(h("span", { className: "muted" }, when(event.occurred_at)));
+    if (event.trace_id) meta.push(h("a", { className: "event-run-link", href: `#runs/${encodeURIComponent(event.trace_id)}` }, "Open run"));
+    detailMeta.replaceChildren(...meta);
+    detailView.setText(JSON.stringify(event, null, 2));
+  }
   list.onscroll = () => { if (list.scrollHeight - list.scrollTop - list.clientHeight > 60) { state.following = false; follow.textContent = "Follow"; } };
   async function close(id) { if (id) await api("DELETE", `/api/connectors/events/sessions/${encodeURIComponent(id)}`).catch(() => {}); }
   async function open(live) {
     const generation = ++state.generation;
-    const previous = state.session; state.session = null; state.events = []; detail.hidden = true;
+    const previous = state.session; state.session = null; state.events = []; showDetail(null);
     await close(previous);
     const payload = { query: query.value.trim() };
     if (!live && sequence.value) {
@@ -58,9 +84,8 @@
       state.events = [...state.events, ...(data.events || []).filter(e => !seen.has(e.id))].slice(-1000);
       list.replaceChildren(...state.events.map(event => {
         const row = h("button", { type: "button", className: "event-feed-row", "aria-pressed": String(event.id === chosen), dataset: { eventId: event.id }, onclick: () => {
-          chosen = event.id;
           for (const other of list.children) other.setAttribute?.("aria-pressed", String(other === row));
-          detail.hidden = false; detailView.setText(JSON.stringify(event, null, 2));
+          showDetail(event);
         } },
         h("time", { title: event.occurred_at || "" }, when(event.occurred_at)), h("span", { title: event.workflow || "" }, event.workflow ? named(event.workflow) : "Unknown workflow"), h("span", {}, outcome(event)));
         return row;

@@ -54,11 +54,15 @@ test("each page has one navigation group and groups open by click", () => {
   const grouped = Array.from(context.nav.groups.flatMap((group) => group.pages));
   assert.deepEqual(grouped.slice().sort(), pages.slice().sort());
   assert.equal(new Set(grouped).size, pages.length);
-  assert.deepEqual(rail.children.map((button) => button.dataset.group), ["Main", "Factory", "Tasks", "Connectors", "Context"]);
+  assert.deepEqual(rail.children.map((button) => button.dataset.group), ["Main", "Automation", "Factory", "Tasks", "Connectors", "Context"]);
 
-  const tasks = rail.children[2];
-  tasks.onclick();
   const popover = context.nav.getPopover();
+  rail.children[1].onclick();
+  assert.deepEqual(popover.children.map((item) => item.dataset.page), ["intake", "schedules", "events"]);
+  assert.deepEqual(popover.children.map((item) => item.children[1].children[0]), ["Triggers", "Schedules", "Eventlog"]);
+
+  const tasks = rail.children[3];
+  tasks.onclick();
   assert.equal(popover.hidden, false);
   assert.equal(tasks.attrs["aria-expanded"], "true");
   assert.deepEqual(popover.children.map((link) => link.dataset.page), ["decisions", "sessions"]);
@@ -76,7 +80,7 @@ test("each page has one navigation group and groups open by click", () => {
   assert.equal(popover.hidden, true);
   assert.equal(document.activeElement, tasks);
 
-  rail.children[4].onclick();
+  rail.children[5].onclick();
   assert.deepEqual(popover.children.map((item) => item.dataset.page || item.className), ["policies", "skills", "nav-planned", "artifacts"]);
   const planned = popover.children.find((item) => item.className === "nav-planned");
   assert.equal(planned.attrs["aria-disabled"], "true");
@@ -88,7 +92,7 @@ test("each page has one navigation group and groups open by click", () => {
 
 test("nav submenu highlights only on hover and does not steal focus on mouse click", () => {
   const { context, rail, document } = setup();
-  const factory = rail.children[1];
+  const factory = rail.children[2];
   document.activeElement = factory;
   factory.onclick({ detail: 1 });
   assert.equal(document.activeElement, factory, "mouse click must not focus a submenu item");

@@ -148,7 +148,9 @@ func run() error {
 	defer stop()
 	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), maxBodyBytes: settings.MaxBodyBytes}
 	s.events = events
+	s.scheduler = newSchedulerService(s, blobs, settings.Scheduler)
 	go events.run(ctx)
+	go s.scheduler.run(ctx)
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("orchestrator listening", "address", httpServer.Addr)

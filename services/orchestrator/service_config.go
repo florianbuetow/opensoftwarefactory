@@ -23,6 +23,12 @@ type recalculationConfig struct {
 	BatchSize *int `yaml:"batch_size"`
 }
 
+type schedulerConfig struct {
+	TickInterval      *string `yaml:"tick_interval"`
+	DueGraceWindow    *string `yaml:"due_grace_window"`
+	MaxHistoryEntries *int    `yaml:"max_history_entries"`
+}
+
 type pipelineConfig struct {
 	DefaultMaxTurns       *int    `yaml:"default_max_turns"`
 	MaxDepth              *int    `yaml:"max_depth"`
@@ -41,6 +47,13 @@ type serviceConfig struct {
 	HTTP          httpConfig          `yaml:"http"`
 	Pipeline      pipelineConfig      `yaml:"pipeline"`
 	Recalculation recalculationConfig `yaml:"recalculation"`
+	Scheduler     schedulerConfig     `yaml:"scheduler"`
+}
+
+type schedulerSettings struct {
+	TickInterval      time.Duration
+	DueGraceWindow    time.Duration
+	MaxHistoryEntries int
 }
 
 type pipelineSettings struct {
@@ -57,9 +70,10 @@ type pipelineSettings struct {
 }
 
 type serviceSettings struct {
+	Scheduler              schedulerSettings
+	Pipeline               pipelineSettings
 	MetadataSchemaVersion  int
 	MaxBodyBytes           int64
-	Pipeline               pipelineSettings
 	RecalculationBatchSize int
 }
 
@@ -165,6 +179,18 @@ func (c *serviceConfig) recalculationBatchSize() (int, error) {
 	return requiredPositive("recalculation.batch_size", c.Recalculation.BatchSize)
 }
 
+func (c *serviceConfig) schedulerTickInterval() (time.Duration, error) {
+	return requiredDuration("scheduler.tick_interval", c.Scheduler.TickInterval)
+}
+
+func (c *serviceConfig) schedulerDueGraceWindow() (time.Duration, error) {
+	return requiredDuration("scheduler.due_grace_window", c.Scheduler.DueGraceWindow)
+}
+
+func (c *serviceConfig) schedulerMaxHistoryEntries() (int, error) {
+	return requiredPositive("scheduler.max_history_entries", c.Scheduler.MaxHistoryEntries)
+}
+
 func (c *serviceConfig) settings() (serviceSettings, error) {
 	var settings serviceSettings
 	var err error
@@ -205,6 +231,15 @@ func (c *serviceConfig) settings() (serviceSettings, error) {
 		return serviceSettings{}, err
 	}
 	if settings.RecalculationBatchSize, err = c.recalculationBatchSize(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.Scheduler.TickInterval, err = c.schedulerTickInterval(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.Scheduler.DueGraceWindow, err = c.schedulerDueGraceWindow(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.Scheduler.MaxHistoryEntries, err = c.schedulerMaxHistoryEntries(); err != nil {
 		return serviceSettings{}, err
 	}
 	if settings.Pipeline.DefaultCommandTimeout > settings.Pipeline.MaxCommandTimeout {

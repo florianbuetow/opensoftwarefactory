@@ -242,6 +242,7 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 	since := strings.TrimSpace(q.Get("since"))
 	workflow := strings.TrimSpace(q.Get("workflow"))
 	status := strings.TrimSpace(q.Get("status"))
+	source := strings.TrimSpace(q.Get("source"))
 	runLimit := s.config.Runs.DefaultLimit
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		n, err := strconv.Atoi(rawLimit)
@@ -258,9 +259,10 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 		  AND (? = '' OR started_at >= ?)
 		  AND (? = '' OR workflow = ?)
 		  AND (? = '' OR LOWER(status) = LOWER(?))
+		  AND (? = '' OR source = ?)
 		ORDER BY started_at DESC, trace_id DESC
 		LIMIT ?`
-	rows, err := s.db.QueryContext(r.Context(), query, since, since, workflow, workflow, status, status, runLimit)
+	rows, err := s.db.QueryContext(r.Context(), query, since, since, workflow, workflow, status, status, source, source, runLimit)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return

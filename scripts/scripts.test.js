@@ -25,7 +25,7 @@ test("e2e.sh dispatches the end-to-end tests, each to a script that exists, afte
 test("integration.sh dispatches the integration tests, each to a script that exists, without the cluster", () => {
   const script = read("scripts/integration.sh");
   const found = cases(script);
-  assert.deepEqual(found.map(([name]) => name), ["measurements", "workflow-events"]);
+  assert.deepEqual(found.map(([name]) => name), ["measurements", "workflow-events", "scheduler"]);
   for (const [, file] of found) assert.ok(existsSync(path.join(root, file)), `${file} exists`);
   assert.doesNotMatch(script, /just status|preflight/);
 });

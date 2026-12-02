@@ -322,6 +322,11 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.failChange(w, err)
 		return
 	}
+	if s.scheduler != nil {
+		if schedErr := s.scheduler.renameWorkflow(r.Context(), old, renamed); schedErr != nil {
+			s.logger.Warn("updating schedules after workflow rename failed", "from", old, "to", renamed, "error", schedErr)
+		}
+	}
 	s.logger.Info("workflow renamed", "from", old, "to", renamed)
 	writeJSON(w, http.StatusOK, stored)
 }

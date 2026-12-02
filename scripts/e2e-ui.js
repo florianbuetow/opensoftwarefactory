@@ -102,6 +102,16 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   const html = await text("/");
   assert.match(html, /id="tab-tools"/, "the Tools page is not in the served index.html: run just update-ui");
   assert.match(html, /src="tools\.js"/, "tools.js is not loaded by the served index.html: run just update-ui");
+  assert.match(html, /id="tab-schedules"/, "the Schedules page is not in the served index.html: run just update-ui");
+  assert.match(html, /src="schedules\.js"/, "schedules.js is not loaded by the served index.html: run just update-ui");
+  const appJs = await text("/app.js");
+  assert.match(appJs, /name: "Automation"[^\n]*pages: \["intake", "schedules", "events"\]/, "the Automation menu is not served in app.js: run just update-ui");
+  assert.match(appJs, /name: "intake", title: "Triggers"/, "Triggers menu rename is not served in app.js: run just update-ui");
+  assert.match(appJs, /name: "events", title: "Eventlog"/, "Eventlog menu rename is not served in app.js: run just update-ui");
+  const schedules = (await call("GET", "/api/orchestrator/schedules")).schedules;
+  assert.ok(Array.isArray(schedules), "the schedules endpoint did not return a schedules list");
+  const preview = await call("POST", "/api/orchestrator/schedules/preview", JSON.stringify({ cron: "0 9 * * *", timezone: "Europe/Amsterdam", count: 3 }));
+  assert.equal((preview.next || []).length, 3, "the schedule preview did not return 3 timestamps");
   // System Diagram (Main menu): titled by its name, drawn by the page itself from the stored
   // source, in which the LLM gateway reaches its LLM providers.
   assert.match(html, /id="tab-system-diagram"[\s\S]*?<h2>System Diagram<\/h2>/, "the System Diagram page is not titled System Diagram: run just update-ui");
@@ -225,6 +235,36 @@ export async function run({ call = api, log = console.log } = {}) {
     assert.equal(metadata.failed_team_member, "echo");
     assert.equal(metadata.failed_agent, "test/echo@v1");
     log("test/team-turn-timeout: review failed in the turn of test/echo@v1");
+
+    // Scheduled run: create a disabled schedule for test/one-step, trigger Run now, verify run history & completion.
+    const sched = await call("POST", "/api/orchestrator/schedules", JSON.stringify({
+      name: "E2E schedule probe",
+      enabled: false,
+      workflow: "test/one-step",
+      workflow_version: 1,
+      cron: "0 0 * * *",
+      timezone: "UTC",
+      missed_policy: "skip",
+      overlap_policy: "skip",
+      cooldown: "15m",
+      cooldown_from: "start",
+      cooldown_scope: "schedule",
+      cooldown_include_failed: true,
+      input: { mode: "prompt", prompt: "A cat who reviews pull requests." },
+    }));
+    try {
+      const triggered = await call("POST", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}/run`);
+      started.push(triggered.trace_id);
+      const schedDone = await waitFor("scheduled test/one-step", async () => {
+        const res = await call("GET", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}/runs`);
+        const match = (res.runs || []).find((r) => r.trace_id === triggered.trace_id);
+        return match && match.status !== "Running" ? { done: true, status: match.status } : { done: false, status: match?.status || "" };
+      });
+      assert.equal(schedDone.status, "Completed", `scheduled test/one-step ended ${schedDone.status}`);
+      log(`scheduler: Run now completed (${triggered.trace_id})`);
+    } finally {
+      await call("DELETE", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}`).catch(() => {});
+    }
   } finally {
     // Tear down: every run this check started is removed, whatever happened above.
     for (const trace of started) {
