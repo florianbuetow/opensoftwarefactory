@@ -673,7 +673,7 @@ const WorkflowLogic = (() => {
     selected: null, dirty: false, saving: false, loaded: false,
     loadError: "", stale: true, agentRefs: [], agentsLoaded: false, inspectorOpen: true,
     repos: [], reposLoaded: false, reposError: "", // the Git repositories of the Connectors page, for a dev pod step
-    podDefaults: { timeoutSeconds: 1800, timeoutMode: "since_last_usage" },
+    podDefaults: null,
     path: [], // references of the workflows the current one was opened through, root first
     teamOpen: null, // { workflow, step }: the team node opened on the canvas
   };
@@ -864,8 +864,10 @@ const WorkflowLogic = (() => {
         api("GET", "/api/connectors/git/repositories"),
         api("GET", "/api/connectors/devpods/config"),
       ]);
-      state.podDefaults = ConnectorsLogic.podConfig(podConfig);
-      state.repos = ConnectorsLogic.repositories(repos, state.podDefaults);
+      const cfg = ConnectorsLogic.podConfig(podConfig);
+      if (!cfg) throw new Error("invalid dev pod config");
+      state.podDefaults = cfg;
+      state.repos = ConnectorsLogic.repositories(repos);
       state.reposLoaded = true;
       state.reposError = "";
     } catch (e) { state.reposError = `Cannot list the repositories: ${e.message}`; }
@@ -1906,12 +1908,12 @@ const WorkflowLogic = (() => {
     let podTimeoutMode = null;
     if (s.service === "devpod") {
       const selectedRepo = state.repos.find((r) => r.name === s.repository);
-      const defaultSeconds = selectedRepo?.timeoutSeconds || state.podDefaults.timeoutSeconds;
-      const defaultMode = selectedRepo?.timeoutMode || state.podDefaults.timeoutMode;
+      const defaultSeconds = selectedRepo?.timeoutSeconds || state.podDefaults?.timeoutSeconds || 0;
+      const defaultMode = selectedRepo?.timeoutMode || state.podDefaults?.timeoutMode || "";
       const timeoutValue = s.timeout_seconds === undefined || s.timeout_seconds === null || s.timeout_seconds === ""
         ? "" : s.timeout_seconds > 0 ? String(ConnectorsLogic.minutesFromSeconds(s.timeout_seconds)) : String(s.timeout_seconds);
       const timeoutInput = input(timeoutValue, {
-        placeholder: String(ConnectorsLogic.minutesFromSeconds(defaultSeconds)),
+        placeholder: defaultSeconds > 0 ? String(ConnectorsLogic.minutesFromSeconds(defaultSeconds)) : "",
         inputMode: "numeric", size: 4, maxLength: 5,
       });
       timeoutInput.id = fid("timeout_seconds");
@@ -1920,7 +1922,7 @@ const WorkflowLogic = (() => {
         h("label", { htmlFor: timeoutInput.id, title: "Minutes before the dev pod automatically shuts down; saved in seconds" }, "Timeout"),
         h("div", { className: "row unit-row" }, timeoutInput, h("span", { className: "unit", "aria-hidden": "true" }, "min")));
       podTimeoutMode = h("select", {},
-        h("option", { value: "", selected: !s.timeout_mode }, `Default (${ConnectorsLogic.timeoutModeWord(defaultMode)})`),
+        h("option", { value: "", selected: !s.timeout_mode }, defaultMode ? `Default (${ConnectorsLogic.timeoutModeWord(defaultMode)})` : "Default"),
         ...ConnectorsLogic.TIMEOUT_MODES.map(([value, label]) => h("option", { value, selected: value === s.timeout_mode }, label)));
     }
     // A command is one line of shell: its box wraps and grows with it, like a gate's question.

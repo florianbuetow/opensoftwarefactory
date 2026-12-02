@@ -15,6 +15,7 @@ const workflowsUnderTest = [
   "test/persistent-shutdown",
   "test/github-issue-to-pr",
   "test/github-pr-review",
+  "test/devpod-timeout",
 ];
 
 export async function api(method, route, body, base = BASE) {
@@ -244,7 +245,12 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   const series = await call("GET", `/api/evaluations/series?${new URLSearchParams({ metric: "duration_ms", group_by: "workflow", from: from.toISOString(), to: to.toISOString() })}`);
   assert.ok(Array.isArray(series?.series), "the runtime series has no series list");
   log("metrics: prices and the runtime series answer");
-  // Dev Pods and Events: the lists these pages open with.
+  // Dev Pods and Events: the lists and default timeout config these pages open with.
+  const podCfg = await call("GET", "/api/connectors/devpods/config");
+  assert.ok(Number.isInteger(podCfg?.default_timeout_seconds) && podCfg.default_timeout_seconds > 0, "devpods/config missing positive default_timeout_seconds");
+  assert.ok(["since_last_usage", "after_start"].includes(podCfg?.default_timeout_mode), `devpods/config invalid default_timeout_mode: ${podCfg?.default_timeout_mode}`);
+  assert.match(await text("/connectors.js"), /Timeout \(minutes\)/, "connectors.js is missing dev pod timeout controls: run just update-ui");
+  assert.match(await text("/workflows.js"), /timeout_seconds/, "workflows.js is missing dev pod timeout fields: run just update-ui");
   const pods = await call("GET", "/api/connectors/devpods");
   assert.ok(Array.isArray(pods) || Array.isArray(pods?.devpods), "the dev pod list is not a list");
   const viewer = await call("POST", "/api/connectors/events/sessions", JSON.stringify({ query: "" }));
@@ -257,6 +263,7 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
 
 export async function run({ call = api, log = console.log } = {}) {
   const started = [];
+  let createdPodId = "";
   const start = async (workflow, input) => {
     const r = await call("POST", `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/runs`, input);
     started.push(r.trace_id);
@@ -390,7 +397,35 @@ export async function run({ call = api, log = console.log } = {}) {
     };
     await startEventWorkflow("test/github-issue-to-pr", { repository: repo.name, source_branch: branch, issue_number: 1 }, "implement");
     await startEventWorkflow("test/github-pr-review", { repository: repo.name, head_branch: branch, head_sha: "" }, "review");
+
+    // DevPod timeout: after_start expires and automatically deletes the live pod without devpod-stop.
+    const timeoutTrace = await start("test/devpod-timeout", "Run briefly and let the dev pod expire.");
+    const timeoutDone = await waitFor("test/devpod-timeout", async () => {
+      const st = await call("GET", `/api/orchestrator/runs/${timeoutTrace}`);
+      return { done: st.status !== "Running", status: st.status };
+    });
+    assert.equal(timeoutDone.status, "Completed", `test/devpod-timeout ended ${timeoutDone.status}`);
+    const podArtifact = await call("GET", `/api/blobs/blobs/runs/${timeoutTrace}/pod`);
+    createdPodId = podArtifact?.pod || "";
+    assert.ok(createdPodId, "test/devpod-timeout recorded its dev pod id");
+    const livePods = await call("GET", "/api/connectors/devpods");
+    const livePod = (Array.isArray(livePods) ? livePods : livePods?.devpods || []).find((p) => p.id === createdPodId);
+    if (livePod) {
+      assert.equal(livePod.timeout_seconds, 15, "devpod recorded timeout_seconds from workflow step");
+      assert.equal(livePod.timeout_mode, "after_start", "devpod recorded timeout_mode from workflow step");
+    }
+    await waitFor("test/devpod-timeout auto-shutdown", async () => {
+      const cur = await call("GET", "/api/connectors/devpods");
+      const list = Array.isArray(cur) ? cur : cur?.devpods || [];
+      return { done: !list.some((p) => p.id === createdPodId), remaining: list.length };
+    }, 90000);
+    createdPodId = "";
+    log("test/devpod-timeout: dev pod auto-shut down after expiry");
   } finally {
+    if (createdPodId) {
+      try { await call("DELETE", `/api/connectors/devpods/${encodeURIComponent(createdPodId)}`); log(`removed pod ${createdPodId}`); }
+      catch (e) { log(`could not remove pod ${createdPodId}: ${e.message}`); }
+    }
     // Tear down: every run this check started is removed, whatever happened above.
     for (const trace of started) {
       try { await call("DELETE", `/api/orchestrator/runs/${trace}`); log(`removed ${trace}`); }

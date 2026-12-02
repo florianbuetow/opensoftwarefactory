@@ -31,19 +31,22 @@ const PODS = [
 // ---- Adapters ----
 
 test("the repositories are read in one place, sorted by name, without any token", () => {
-  const { repositories, accessWord, kindWord, timeoutModeWord } = logic();
+  const { repositories, podConfig, accessWord, kindWord, timeoutModeWord } = logic();
   const list = repositories(REPOS);
   assert.deepEqual(plain(list), [
     { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", defaultBranch: "main", setupCommand: "", timeoutSeconds: 1800, timeoutMode: "since_last_usage", approvePublish: false, credential: "none" },
     { name: "site", kind: "github", url: "https://github.com/acme/site.git", defaultBranch: "trunk", setupCommand: "npm ci", timeoutSeconds: 2700, timeoutMode: "after_start", approvePublish: true, credential: "read-write" },
   ]);
   assert.deepEqual(plain(repositories({ repositories: REPOS })), plain(list), "wrapped in an object as well");
-  assert.deepEqual(plain(repositories([{ name: "bare", url: "u", token: "secret" }])), [{ name: "bare", kind: "plain", url: "u", defaultBranch: "main", setupCommand: "", timeoutSeconds: 1800, timeoutMode: "since_last_usage", approvePublish: false, credential: "none" }], "defaults, and a token is never taken over");
+  assert.deepEqual(plain(repositories([{ name: "bare", url: "u", token: "secret" }])), [{ name: "bare", kind: "plain", url: "u", defaultBranch: "main", setupCommand: "", timeoutSeconds: 0, timeoutMode: "", approvePublish: false, credential: "none" }], "omits unset timeout values without hardcoded defaults and never copies a token");
+  assert.deepEqual(plain(podConfig({ default_timeout_seconds: 900, default_timeout_mode: "after_start" })), { timeoutSeconds: 900, timeoutMode: "after_start" });
+  assert.equal(podConfig({ default_timeout_seconds: 0, default_timeout_mode: "after_start" }), null, "rejects non-positive config without fallback");
+  assert.equal(podConfig(null), null, "rejects missing config without hardcoded defaults");
   assert.deepEqual(plain(repositories(null)), []);
   assert.deepEqual(plain(repositories([null, {}, "x"])), []);
   assert.deepEqual([accessWord("none"), accessWord("read"), accessWord("read-write"), accessWord(undefined)], ["No credential", "Read", "Read and write", "No credential"]);
   assert.deepEqual([kindWord("github"), kindWord("plain")], ["GitHub", "Plain"]);
-  assert.deepEqual([timeoutModeWord("since_last_usage"), timeoutModeWord("after_start"), timeoutModeWord("")], ["Since last usage", "After start", "Since last usage"]);
+  assert.deepEqual([timeoutModeWord("since_last_usage"), timeoutModeWord("after_start"), timeoutModeWord("")], ["Since last usage", "After start", ""]);
 });
 
 test("the dev pods are read in one place: the runs that hold one, and when it expires", () => {
@@ -52,7 +55,7 @@ test("the dev pods are read in one place: the runs that hold one, and when it ex
   assert.deepEqual(plain(pods[0]), { id: "pod-1", repository: "claims-build", name: "", sourceBranch: "main", sourceCommit: "", workBranch: "agent/pay-1a2b3c4d", runs: ["trace-1"], created: "2026-11-17T09:50:00Z", lastActivity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", timeoutSeconds: 1800, timeoutMode: "since_last_usage", phase: "Running" });
   assert.equal(devPods([{ ...PODS[0], source_commit: "0123456789abcdef" }])[0].sourceCommit, "0123456789abcdef");
   assert.deepEqual(plain(devPods({ devpods: PODS })), plain(pods));
-  assert.deepEqual(plain(devPods([{ id: "p", expires: "0001-01-01T00:00:00Z" }])), [{ id: "p", repository: "", name: "", sourceBranch: "", sourceCommit: "", workBranch: "", runs: [], created: "", lastActivity: "", expires: "", timeoutSeconds: 1800, timeoutMode: "since_last_usage", phase: "Unknown" }], "Go's zero time is no time");
+  assert.deepEqual(plain(devPods([{ id: "p", expires: "0001-01-01T00:00:00Z" }])), [{ id: "p", repository: "", name: "", sourceBranch: "", sourceCommit: "", workBranch: "", runs: [], created: "", lastActivity: "", expires: "", timeoutSeconds: 0, timeoutMode: "", phase: "Unknown" }], "Go's zero time is no time");
   assert.deepEqual(plain(devPods(undefined)), []);
   const now = Date.parse("2026-11-17T10:00:30Z");
   assert.equal(timeLeft(pods[0], now), "Held by a run", "kept while a run that uses it is open");
@@ -85,12 +88,13 @@ test("the pod's files, a file, and git's text are read in one place", () => {
 test("a saved repository sends the contract's fields, and the token only when one was typed", () => {
   const { repositoryBody } = logic();
   const form = { name: "site", kind: "github", url: " https://github.com/acme/site.git ", defaultBranch: "", setupCommand: " npm ci ", timeoutMinutes: "", timeoutMode: "since_last_usage", approvePublish: true, credential: "read-write", token: "" };
-  assert.deepEqual(plain(repositoryBody(form)), { kind: "github", url: "https://github.com/acme/site.git", default_branch: "main", setup_command: "npm ci", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write" },
-    "an empty token field leaves the stored token as it is");
+  assert.deepEqual(plain(repositoryBody(form)), { kind: "github", url: "https://github.com/acme/site.git", default_branch: "main", setup_command: "npm ci", timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write" },
+    "blank timeoutMinutes omits timeout_seconds so the server config default applies, and an empty token leaves the stored token alone");
   assert.equal(repositoryBody({ ...form, token: " ghp_x " }).token, "ghp_x");
   assert.equal("token" in repositoryBody({ ...form, credential: "none", token: "ghp_x" }), false, "no credential, no token");
   assert.equal(repositoryBody({ ...form, timeoutMinutes: "45" }).timeout_seconds, 2700);
   assert.equal(repositoryBody({ ...form, timeoutMode: "after_start" }).timeout_mode, "after_start");
+  assert.equal("timeout_mode" in repositoryBody({ ...form, timeoutMode: "" }), false, "empty timeout_mode lets server config apply");
   assert.equal(repositoryBody({ ...form, kind: "other" }).kind, "plain");
 });
 
@@ -147,7 +151,7 @@ const fire = async (node, type, ev = {}) => {
   await settle();
 };
 
-function pages({ repos = REPOS, pods = PODS, files = {}, fail = {} } = {}) {
+function pages({ repos = REPOS, pods = PODS, podConfig = { default_timeout_seconds: 1800, default_timeout_mode: "since_last_usage" }, files = {}, fail = {} } = {}) {
   const ids = new Map();
   const byId = (id) => { if (!ids.has(id)) ids.set(id, new FakeNode("div")); return ids.get(id); };
   const calls = [], notices = [], questions = [], menus = [], dialogs = [];
@@ -173,12 +177,18 @@ function pages({ repos = REPOS, pods = PODS, files = {}, fail = {} } = {}) {
     const [, rest] = /^\/api\/connectors(.*)$/.exec(path);
     if (method === "GET" && rest === "/git/repositories") return server.repos;
     if (method === "GET" && rest === "/devpods") return server.pods;
-    if (method === "GET" && rest === "/devpods/config") return { default_timeout_seconds: 1800, default_timeout_mode: "since_last_usage" };
+    if (method === "GET" && rest === "/devpods/config") return podConfig;
     const repo = /^\/git\/repositories\/([^/]+)$/.exec(rest);
     if (repo && method === "PUT") {
       const { token, ...kept } = body; // never returned
-      server.repos = [...server.repos.filter((r) => r.name !== repo[1]), { name: repo[1], ...kept }];
-      return { name: repo[1], ...kept };
+      const saved = {
+        name: repo[1],
+        timeout_seconds: kept.timeout_seconds || podConfig.default_timeout_seconds,
+        timeout_mode: kept.timeout_mode || podConfig.default_timeout_mode,
+        ...kept,
+      };
+      server.repos = [...server.repos.filter((r) => r.name !== repo[1]), saved];
+      return saved;
     }
     if (repo && method === "DELETE") { server.repos = server.repos.filter((r) => r.name !== repo[1]); return {}; }
     const pod = /^\/devpods\/([^/?]+)(?:\/(files|file|log|diff))?(?:\?path=(.*))?$/.exec(rest);
@@ -321,6 +331,24 @@ test("empty lists and a service that does not answer are said in the page's word
   await down.open();
   assert.deepEqual(all(down.main).filter((n) => n.className === "error-panel").map((n) => n.textContent),
     ["Cannot list the repositories: connection refused", "Cannot list the dev pods: connection refused"]);
+  const cfgDown = pages({ fail: { "/api/connectors/devpods/config": [503, "config unavailable"] } });
+  await cfgDown.open();
+  assert.deepEqual(all(cfgDown.main).filter((n) => n.className === "error-panel").map((n) => n.textContent),
+    ["Cannot load dev pod config: config unavailable"]);
+});
+
+test("server pod config drives timeout placeholders and after_start pods show countdown while held", async () => {
+  const custom = pages({
+    podConfig: { default_timeout_seconds: 900, default_timeout_mode: "after_start" },
+    pods: [{ ...PODS[0], timeout_seconds: 900, timeout_mode: "after_start", expires: new Date(Date.now() + 10 * 60000).toISOString() }],
+  });
+  await custom.open();
+  const [row] = custom.rows(1);
+  assert.equal(row[5], "15 min · After start");
+  assert.match(row[6], /^\d+ min$/, "after_start keeps counting down even when held by a run");
+  await custom.context.$("connector-new-slot").children[0].onclick();
+  assert.equal(custom.field("Timeout (minutes)").placeholder, "15");
+  assert.equal(custom.field("Timeout mode").value, "after_start");
 });
 
 test("a repository is added through the form; the token is sent once and never shown again", async () => {
@@ -352,7 +380,7 @@ test("a repository is added through the form; the token is sent once and never s
   ui.field("Token").value = "ghp_secret";
   await ui.save();
   assert.deepEqual(ui.writes(), [{ method: "PUT", path: "/api/connectors/git/repositories/payments", body: {
-    kind: "github", url: "https://github.com/acme/payments.git", default_branch: "main", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write", token: "ghp_secret" } }]);
+    kind: "github", url: "https://github.com/acme/payments.git", default_branch: "main", setup_command: "", timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write", token: "ghp_secret" } }]);
   assert.equal(ui.dialogs.at(-1).closed, true);
   assert.equal(ui.notices.at(-1).text, "Saved");
   assert.deepEqual(ui.rows(0).map((r) => r[0]), ["claims-build", "payments", "site"]);

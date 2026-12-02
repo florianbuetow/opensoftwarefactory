@@ -11,13 +11,12 @@ const ConnectorsLogic = (() => {
   const KINDS = [["plain", "Plain"], ["github", "GitHub"]];
   const CREDENTIALS = [["none", "No credential"], ["read", "Read"], ["read-write", "Read and write"]];
   const TIMEOUT_MODES = [["since_last_usage", "Since last usage"], ["after_start", "After start"]];
-  const DEFAULT_POD_CONFIG = { timeoutSeconds: 1800, timeoutMode: "since_last_usage" };
   const REPOSITORY_NAME = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
   const word = (pairs, value, fallback) => (pairs.find(([v]) => v === value) || [])[1] || fallback;
   const kindWord = (kind) => word(KINDS, kind, String(kind || ""));
   // accessWord says what the stored credential allows: "Read", "Read and write" or "No credential".
   const accessWord = (credential) => word(CREDENTIALS, credential, "No credential");
-  const timeoutModeWord = (mode) => word(TIMEOUT_MODES, mode, "Since last usage");
+  const timeoutModeWord = (mode) => word(TIMEOUT_MODES, mode, "");
   const validTimeoutMode = (mode) => TIMEOUT_MODES.some(([v]) => v === mode);
   const minutesFromSeconds = (seconds) => (seconds % 60 === 0 ? seconds / 60 : Number((seconds / 60).toFixed(1)));
   const minutesText = (seconds) => `${minutesFromSeconds(seconds)} min`;
@@ -25,10 +24,8 @@ const ConnectorsLogic = (() => {
   function podConfig(answer) {
     const secs = Number(answer?.default_timeout_seconds);
     const mode = answer?.default_timeout_mode;
-    return {
-      timeoutSeconds: Number.isInteger(secs) && secs >= 1 ? secs : DEFAULT_POD_CONFIG.timeoutSeconds,
-      timeoutMode: validTimeoutMode(mode) ? mode : DEFAULT_POD_CONFIG.timeoutMode,
-    };
+    if (!Number.isInteger(secs) || secs < 1 || !validTimeoutMode(mode)) return null;
+    return { timeoutSeconds: secs, timeoutMode: mode };
   }
 
   // items takes a list answer: a bare array, or an object that holds the array under key.
@@ -40,14 +37,14 @@ const ConnectorsLogic = (() => {
   //   { name, kind: "github" | "plain", url, default_branch, setup_command, timeout_seconds,
   //     timeout_mode, approve_publish, credential: "none" | "read" | "read-write" }
   // The token is never part of an answer. Sorted by name.
-  function repositories(answer, defaults = DEFAULT_POD_CONFIG) {
+  function repositories(answer) {
     return items(answer, "repositories").filter((r) => r.name).map((r) => {
       const secs = Number(r.timeout_seconds);
       const out = {
         name: text(r.name), kind: r.kind === "github" ? "github" : "plain", url: text(r.url),
         defaultBranch: text(r.default_branch) || "main", setupCommand: text(r.setup_command),
-        timeoutSeconds: Number.isInteger(secs) && secs >= 1 ? secs : defaults.timeoutSeconds,
-        timeoutMode: validTimeoutMode(r.timeout_mode) ? r.timeout_mode : defaults.timeoutMode,
+        timeoutSeconds: Number.isInteger(secs) && secs >= 1 ? secs : 0,
+        timeoutMode: validTimeoutMode(r.timeout_mode) ? r.timeout_mode : "",
         approvePublish: typeof r.approve_publish === "boolean" ? r.approve_publish : r.kind === "github",
         credential: ["read", "read-write"].includes(r.credential) ? r.credential : "none",
       };
@@ -79,7 +76,7 @@ const ConnectorsLogic = (() => {
   // devPods reads GET /api/connectors/devpods: an array (or { devpods: [...] }) of
   //   { id, repository, name, source_branch, source_commit, work_branch, runs: [<run ID>], created, last_activity, expires, timeout_seconds, timeout_mode, phase }
   // runs are the open runs that hold the pod; expires is when it is deleted.
-  function devPods(answer, defaults = DEFAULT_POD_CONFIG) {
+  function devPods(answer) {
     return items(answer, "devpods").filter((p) => p.id).map((p) => {
       const secs = Number(p.timeout_seconds);
       return {
@@ -87,8 +84,8 @@ const ConnectorsLogic = (() => {
         sourceBranch: text(p.source_branch), sourceCommit: text(p.source_commit), workBranch: text(p.work_branch),
         runs: (Array.isArray(p.runs) ? p.runs : []).map(text).filter(Boolean),
         created: time(p.created), lastActivity: time(p.last_activity), expires: time(p.expires),
-        timeoutSeconds: Number.isInteger(secs) && secs >= 1 ? secs : defaults.timeoutSeconds,
-        timeoutMode: validTimeoutMode(p.timeout_mode) ? p.timeout_mode : defaults.timeoutMode,
+        timeoutSeconds: Number.isInteger(secs) && secs >= 1 ? secs : 0,
+        timeoutMode: validTimeoutMode(p.timeout_mode) ? p.timeout_mode : "",
         phase: text(p.phase) || "Unknown",
       };
     });
@@ -113,17 +110,16 @@ const ConnectorsLogic = (() => {
   // repositoryBody is what PUT /api/connectors/git/repositories/<name> takes: the fields of a
   // repository and, only when one was typed, "token". An empty token field leaves the stored
   // token as it is; a repository without a credential keeps none.
-  function repositoryBody(form, defaults = DEFAULT_POD_CONFIG) {
+  function repositoryBody(form) {
     const mins = text(form.timeoutMinutes).trim();
-    const timeoutSeconds = mins ? Number(mins) * 60 : defaults.timeoutSeconds;
     const body = {
       kind: form.kind === "github" ? "github" : "plain", url: text(form.url).trim(),
       default_branch: text(form.defaultBranch).trim() || "main", setup_command: text(form.setupCommand).trim(),
-      timeout_seconds: timeoutSeconds,
-      timeout_mode: validTimeoutMode(form.timeoutMode) ? form.timeoutMode : defaults.timeoutMode,
       approve_publish: !!form.approvePublish,
       credential: ["read", "read-write"].includes(form.credential) ? form.credential : "none",
     };
+    if (mins) body.timeout_seconds = Number(mins) * 60;
+    if (validTimeoutMode(form.timeoutMode)) body.timeout_mode = form.timeoutMode;
     if (Number(form.githubInstallationId) > 0) {
       body.github_installation_id = Number(form.githubInstallationId);
       if (Number(form.githubRepositoryId) > 0) body.github_repository_id = Number(form.githubRepositoryId);
@@ -155,15 +151,16 @@ const ConnectorsLogic = (() => {
 
   function ttlText(pod) {
     if (!(Number(pod?.timeoutSeconds) > 0)) return "";
-    return `${minutesText(pod.timeoutSeconds)} · ${timeoutModeWord(pod.timeoutMode)}`;
+    const mode = timeoutModeWord(pod?.timeoutMode);
+    return mode ? `${minutesText(pod.timeoutSeconds)} · ${mode}` : minutesText(pod.timeoutSeconds);
   }
 
   function ttlTip(pod) {
     if (!(Number(pod?.timeoutSeconds) > 0)) return "";
     const dur = minutesText(pod.timeoutSeconds);
-    return pod.timeoutMode === "after_start"
-      ? `Auto-shuts down ${dur} after start`
-      : `Auto-shuts down ${dur} after the last agent tool call when no run holds it`;
+    if (pod.timeoutMode === "after_start") return `Auto-shuts down ${dur} after start`;
+    if (pod.timeoutMode === "since_last_usage") return `Auto-shuts down ${dur} after the last agent tool call when no run holds it`;
+    return "";
   }
 
   // timeLeft says how long a dev pod stays: held while a run that uses it is open (for
@@ -227,7 +224,7 @@ const ConnectorsLogic = (() => {
   }
 
   return {
-    KINDS, CREDENTIALS, TIMEOUT_MODES, DEFAULT_POD_CONFIG, kindWord, accessWord, timeoutModeWord, minutesFromSeconds, minutesText,
+    KINDS, CREDENTIALS, TIMEOUT_MODES, kindWord, accessWord, timeoutModeWord, minutesFromSeconds, minutesText,
     podConfig, ttlText, ttlTip, repositories, repositoryLink, devPods, fileList, fileContent, gitOutput,
     repositoryBody, formProblems, timeLeft, phaseState, podHash, parsePodHash, childPath, agentFiles, destroyQuestion, diffLines,
   };
@@ -239,18 +236,25 @@ const ConnectorsLogic = (() => {
   const API = "/api/connectors";
   const L = ConnectorsLogic;
   const enc = encodeURIComponent;
-  const state = { repos: [], pods: [], defaults: L.DEFAULT_POD_CONFIG, github: { configured: false, slug: "" }, loaded: false, error: "", podsLoaded: false, podsError: "", timer: null, key: "" };
+  const state = { repos: [], pods: [], defaults: null, defaultsError: "", github: { configured: false, slug: "" }, loaded: false, error: "", podsLoaded: false, podsError: "", timer: null, key: "" };
   const kinds = $("connector-kinds"), main = $("connector-main");
 
   const runLabel = (trace) => (runIndex.records.has(trace) ? runIndex.label(trace) : midTruncate(trace, 13));
 
   async function loadDefaults() {
-    try { state.defaults = L.podConfig(await api("GET", `${API}/devpods/config`)); }
-    catch { /* keep prior defaults when unavailable */ }
+    try {
+      const cfg = L.podConfig(await api("GET", `${API}/devpods/config`));
+      if (!cfg) throw new Error("invalid dev pod config response");
+      state.defaults = cfg;
+      state.defaultsError = "";
+    } catch (e) {
+      state.defaults = null;
+      state.defaultsError = `Cannot load dev pod config: ${e.message}`;
+    }
   }
 
   async function loadRepositories() {
-    try { state.repos = L.repositories(await api("GET", `${API}/git/repositories`), state.defaults); state.error = ""; }
+    try { state.repos = L.repositories(await api("GET", `${API}/git/repositories`)); state.error = ""; }
     catch (e) { state.error = `Cannot list the repositories: ${e.message}`; }
     state.loaded = true;
   }
@@ -263,20 +267,23 @@ const ConnectorsLogic = (() => {
   }
 
   async function loadPods() {
-    try { state.pods = L.devPods(await api("GET", `${API}/devpods`), state.defaults); state.podsError = ""; }
+    try { state.pods = L.devPods(await api("GET", `${API}/devpods`)); state.podsError = ""; }
     catch (e) { state.podsError = `Cannot list the dev pods: ${e.message}`; }
     state.podsLoaded = true;
   }
 
   function timeoutControls(idPrefix, seconds, mode, defaults) {
+    const defaultMinutes = defaults?.timeoutSeconds > 0 ? String(L.minutesFromSeconds(defaults.timeoutSeconds)) : "";
+    const defaultMode = defaults?.timeoutMode || "";
     const minutes = h("input", {
       id: `${idPrefix}-timeout`,
-      value: seconds ? String(L.minutesFromSeconds(seconds)) : "",
+      value: seconds > 0 ? String(L.minutesFromSeconds(seconds)) : "",
       autocomplete: "off", inputMode: "numeric",
-      placeholder: String(L.minutesFromSeconds(defaults.timeoutSeconds)), size: 4, maxLength: 5, className: "connector-idle",
+      placeholder: defaultMinutes, size: 4, maxLength: 5, className: "connector-idle",
     });
     const modeSelect = h("select", { id: `${idPrefix}-timeout-mode` },
-      ...L.TIMEOUT_MODES.map(([value, label]) => h("option", { value, selected: value === (mode || defaults.timeoutMode) }, label)));
+      ...(!defaultMode && !mode ? [h("option", { value: "", selected: true }, "From server config")] : []),
+      ...L.TIMEOUT_MODES.map(([value, label]) => h("option", { value, selected: value === (mode || defaultMode) }, label)));
     return { minutes, modeSelect };
   }
 
@@ -373,7 +380,7 @@ const ConnectorsLogic = (() => {
       if (save.disabled) return;
       save.disabled = true;
       try {
-        await api("PUT", `${API}/git/repositories/${enc(repo?.name || form.name.trim())}`, L.repositoryBody(form, state.defaults));
+        await api("PUT", `${API}/git/repositories/${enc(repo?.name || form.name.trim())}`, L.repositoryBody(form));
         dlg.close();
         setSaveState("Saved");
         await loadRepositories();
@@ -583,12 +590,13 @@ const ConnectorsLogic = (() => {
   // render draws the page; without force it redraws only when something changed, and never
   // while a menu is open, so the outlined row stays.
   function render(force = false) {
-    const key = JSON.stringify([state.repos, state.pods, state.error, state.podsError, state.loaded, state.podsLoaded, state.pods.some((p) => p.timeoutMode === "after_start" || !p.runs.length) ? Math.floor(Date.now() / 60000) : 0,
+    const key = JSON.stringify([state.repos, state.pods, state.defaults, state.defaultsError, state.error, state.podsError, state.loaded, state.podsLoaded, state.pods.some((p) => p.timeoutMode === "after_start" || !p.runs.length) ? Math.floor(Date.now() / 60000) : 0,
       state.pods.flatMap((p) => p.runs).map(runLabel)]);
     if (!force && (key === state.key || !menu.hidden)) return;
     state.key = key;
     kinds.replaceChildren(h("li", { role: "option", tabIndex: 0, "aria-selected": "true" }, h("div", { className: "row-title" }, "Git")));
     fill(main,
+      state.defaultsError ? errorPanel(state.defaultsError) : null,
       h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title" }, "Repositories"), repositoryTable()),
       h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title" }, "Dev pods"), podTable()));
   }

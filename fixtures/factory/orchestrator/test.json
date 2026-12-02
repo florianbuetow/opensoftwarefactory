@@ -125,6 +125,27 @@
       ]
     },
     {
+      "name": "test/devpod-timeout",
+      "version": 1,
+      "description": "Test workflow: start a repository-less dev pod with an after_start timeout and verify it auto-shuts down after expiry.",
+      "steps": [
+        {
+          "id": "pod",
+          "service": "devpod",
+          "timeout_seconds": 15,
+          "timeout_mode": "after_start",
+          "position": { "x": 0, "y": 40 }
+        },
+        {
+          "id": "work",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "depends_on": ["pod"],
+          "position": { "x": 0, "y": 176 }
+        }
+      ]
+    },
+    {
       "name": "test/persistent-shutdown",
       "description": "Test workflow with a persistent watcher agent followed by a cleanup agent for shutdown e2e checks.",
       "steps": [
