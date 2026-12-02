@@ -689,6 +689,7 @@ pre.logs.wrap { white-space: pre-wrap; }
 .mcp-config .panel-body, .mcp-test .panel-body { padding: 0; }
 .mcp-editor { display: block; width: 100%; min-height: 64px; padding: 8px 10px; resize: none; overflow: hidden; background: var(--canvas); }
 #mcp-services .row-title { margin-right: 8px; }
+.row-title.schedule-disabled { color: var(--muted); } /* a disabled schedule in the sidebar */
 .mcp-health { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--muted); }
 .mcp-health.ok { background: var(--done); }
 .mcp-health.bad { background: var(--failed); }
@@ -1202,6 +1203,9 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .schedule-form { max-width: 720px; gap: 20px; }
 .schedule-form .field-row .field.field-grow { flex: 1 1 200px; }
 .schedule-form .field-row .field.field-grow input { width: 100%; }
+.schedule-form #schedule-time { width: auto; }
+.schedule-days { display: flex; flex-wrap: wrap; gap: 4px 12px; min-height: 32px; align-items: center; }
+.schedule-days label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: .875rem; font-weight: 400; color: var(--text); white-space: nowrap; }
 .schedule-group { display: grid; gap: 12px; }
 .schedule-group + .schedule-group { padding-top: 20px; border-top: 1px solid var(--line); }
 .schedule-group-title { margin: 0; font-size: .8125rem; font-weight: 600; color: var(--muted); }
@@ -1334,5 +1338,3 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px soli
   .chip-running .dot, .tile.state-running .state-dot, .ctx-menu, .dialog, .panel-reveal { animation: none; }
   .caret .icon, .template-toggle .icon, .product:hover .logo-leaf, .json-summary::before { transition: none; }
 }
-/* A disabled schedule's name is greyed in the sidebar. */
-.row-title.schedule-disabled { color: var(--muted); }

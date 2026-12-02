@@ -12,6 +12,7 @@ resources:
   - registries
   - tool-gateway
   - mcp-gateway
+  - playwright-mcp
   - git-host
   - connectors
   - orchestrator

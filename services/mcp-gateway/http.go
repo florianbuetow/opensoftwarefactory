@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -25,6 +26,7 @@ func newUpstream(c *Connection, runtime resolvedRuntimeConfig) (upstream, error)
 		transport := base.Clone()
 		return &httpUpstream{
 			url:       u.String(),
+			headers:   resolvedHeaders(c),
 			client:    &http.Client{Transport: otelhttp.NewTransport(transport), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 			transport: transport,
 		}, nil
@@ -41,7 +43,29 @@ func newUpstream(c *Connection, runtime resolvedRuntimeConfig) (upstream, error)
 type httpUpstream struct {
 	client    *http.Client
 	transport *http.Transport
+	headers   map[string]string
 	url       string
+}
+
+// resolvedHeaders returns the configured headers with the API token in place of its placeholder.
+func resolvedHeaders(c *Connection) map[string]string {
+	out := make(map[string]string, len(c.Headers))
+	for k, v := range c.Headers {
+		out[k] = strings.ReplaceAll(v, apiTokenPlaceholder, c.APIToken)
+	}
+	return out
+}
+
+// header returns the request headers with the configured headers set over them.
+func (u *httpUpstream) header(headers http.Header) http.Header {
+	h := headers.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	for k, v := range u.headers {
+		h.Set(k, v)
+	}
+	return h
 }
 
 func (u *httpUpstream) RoundTrip(ctx context.Context, body []byte, headers http.Header) (*http.Response, error) {
@@ -50,7 +74,7 @@ func (u *httpUpstream) RoundTrip(ctx context.Context, body []byte, headers http.
 	if err != nil {
 		return nil, err
 	}
-	req.Header = headers.Clone()
+	req.Header = u.header(headers)
 	// #nosec G704 -- permitted: upstream URL is operator-configured in mcpconfig.json
 	return u.client.Do(req)
 }
@@ -60,7 +84,7 @@ func (u *httpUpstream) Delete(ctx context.Context, headers http.Header) (*http.R
 	if err != nil {
 		return nil, err
 	}
-	req.Header = headers.Clone()
+	req.Header = u.header(headers)
 	return u.client.Do(req)
 }
 

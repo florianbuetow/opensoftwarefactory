@@ -10,7 +10,7 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 # Central deployment list, in rollout order. Images are built from every services/*/Dockerfile.
-services := "jetstream llm-gateway openobserve telemetry-collector temporal blobstore sqldb agent-registry policy-registry skill-registry tool-gateway mcp-gateway git-host connectors orchestrator evaluation agent factory-ui"
+services := "jetstream llm-gateway openobserve telemetry-collector temporal blobstore sqldb agent-registry policy-registry skill-registry tool-gateway mcp-gateway playwright-mcp git-host connectors orchestrator evaluation agent factory-ui"
 cluster := "opensoftwarefactory"
 context := "kind-" + cluster
 namespace := "opensoftwarefactory"

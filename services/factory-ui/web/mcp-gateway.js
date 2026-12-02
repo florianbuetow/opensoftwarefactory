@@ -77,10 +77,50 @@
     }
   }
 
+  // A service's health dot is green when the gateway reaches it and at least one of its tools
+  // is allowed, red when it cannot connect or allows no tool, and muted while it is checked.
+  const health = new Map(), dots = new Map(), healthRun = new Map();
+
+  function paintDot(dot, name) {
+    const result = health.get(name);
+    const kind = !result ? "unknown" : result.ok ? "ok" : "bad";
+    const label = !result ? "Checking connection…" : result.label;
+    dot.className = `mcp-health ${kind}`;
+    dot.title = label;
+    dot.ariaLabel = label;
+  }
+
+  async function checkHealth(names) {
+    await Promise.all(names.map(async (name) => {
+      const run = (healthRun.get(name) || 0) + 1;
+      healthRun.set(name, run);
+      health.delete(name);
+      if (dots.get(name)) paintDot(dots.get(name), name);
+      let result;
+      try {
+        const res = await api("GET", `${API}/${enc(name)}/tools`);
+        const allowed = (Array.isArray(res.tools) ? res.tools : []).filter((t) => t.status === "allowed").length;
+        result = allowed
+          ? { ok: true, label: `Connected, ${allowed} ${allowed === 1 ? "tool" : "tools"} allowed` }
+          : { ok: false, label: "Connected, no tools allowed" };
+      } catch (e) {
+        result = { ok: false, label: `Cannot connect: ${e.message}` };
+      }
+      if (healthRun.get(name) !== run) return;
+      health.set(name, result);
+      const dot = dots.get(name);
+      if (dot) paintDot(dot, name);
+    }));
+  }
+
   function renderList() {
+    dots.clear();
     list.replaceChildren(...state.services.map((s) => {
+      const dot = h("span", { role: "img" });
+      paintDot(dot, s.name);
+      dots.set(s.name, dot);
       const li = h("li", { role: "option", tabIndex: 0, "aria-selected": String(s.name === state.selected) },
-        h("span", { className: "row-title", dataset: { full: s.name } }, s.name));
+        h("span", { className: "row-title", dataset: { full: s.name } }, s.name), dot);
       const choose = () => { if (s.name !== state.selected) location.hash = selectedHash(s.name); };
       li.addEventListener("click", choose);
       li.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); choose(); } });
@@ -94,9 +134,71 @@
     empty.replaceChildren(...(state.services.length ? [] : [emptyPanel("No MCP services yet")]));
   }
 
+  // autosize grows a textarea to its content so the panel scrolls, not the box. The panel
+  // keeps its scroll position while the box is measured; a hidden box keeps its rows.
+  function autosize(area, panel) {
+    if (!area.scrollHeight) return;
+    const top = panel.scrollTop;
+    area.style.height = "0";
+    area.style.height = `${area.scrollHeight + 2}px`;
+    panel.scrollTop = top;
+  }
+
+  function autosizing(area, panel) {
+    area.rows = String(area.value).split("\n").length + 1;
+    area.addEventListener("input", () => autosize(area, panel));
+    requestAnimationFrame(() => autosize(area, panel));
+    return area;
+  }
+
   const editor = (id, label, value) => {
-    const area = h("textarea", { id, className: "mcp-editor code", spellcheck: false, value: JSON.stringify(value, null, 2) });
+    const area = autosizing(h("textarea", { id, className: "mcp-editor code", spellcheck: false, value: JSON.stringify(value, null, 2) }), config);
     return { area, section: h("section", { className: "section" }, h("label", { htmlFor: id, className: "section-title" }, label), area) };
+  };
+
+  // tokenField is a hidden-by-default input for the API token of an HTTP service, with an eye
+  // button that shows or hides it. The gateway puts the token in place of ${API_TOKEN} in
+  // the headers of mcpconfig.json.
+  function tokenField(value) {
+    const input = h("input", { id: "mcp-api-token", type: "password", autocomplete: "new-password", spellcheck: false, value,
+      title: "Replaces ${API_TOKEN} in the headers of mcpconfig.json on every request" });
+    const toggle = iconButton("eye", "Show token", () => {
+      const reveal = input.type === "password";
+      input.type = reveal ? "text" : "password";
+      toggle.replaceChildren(icon(reveal ? "eyeOff" : "eye"));
+      toggle.title = toggle.ariaLabel = reveal ? "Hide token" : "Show token";
+    });
+    return { input, section: h("section", { className: "section" }, h("label", { htmlFor: input.id, className: "section-title" }, "API token"), h("div", { className: "mcp-token" }, input, toggle)) };
+  }
+
+  // argumentsFor builds a starting arguments object from a tool's JSON Schema: each property
+  // gets its default, its first enum value, or an empty value of its type.
+  function argumentsFor(schema, depth = 0) {
+    if (!schema || typeof schema !== "object" || depth > 8) return null;
+    if ("default" in schema) return schema.default;
+    if ("const" in schema) return schema.const;
+    if (Array.isArray(schema.enum) && schema.enum.length) return schema.enum[0];
+    const variant = schema.anyOf || schema.oneOf;
+    if (Array.isArray(variant)) return argumentsFor(variant.find((s) => s?.type !== "null") || variant[0], depth + 1);
+    const type = Array.isArray(schema.type) ? schema.type.find((t) => t !== "null") : schema.type;
+    switch (type) {
+      case "string": return "";
+      case "number": case "integer": return 0;
+      case "boolean": return false;
+      case "array": return [];
+      case "null": return null;
+      default: {
+        if (type !== "object" && !schema.properties) return null;
+        const out = {};
+        for (const [key, prop] of Object.entries(schema.properties || {})) out[key] = argumentsFor(prop, depth + 1);
+        return out;
+      }
+    }
+  }
+
+  const argumentsText = (tool) => {
+    const value = argumentsFor(tool?.inputSchema);
+    return JSON.stringify(value && typeof value === "object" && !Array.isArray(value) ? value : {}, null, 2);
   };
 
   function parse(area, label) {
@@ -176,10 +278,14 @@
   function renderConfig() {
     $("mcp-config-title").textContent = state.selected;
     if (!state.selected || !state.config) { state.editor = null; config.replaceChildren(); return; }
-    const mcpconfig = editor("mcpconfig-json", "mcpconfig.json", state.config.mcpconfig);
+    // The API token lives in its own field, never in the JSON editor; the headers there keep
+    // the ${API_TOKEN} placeholder that the gateway fills in.
+    const { api_token: storedToken = "", ...connection } = state.config.mcpconfig || {};
+    const token = connection.transport === "streamable-http" ? tokenField(storedToken) : null;
+    const mcpconfig = editor("mcpconfig-json", "mcpconfig.json", connection);
     const allowlist = editor("mcp-allowlist-json", "allowlist.json", state.config.allowlist || []);
     const denylist = editor("mcp-denylist-json", "denylist.json", state.config.denylist || []);
-    const areas = { mcpconfig: mcpconfig.area, allowlist: allowlist.area, denylist: denylist.area };
+    const areas = { mcpconfig: mcpconfig.area, allowlist: allowlist.area, denylist: denylist.area, ...(token ? { token: token.input } : {}) };
     const upstreamSection = h("section", { className: "section mcp-upstream-tools" });
     const editorState = { name: state.selected, areas, upstreamSection, original: Object.fromEntries(Object.entries(areas).map(([key, area]) => [key, area.value])) };
     state.editor = editorState;
@@ -199,6 +305,8 @@
           denylist: parse(denylist.area, "denylist.json"),
         };
       } catch (e) { problem.textContent = e.message; return; }
+      const typed = token?.input.value.trim();
+      if (typed && body.mcpconfig && typeof body.mcpconfig === "object") body.mcpconfig.api_token = typed;
       save.disabled = true;
       try {
         state.tools = [];
@@ -208,6 +316,7 @@
         if (name !== state.selected || state.editor !== editorState) return;
         state.config = body;
         editorState.original = submitted;
+        void checkHealth([name]);
         if (seq === state.seq) {
           setSaveState();
           void loadTools(name, seq, false);
@@ -221,8 +330,8 @@
       }
       finally { save.disabled = false; }
     } }, "Save");
-    config.replaceChildren(mcpconfig.section, upstreamSection, allowlist.section, denylist.section,
-      h("section", { className: "section actions" }, problem, save));
+    config.replaceChildren(...[mcpconfig.section, token?.section, upstreamSection, allowlist.section, denylist.section,
+      h("section", { className: "section actions" }, problem, save)].filter(Boolean));
     void loadUpstreamTools(state.selected, state.seq, upstreamSection, areas);
   }
 
@@ -436,7 +545,7 @@
 
   function renderTest(loadError = "") {
     if (!state.selected) { test.replaceChildren(); return; }
-    if (state.testValues?.service !== state.selected) state.testValues = { service: state.selected, tool: "", args: "{}", result: "" };
+    if (state.testValues?.service !== state.selected) state.testValues = { service: state.selected, tool: "", args: "", result: "" };
     const values = state.testValues;
     if (loadError) values.result = JSON.stringify({ error: loadError }, null, 2);
     const connection = h("button", { type: "button", disabled: !!state.call, title: state.call ? "Tool call in progress" : "Checks connection and tool discovery", onclick: async () => {
@@ -444,6 +553,7 @@
       connection.disabled = true;
       send.disabled = true;
       try {
+        void checkHealth([service]);
         await api("POST", `${API}/${enc(service)}/test-connection`);
         if (seq !== state.seq || service !== state.selected) return;
         await loadTools(service, seq, true);
@@ -455,13 +565,20 @@
     const select = h("select", { id: "mcp-test-tool" },
       state.tools.length ? null : h("option", { value: "" }, "No allowed tools"),
       ...state.tools.map((tool) => h("option", { value: tool.name }, tool.name)));
+    const toolNamed = (name) => state.tools.find((tool) => tool.name === name);
     if (state.tools.length) {
-      if (!state.tools.some((tool) => tool.name === values.tool)) values.tool = state.tools[0].name;
+      if (!toolNamed(values.tool)) { values.tool = state.tools[0].name; values.args = ""; }
       select.value = values.tool;
     }
-    select.addEventListener("change", () => { values.tool = select.value; });
-    const args = h("textarea", { id: "mcp-test-arguments", className: "code", spellcheck: false, value: values.args });
+    // Arguments start from the selected tool's input schema; choosing another tool starts over.
+    if (!values.args) values.args = argumentsText(toolNamed(values.tool));
+    const args = autosizing(h("textarea", { id: "mcp-test-arguments", className: "code mcp-editor", spellcheck: false, value: values.args }), test);
     args.addEventListener("input", () => { values.args = args.value; });
+    select.addEventListener("change", () => {
+      values.tool = select.value;
+      values.args = args.value = argumentsText(toolNamed(values.tool));
+      autosize(args, test);
+    });
     const result = h("pre", { className: "file-block code mcp-result" }, values.result);
     const send = h("button", { type: "button", disabled: !state.tools.length || !!state.call || state.session?.service !== state.selected, title: state.tools.length ? "Invokes the selected tool through the gateway" : "Needs an allowed tool", onclick: async () => {
       const service = state.selected, seq = state.seq;
@@ -538,6 +655,7 @@
       const response = await api("GET", API);
       if (!current(seq, selected)) return;
       state.services = (response.services || []).map(asService).filter((s) => s.name).sort((a, b) => a.name.localeCompare(b.name));
+      void checkHealth(state.services.map((s) => s.name));
       const chosen = state.services.find((s) => s.name === preferred)?.name || state.services[0]?.name || "";
       if (!chosen) {
         state.selected = ""; state.config = null; state.tools = [];

@@ -42,6 +42,62 @@ func TestHTTPUpstreamForwardsHeadersAndStream(t *testing.T) {
 	}
 }
 
+func TestHTTPUpstreamSendsConfiguredHeaders(t *testing.T) {
+	var got []http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Clone())
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: server.URL, Headers: map[string]string{"Authorization": "Bearer ${API_TOKEN}", "CONTEXT7_API_KEY": "key"}, APIToken: "secret"}, testRuntimeConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := http.Header{"Mcp-Method": {"tools/call"}, "Authorization": {"Bearer client"}}
+	response, err := u.RoundTrip(context.Background(), []byte(`{}`), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeResponse(t, response)
+	response, err = u.Delete(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeResponse(t, response)
+	if len(got) != 2 {
+		t.Fatalf("requests %d", len(got))
+	}
+	for _, h := range got {
+		if h.Get("Authorization") != "Bearer secret" || h.Get("Context7_api_key") != "key" {
+			t.Fatalf("headers %v", h)
+		}
+	}
+	if got[0].Get("Mcp-Method") != "tools/call" || request.Get("Authorization") != "Bearer client" {
+		t.Fatalf("request headers not preserved: %v, caller %v", got[0], request)
+	}
+}
+
+func TestHeadersValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		conn Connection
+		ok   bool
+	}{
+		{"http headers", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": "Basic abc="}}, true},
+		{"bad name", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Bad Name": "x"}}, false},
+		{"bad value", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", Headers: map[string]string{"X": "a\r\nInjected: 1"}}, false},
+		{"bad token", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", APIToken: "a\nb"}, false},
+		{"stdio token", Connection{Transport: "stdio", Command: "x", APIToken: "t"}, false},
+		{"stdio headers", Connection{Transport: "stdio", Command: "x", Headers: map[string]string{"X": "y"}}, false},
+	}
+	for _, tc := range cases {
+		c := Config{MCPConfig: tc.conn}
+		if err := c.validate(); (err == nil) != tc.ok {
+			t.Errorf("%s: err %v", tc.name, err)
+		}
+	}
+}
+
 func TestHTTPUpstreamDoesNotFollowRedirects(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)

@@ -4,9 +4,9 @@ import test from "node:test";
 import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("web/mcp-gateway.js", import.meta.url), "utf8")
-  .replace(/\}\)\(\);\s*$/, "globalThis.__test = { sseResponse, initializeSession, mcpCall, deleteSession, renderList, renderConfig, renderTest, load, refresh, loadTools, resetConnection, hasEdits, state }; })();");
+  .replace(/\}\)\(\);\s*$/, "globalThis.__test = { sseResponse, initializeSession, mcpCall, deleteSession, renderList, renderConfig, renderTest, argumentsFor, load, refresh, loadTools, resetConnection, hasEdits, state }; })();");
 const element = (tag = "div", props = {}, ...children) => { const node = ({
-  tag, props, value: props.value || "", disabled: !!props.disabled, children: children.flat().filter(Boolean), events: {}, textContent: "", focus() {},
+  tag, props, type: props.type || "", value: props.value || "", disabled: !!props.disabled, children: children.flat().filter(Boolean), events: {}, textContent: "", focus() {},
   append(...items) { this.children.push(...items); },
   replaceChildren(...items) { this.children = items.flat().filter(Boolean); },
   addEventListener(type, listener) { this.events[type] = listener; },
@@ -18,6 +18,8 @@ const context = {
   h: element,
   dataTable: (headings, rows) => element("table", {}, ...headings, ...rows),
   iconButton: (icon, title, onclick) => element("button", { title, onclick }),
+  icon: (name) => element("span", { name }),
+  requestAnimationFrame: (callback) => callback(),
   emptyPanel: (title, action) => element("div", {}, title, action && element("button", { onclick: action.run }, action.label)),
   openMenu: (event, items) => { lastMenu = items; },
   window: { addEventListener() {} },
@@ -349,4 +351,88 @@ test("upstream tools table shows all tools and updates allowlist and denylist ed
   echoSelect.events.change();
   assert.deepEqual(JSON.parse(elements.get("mcp-allowlist-json").value), ["new_tool"]);
   assert.deepEqual(JSON.parse(elements.get("mcp-denylist-json").value), ["drop", "echo"]);
+});
+
+test("the API token field holds the token, hidden until shown, while mcpconfig.json keeps its placeholder", async () => {
+  setupEditor();
+  context.__test.state.config = {
+    mcpconfig: { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" }, api_token: "c2VjcmV0" },
+    allowlist: [], denylist: [],
+  };
+  context.api = async () => ({ tools: [] });
+  context.__test.renderConfig();
+  const token = elements.get("mcp-api-token");
+  assert.equal(token.value, "c2VjcmV0");
+  assert.equal(token.type, "password");
+  const shown = JSON.parse(elements.get("mcpconfig-json").value);
+  assert.deepEqual(JSON.parse(JSON.stringify(shown.headers)), { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" });
+  assert.equal(shown.api_token, undefined);
+  assert.doesNotMatch(elements.get("mcpconfig-json").value, /c2VjcmV0/);
+  const toggle = findNode(elements.get("mcp-config"), (node) => node.tag === "button" && node.props.title === "Show token");
+  toggle.props.onclick();
+  assert.equal(token.type, "text");
+  assert.equal(toggle.title, "Hide token");
+  toggle.props.onclick();
+  assert.equal(token.type, "password");
+  assert.equal(context.__test.hasEdits(), false);
+  token.value = "new-token";
+  assert.equal(context.__test.hasEdits(), true);
+  let saved;
+  context.api = async (method, path, body) => { if (method === "PUT") saved = body; return { tools: [] }; };
+  await action("mcp-config", "Save").props.onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.mcpconfig)), { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" }, api_token: "new-token" });
+});
+
+test("a stdio service shows no API token field", () => {
+  setupEditor();
+  context.__test.state.config = { mcpconfig: { transport: "stdio", command: "tool" }, allowlist: [], denylist: [] };
+  context.api = async () => ({ tools: [] });
+  context.__test.renderConfig();
+  assert.ok(!findNode(elements.get("mcp-config"), (node) => node.props?.id === "mcp-api-token"));
+});
+
+test("tool arguments start from the tool's input schema and follow the selected tool", () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(context.__test.argumentsFor({
+    type: "object",
+    properties: {
+      url: { type: "string" }, max: { type: "integer", default: 5000 }, raw: { type: "boolean" },
+      mode: { enum: ["fast", "slow"] }, tags: { type: "array" }, opt: { anyOf: [{ type: "null" }, { type: "number" }] },
+      nested: { type: "object", properties: { id: { type: "string" } } },
+    },
+  }))), { url: "", max: 5000, raw: false, mode: "fast", tags: [], opt: 0, nested: { id: "" } });
+  setupEditor();
+  context.__test.state.tools = [
+    { name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+    { name: "fetch", inputSchema: { type: "object", properties: { url: { type: "string" } } } },
+  ];
+  context.__test.state.testValues = null;
+  context.__test.renderTest();
+  assert.deepEqual(JSON.parse(elements.get("mcp-test-arguments").value), { text: "" });
+  const select = elements.get("mcp-test-tool");
+  select.value = "fetch";
+  select.events.change();
+  assert.deepEqual(JSON.parse(elements.get("mcp-test-arguments").value), { url: "" });
+});
+
+test("sidebar health dots are green only for a reachable service with an allowed tool", async () => {
+  context.activeTab = "mcp-gateway";
+  context.__test.state.selected = "good";
+  context.location.hash = "#mcp-gateway/good";
+  context.api = async (method, path) => {
+    if (path === "/api/mcp-gateway/api/services") return { services: [{ name: "good" }, { name: "none" }, { name: "down" }] };
+    if (path.endsWith("/good/tools")) return { tools: [{ name: "a", status: "allowed" }, { name: "b", status: "unlisted" }] };
+    if (path.endsWith("/none/tools")) return { tools: [{ name: "a", status: "unlisted" }] };
+    if (path.endsWith("/down/tools")) throw new Error("upstream HTTP 502");
+    return { mcpconfig: { transport: "stdio", command: "x" }, allowlist: [], denylist: [] };
+  };
+  await context.__test.refresh("good");
+  await settle();
+  context.__test.renderList();
+  const dotFor = (name) => findNode(elements.get("mcp-services"), (node) => node.tag === "li" && node.children.some((c) => c.children?.includes(name))).children[1];
+  assert.equal(dotFor("good").className, "mcp-health ok");
+  assert.equal(dotFor("good").title, "Connected, 1 tool allowed");
+  assert.equal(dotFor("none").className, "mcp-health bad");
+  assert.equal(dotFor("none").title, "Connected, no tools allowed");
+  assert.equal(dotFor("down").className, "mcp-health bad");
+  assert.equal(dotFor("down").title, "Cannot connect: upstream HTTP 502");
 });

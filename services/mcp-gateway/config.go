@@ -10,12 +10,22 @@ import (
 
 // Connection is the content of mcpconfig.json: how the gateway reaches one MCP server.
 type Connection struct {
-	Transport string            `json:"transport"`
-	URL       string            `json:"url,omitempty"`
-	Command   string            `json:"command,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	Args      []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	// Headers are sent on every request to a streamable-http server, such as Authorization.
+	// The placeholder ${API_TOKEN} in a value is replaced with APIToken when a request is sent.
+	Transport string   `json:"transport"`
+	URL       string   `json:"url,omitempty"`
+	Command   string   `json:"command,omitempty"`
+	APIToken  string   `json:"api_token,omitempty"`
+	Args      []string `json:"args,omitempty"`
 }
+
+// apiTokenPlaceholder marks where a header value takes the stored API token.
+// #nosec G101 -- permitted: substitution marker replaced with the stored API token at request time, not a credential
+const apiTokenPlaceholder = "${API_TOKEN}"
+
+var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 // Config is one MCP service: its connection and the two lists that decide which tools run.
 type Config struct {
@@ -43,12 +53,20 @@ func (c *Config) validate() error {
 		if c.MCPConfig.Command != "" || len(c.MCPConfig.Args) > 0 || len(c.MCPConfig.Env) > 0 {
 			return fmt.Errorf("HTTP configuration cannot contain stdio settings")
 		}
+		for k, v := range c.MCPConfig.Headers {
+			if !headerName.MatchString(k) || strings.ContainsAny(v, "\r\n\x00") {
+				return fmt.Errorf("invalid header entry")
+			}
+		}
+		if strings.ContainsAny(c.MCPConfig.APIToken, "\r\n\x00") {
+			return fmt.Errorf("invalid API token")
+		}
 	case "stdio":
 		if strings.TrimSpace(c.MCPConfig.Command) == "" || strings.ContainsRune(c.MCPConfig.Command, 0) {
 			return fmt.Errorf("stdio requires a command")
 		}
-		if c.MCPConfig.URL != "" {
-			return fmt.Errorf("stdio configuration cannot contain a url")
+		if c.MCPConfig.URL != "" || len(c.MCPConfig.Headers) > 0 || c.MCPConfig.APIToken != "" {
+			return fmt.Errorf("stdio configuration cannot contain a url, headers, or an API token")
 		}
 		for _, arg := range c.MCPConfig.Args {
 			if strings.ContainsRune(arg, 0) {

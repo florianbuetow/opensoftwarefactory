@@ -574,17 +574,19 @@ const SchedulesLogic = (() => {
         rule.days = box.checked ? [...rule.days, n] : rule.days.filter((x) => x !== n);
         applyRule();
       };
-      return h("div", { className: "field check-field" }, h("label", { htmlFor: box.id }, box, label));
+      return h("label", { htmlFor: box.id }, box, label);
     });
-    const repeatFields = {
-      custom: [],
-      minutes: [field("Every", every, "How often the schedule runs")],
-      hourly: [field("At minute", minute, "Minutes past each hour")],
-      daily: [field("At", time, "Time of day in the schedule's timezone")],
-      weekdays: [field("At", time, "Time of day in the schedule's timezone, Monday to Friday")],
-      weekly: [...weekdays, field("At", time, "Time of day in the schedule's timezone")],
-      monthly: [field("On day", day, "Day of the month; months without this day are skipped"), field("At", time, "Time of day in the schedule's timezone")],
-    }[rule.repeat];
+    const days = h("div", { id: "schedule-days", className: "schedule-days", role: "group", "aria-label": "Days of the week" }, ...weekdays);
+    // Built only for the chosen repeat: a control can sit in one field at a time.
+    const repeatFields = ({
+      custom: () => [],
+      minutes: () => [field("Every", every, "How often the schedule runs")],
+      hourly: () => [field("At minute", minute, "Minutes past each hour")],
+      daily: () => [field("At", time, "Time of day in the schedule's timezone")],
+      weekdays: () => [field("At", time, "Time of day in the schedule's timezone, Monday to Friday")],
+      weekly: () => [field("On", days, "Days of the week the schedule runs"), field("At", time, "Time of day in the schedule's timezone")],
+      monthly: () => [field("On day", day, "Day of the month; months without this day are skipped"), field("At", time, "Time of day in the schedule's timezone")],
+    })[rule.repeat]();
 
     const timezone = searchablePicker("schedule-timezone", d.timezone, ALL_TIMEZONES, "Search timezone", "No matching timezone", (next) => {
       d.timezone = next;
