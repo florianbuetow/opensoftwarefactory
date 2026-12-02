@@ -159,7 +159,7 @@ func (s *service) opWithin(ctx context.Context, id, name string, args any, limit
 		return nil, podError{answer.Error}
 	}
 	if answer.Result == nil {
-		answer.Result = json.RawMessage("null")
+		answer.Result = json.RawMessage(jsonNull)
 	}
 	return answer.Result, nil
 }

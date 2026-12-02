@@ -55,7 +55,8 @@ check_pyright() {
 }
 
 check_security() {
-    run_ci_tool bandit --severity-level medium --confidence-level medium --recursive \
+    # Skip B103: devpod githelper intentionally creates guard-owned shared workspace dirs with 0o1770 (dev group writable, sticky bit).
+    run_ci_tool bandit --skip B103 --severity-level medium --confidence-level medium --recursive \
         "${production_sources[@]}"
 }
 

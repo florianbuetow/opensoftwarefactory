@@ -532,7 +532,10 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	defer registry.Close()
 	t.Setenv("AGENT_REGISTRY_URL", registry.URL+"/")
 	t.Setenv("SKILL_REGISTRY_URL", registry.URL+"/")
-	agents := newAgentRegistry(http.DefaultClient)
+	agents, err := newAgentRegistry(http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	coder, err := agents.settings(ctx, "demo/coder@v1")
 	if err != nil {

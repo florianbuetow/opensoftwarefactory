@@ -67,7 +67,7 @@ func (s *service) proxyGitHubMCP(w http.ResponseWriter, r *http.Request) {
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
 	}
-	// #nosec G704 -- permitted: target URL is operator-configured GITHUB_MCP_URL
+	// Target URL is operator-configured GITHUB_MCP_URL.
 	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, target, reader)
 	if err != nil {
 		s.fail(w, 502, err)
@@ -82,13 +82,16 @@ func (s *service) proxyGitHubMCP(w http.ResponseWriter, r *http.Request) {
 	upReq.Header.Del("Cookie")
 	upReq.Header.Set("Authorization", "Bearer "+token)
 
-	// #nosec G704 -- permitted: target URL is operator-configured GITHUB_MCP_URL; redirects refused
 	resp, err := noRedirectClient(s.http).Do(upReq)
 	if err != nil {
 		s.fail(w, 502, fmt.Errorf("reaching GitHub MCP server: %s", scrubSecret(err.Error(), token)))
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			s.log.Warn("closing GitHub MCP response body failed", "error", closeErr)
+		}
+	}()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		s.fail(w, 502, errors.New("GitHub MCP server redirected unexpectedly"))
 		return
@@ -101,7 +104,9 @@ func (s *service) proxyGitHubMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(resp.StatusCode)
-		_, _ = io.WriteString(w, scrubSecret(string(errData), token))
+		if _, writeErr := io.WriteString(w, scrubSecret(string(errData), token)); writeErr != nil {
+			s.log.Warn("writing GitHub MCP error response failed", "error", writeErr)
+		}
 		return
 	}
 	w.WriteHeader(resp.StatusCode)

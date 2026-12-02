@@ -61,9 +61,12 @@ def read_file(pod: str, agent: str, run: str, path: str, start_line: int = 0, en
     if not isinstance(result, dict):
         return str(result)
     answer = cast(dict[str, Any], result)
-    content: str = answer.get("content", "")
+    raw_content = answer.get("content")
+    content: str = raw_content if isinstance(raw_content, str) else ""
     if not content and not answer.get("total_lines"):
-        return f"{answer.get('path', path)} is empty."
+        raw_path = answer.get("path")
+        display_path = raw_path if isinstance(raw_path, str) else path
+        return f"{display_path} is empty."
     if answer.get("note"):
         content = f"{content}\n[{answer['note']}]"
     return content

@@ -29,12 +29,13 @@ import (
 
 // config holds the settings read from the environment.
 type config struct {
-	podNamespace                  string        // namespace of the dev pods
-	factoryNamespace              string        // namespace of the factory services
-	image                         string        // image of both containers of a dev pod
-	pullPolicy                    string        // image pull policy of a dev pod
-	defaultTimeoutMode            string        // dev pod default timeout mode
-	githubMentionHandle           string        // mention handle matched for GitHub intake events
+	podNamespace                  string // namespace of the dev pods
+	factoryNamespace              string // namespace of the factory services
+	image                         string // image of both containers of a dev pod
+	pullPolicy                    string // image pull policy of a dev pod
+	defaultTimeoutMode            string // dev pod default timeout mode
+	githubMentionHandle           string // mention handle matched for GitHub intake events
+	devPodLimits                  devPodLimitsConfig
 	sweep                         time.Duration // how often expired pods are looked for
 	idleOverride                  time.Duration // when > 0, overrides every pod's timeout duration in tests
 	holdTTL                       time.Duration // when > 0, a hold ends this long after its last renewal
@@ -123,26 +124,56 @@ func run() error {
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = shutdown(ctx)
+		if shutdownErr := shutdown(ctx); shutdownErr != nil {
+			log.Warn("telemetry shutdown failed", "error", shutdownErr)
+		}
 	}()
 	cfg := configFromEnv(&runtimeConfig)
-	kube, err := newKubeClient(env("KUBERNETES_API_URL", "https://kubernetes.default.svc"), cfg.podNamespace)
+	var (
+		kubeAPIURL, kubeTokenFile, blobstoreURL, registryURL, skillRegistryURL string
+		githubAPI, githubWebURL, githubMCPURL, gitHostURL, orchestratorURL     string
+		eventStream, githubEventStream, natsURL, seedFile, listenAddr          string
+	)
+	if loadErr := loadRequiredEnv([]envBinding{
+		{&cfg.podNamespace, "DEVPOD_NAMESPACE"},
+		{&cfg.factoryNamespace, "FACTORY_NAMESPACE"},
+		{&cfg.image, "DEVPOD_IMAGE"},
+		{&cfg.pullPolicy, "DEVPOD_IMAGE_PULL_POLICY"},
+		{&kubeAPIURL, "KUBERNETES_API_URL"},
+		{&kubeTokenFile, "KUBERNETES_TOKEN_FILE"},
+		{&blobstoreURL, "BLOBSTORE_URL"},
+		{&registryURL, "AGENT_REGISTRY_URL"},
+		{&skillRegistryURL, "SKILL_REGISTRY_URL"},
+		{&githubAPI, "GITHUB_API_URL"},
+		{&githubWebURL, "GITHUB_WEB_URL"},
+		{&githubMCPURL, "GITHUB_MCP_URL"},
+		{&gitHostURL, "GIT_HOST_URL"},
+		{&orchestratorURL, "ORCHESTRATOR_URL"},
+		{&eventStream, "NATS_STREAM"},
+		{&githubEventStream, "GITHUB_NATS_STREAM"},
+		{&natsURL, "NATS_URL"},
+		{&seedFile, "CONNECTOR_SEED_FILE"},
+		{&listenAddr, "CONNECTORS_ADDR"},
+	}); loadErr != nil {
+		return loadErr
+	}
+	kube, err := newKubeClient(kubeAPIURL, cfg.podNamespace, kubeTokenFile)
 	if err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 30 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	s := newService(&cfg, log, client, kube)
-	s.blobs = blobClient{base: strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"), http: client}
-	s.registry = strings.TrimRight(env("AGENT_REGISTRY_URL", "http://agent-registry:8080"), "/")
-	s.skillRegistry = strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/")
-	s.githubAPI = strings.TrimRight(env("GITHUB_API_URL", "https://api.github.com"), "/")
-	s.githubWebURL = strings.TrimRight(env("GITHUB_WEB_URL", "https://github.com"), "/")
+	s.blobs = blobClient{base: strings.TrimRight(blobstoreURL, "/"), http: client}
+	s.registry = strings.TrimRight(registryURL, "/")
+	s.skillRegistry = strings.TrimRight(skillRegistryURL, "/")
+	s.githubAPI = strings.TrimRight(githubAPI, "/")
+	s.githubWebURL = strings.TrimRight(githubWebURL, "/")
 	s.githubGitBase = strings.TrimRight(os.Getenv("GITHUB_GIT_BASE_URL"), "/")
-	s.githubMCPURL = env("GITHUB_MCP_URL", "http://github-mcp:8082/mcp")
-	s.gitHostURL = strings.TrimRight(os.Getenv("GIT_HOST_URL"), "/")
-	s.orchestratorURL = strings.TrimRight(env("ORCHESTRATOR_URL", "http://orchestrator:8080"), "/")
-	s.eventStream = env("NATS_STREAM", "FACTORY_WORKFLOW_EVENTS")
-	s.githubEventStream = env("GITHUB_NATS_STREAM", "GITHUB_EVENTS")
+	s.githubMCPURL = githubMCPURL
+	s.gitHostURL = strings.TrimRight(gitHostURL, "/")
+	s.orchestratorURL = strings.TrimRight(orchestratorURL, "/")
+	s.eventStream = eventStream
+	s.githubEventStream = githubEventStream
 	app, err := loadGitHubAppFromEnv(s.githubAPI, client, s.now, cfg.githubTokenRefreshSkew)
 	if err != nil {
 		return fmt.Errorf("loading GitHub App configuration: %w", err)
@@ -154,7 +185,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	nc, err := nats.Connect(env("NATS_URL", nats.DefaultURL), natsOpts...)
+	nc, err := nats.Connect(natsURL, natsOpts...)
 	if err != nil {
 		return fmt.Errorf("connecting to JetStream: %w", err)
 	}
@@ -170,7 +201,7 @@ func run() error {
 	if streamErr := ensureGitHubEventStream(ctx, s.js, s.githubEventStream, log); streamErr != nil {
 		return streamErr
 	}
-	seedRepositories, err := readRepositorySeeds(env("CONNECTOR_SEED_FILE", "/seed/repositories.json"), runtimeConfig.DevPodDefaultTimeoutSeconds, runtimeConfig.DevPodDefaultTimeoutMode)
+	seedRepositories, err := readRepositorySeeds(seedFile, runtimeConfig.DevPodDefaultTimeoutSeconds, runtimeConfig.DevPodDefaultTimeoutMode)
 	if err != nil {
 		return fmt.Errorf("reading repository seeds: %w", err)
 	}
@@ -184,7 +215,7 @@ func run() error {
 		go s.seedUntilDone(ctx, seedRepositories)
 	}
 
-	server := &http.Server{Addr: env("CONNECTORS_ADDR", ":8080"), Handler: otelhttp.NewHandler(s.routes(), "connectors"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "connectors"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { log.Info("connectors listening", "address", server.Addr); done <- server.ListenAndServe() }()
 	select {
@@ -252,20 +283,7 @@ func newService(cfg *config, log *slog.Logger, client *http.Client, kube cluster
 }
 
 func configFromEnv(runtime *connectorRuntimeConfig) config {
-	factory := os.Getenv("FACTORY_NAMESPACE")
-	if factory == "" {
-		if data, err := os.ReadFile(serviceAccountDir + "/namespace"); err == nil {
-			factory = strings.TrimSpace(string(data))
-		}
-	}
-	if factory == "" {
-		factory = "opensoftwarefactory"
-	}
 	return config{
-		podNamespace:                  env("DEVPOD_NAMESPACE", "opensoftwarefactory-devpods"),
-		factoryNamespace:              factory,
-		image:                         env("DEVPOD_IMAGE", "opensoftwarefactory-devpod:local"),
-		pullPolicy:                    env("DEVPOD_IMAGE_PULL_POLICY", "Never"),
 		sweep:                         seconds("DEVPOD_SWEEP_SECONDS", 60),
 		idleOverride:                  seconds("DEVPOD_IDLE_SECONDS", 0),
 		holdTTL:                       seconds("DEVPOD_HOLD_SECONDS", 0),
@@ -281,6 +299,7 @@ func configFromEnv(runtime *connectorRuntimeConfig) config {
 		helperPort:                    runtime.HelperPort,
 		defaultTimeoutSeconds:         runtime.DevPodDefaultTimeoutSeconds,
 		defaultTimeoutMode:            runtime.DevPodDefaultTimeoutMode,
+		devPodLimits:                  runtime.DevPodLimits,
 		githubPollInterval:            time.Duration(runtime.GitHubPollIntervalSeconds) * time.Second,
 		githubAPITimeout:              time.Duration(runtime.GitHubAPITimeoutSeconds) * time.Second,
 		githubTokenRefreshSkew:        time.Duration(runtime.GitHubTokenRefreshSkewSeconds) * time.Second,
@@ -300,11 +319,27 @@ func positiveInt(k string, d int) int {
 	return d
 }
 
-func env(k, d string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
+type envBinding struct {
+	target *string
+	key    string
+}
+
+func loadRequiredEnv(bindings []envBinding) error {
+	for _, b := range bindings {
+		v, err := requiredEnv(b.key)
+		if err != nil {
+			return err
+		}
+		*b.target = v
 	}
-	return d
+	return nil
+}
+
+func requiredEnv(key string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v, nil
+	}
+	return "", fmt.Errorf("%s is required", key)
 }
 
 // seconds reads a number of seconds, which may have a fraction, from the environment.
@@ -428,7 +463,9 @@ func (s *service) fail(w http.ResponseWriter, status int, err error) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Warn("writing JSON response failed", "status", status, "error", err)
+	}
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, out any) error {

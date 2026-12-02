@@ -52,6 +52,8 @@ const (
 )
 
 // segmentPattern matches one segment of a name; a name is bounded by the configured depth.
+const agentsPrefix = "agents"
+
 var segmentPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func main() {
@@ -62,7 +64,7 @@ func main() {
 }
 
 func run() error {
-	prefix := flag.String("prefix", "agents", "blobstore prefix and URL path of the entries, such as agents or policies")
+	prefix := flag.String("prefix", agentsPrefix, "blobstore prefix and URL path of the entries, such as agents or policies")
 	files := flag.String("files", "systemprompt.md,agent.json", "comma-separated files every version must contain")
 	openFiles := flag.Bool("open-files", false, "allow additional text files below each version")
 	seed := flag.String("seed", "", "directory with <name>/<version>/<files> to store when missing")
@@ -77,7 +79,26 @@ func run() error {
 		return fmt.Errorf("prefix %q must be lowercase letters, digits, and dashes", *prefix)
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	shutdownTelemetry, err := initTelemetry(context.Background(), env("OTEL_SERVICE_NAME", "registry"))
+	serviceName, err := requiredEnv("OTEL_SERVICE_NAME")
+	if err != nil {
+		return err
+	}
+	blobstoreURL, err := requiredEnv("BLOBSTORE_URL")
+	if err != nil {
+		return err
+	}
+	var policiesURL, skillsURL string
+	if *prefix == agentsPrefix {
+		policiesURL, err = requiredEnv("POLICY_REGISTRY_URL")
+		if err != nil {
+			return err
+		}
+		skillsURL, err = requiredEnv("SKILL_REGISTRY_URL")
+		if err != nil {
+			return err
+		}
+	}
+	shutdownTelemetry, err := initTelemetry(context.Background(), serviceName)
 	if err != nil {
 		return fmt.Errorf("initializing telemetry: %w", err)
 	}
@@ -94,9 +115,9 @@ func run() error {
 		prefix:         *prefix,
 		files:          strings.Split(*files, ","),
 		openFiles:      *openFiles,
-		blobs:          blobClient{base: strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"), client: tracedHTTP},
-		policiesURL:    strings.TrimRight(env("POLICY_REGISTRY_URL", "http://policy-registry:8080"), "/"),
-		skillsURL:      strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/"),
+		blobs:          blobClient{base: strings.TrimRight(blobstoreURL, "/"), client: tracedHTTP},
+		policiesURL:    strings.TrimRight(policiesURL, "/"),
+		skillsURL:      strings.TrimRight(skillsURL, "/"),
 		http:           tracedHTTP,
 		logger:         logger,
 	}
@@ -432,7 +453,7 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	if r.prefix == "agents" {
+	if r.prefix == agentsPrefix {
 		if settingsErr := validateModelSettings(files["agent.json"]); settingsErr != nil {
 			writeError(w, http.StatusUnprocessableEntity, settingsErr.Error())
 			return
@@ -506,7 +527,12 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 	}
 	var last int
 	if len(versions) > 0 {
-		last, _ = versionNumber(versions[len(versions)-1].Version)
+		n, valid := versionNumber(versions[len(versions)-1].Version)
+		if !valid {
+			r.fail(w, fmt.Errorf("invalid stored version %q", versions[len(versions)-1].Version))
+			return
+		}
+		last = n
 	}
 	if r.openFiles {
 		l, listErr := r.blobs.list(req.Context(), r.prefix+"/"+name)
@@ -678,25 +704,15 @@ func (r *registry) validateSkillReferences(ctx context.Context, agentJSON []byte
 			parts[i] = url.PathEscape(parts[i])
 		}
 		endpoint := r.skillsURL + "/skills/" + strings.Join(parts, "/") + "/" + version
-		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, endpoint, http.NoBody)
+		status, err := r.fetchStatus(ctx, endpoint)
 		if err != nil {
-			cancel()
 			return err
 		}
-		resp, err := r.http.Do(req)
-		if err != nil {
-			cancel()
-			return err
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-		cancel()
-		if resp.StatusCode == http.StatusNotFound {
+		if status == http.StatusNotFound {
 			return &skillValidationError{status: http.StatusUnprocessableEntity, text: fmt.Sprintf("skill %q does not exist", reference)}
 		}
-		if resp.StatusCode/100 != 2 {
-			return fmt.Errorf("skill registry GET %s: %s", endpoint, resp.Status)
+		if status/100 != 2 {
+			return fmt.Errorf("skill registry GET %s: status %d", endpoint, status)
 		}
 	}
 	return nil
@@ -718,28 +734,36 @@ func (r *registry) validatePolicyReferences(ctx context.Context, prompt string) 
 			parts[i] = url.PathEscape(parts[i])
 		}
 		endpoint := r.policiesURL + "/policies/" + strings.Join(parts, "/") + "/latest"
-		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, endpoint, http.NoBody)
+		status, err := r.fetchStatus(ctx, endpoint)
 		if err != nil {
-			cancel()
 			return err
 		}
-		resp, err := r.http.Do(req)
-		if err != nil {
-			cancel()
-			return err
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-		cancel()
-		if resp.StatusCode == http.StatusNotFound {
+		if status == http.StatusNotFound {
 			return &policyValidationError{status: http.StatusUnprocessableEntity, text: fmt.Sprintf("required policy %q does not exist", token.id)}
 		}
-		if resp.StatusCode/100 != 2 {
-			return fmt.Errorf("policy registry GET %s: %s", endpoint, resp.Status)
+		if status/100 != 2 {
+			return fmt.Errorf("policy registry GET %s: status %d", endpoint, status)
 		}
 	}
 	return nil
+}
+
+func (r *registry) fetchStatus(ctx context.Context, endpoint string) (_ int, err error) {
+	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, endpoint, http.NoBody)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = closeAfter(err, resp.Body) }()
+	if _, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)); err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
 }
 
 // encodeFiles checks that every configured file is present and returns the
@@ -970,9 +994,14 @@ func (r *registry) versions(ctx context.Context, name string) ([]Version, error)
 	if err != nil {
 		return nil, err
 	}
-	var out []Version
+	type numberedVersion struct {
+		Version
+		num int
+	}
+	var numbered []numberedVersion
 	for _, d := range l.Directories {
-		if _, ok := versionNumber(d); !ok {
+		num, ok := versionNumber(d)
+		if !ok {
 			continue
 		}
 		files, err := r.blobs.list(ctx, r.prefix+"/"+name+"/"+d)
@@ -984,16 +1013,21 @@ func (r *registry) versions(ctx context.Context, name string) ([]Version, error)
 		}
 		for _, meta := range files.Objects {
 			if !r.openFiles || strings.HasSuffix(meta.ID, "/"+r.files[0]) {
-				out = append(out, Version{Version: d, Created: meta.Created, Creator: meta.Creator})
+				numbered = append(numbered, numberedVersion{
+					Version: Version{Version: d, Created: meta.Created, Creator: meta.Creator},
+					num:     num,
+				})
 				break
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, _ := versionNumber(out[i].Version)
-		b, _ := versionNumber(out[j].Version)
-		return a < b
+	sort.Slice(numbered, func(i, j int) bool {
+		return numbered[i].num < numbered[j].num
 	})
+	out := make([]Version, 0, len(numbered))
+	for _, v := range numbered {
+		out = append(out, v.Version)
+	}
 	return out, nil
 }
 
@@ -1018,7 +1052,10 @@ func (r *registry) read(ctx context.Context, name, version string) (Content, err
 			c.Files[f] = json.RawMessage(data)
 			continue
 		}
-		text, _ := json.Marshal(string(data))
+		text, err := json.Marshal(string(data))
+		if err != nil {
+			return Content{}, err
+		}
 		c.Files[f] = text
 	}
 	return c, nil
@@ -1209,7 +1246,7 @@ func (r *registry) seedVersion(ctx context.Context, dir, name, version string) (
 			return fmt.Errorf("seed %s/%s: %w", name, version, skillErr)
 		}
 	}
-	if r.prefix == "agents" {
+	if r.prefix == agentsPrefix {
 		if timeoutErr := validateTimeoutSeconds(files["agent.json"]); timeoutErr != nil {
 			return fmt.Errorf("seed %s/%s: %w", name, version, timeoutErr)
 		}
@@ -1253,18 +1290,20 @@ func versionNumber(v string) (int, bool) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("writing JSON response", "error", err)
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+func requiredEnv(key string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v, nil
 	}
-	return fallback
+	return "", fmt.Errorf("%s is required", key)
 }
 
 // blobClient talks to the blobstore service.
@@ -1304,10 +1343,19 @@ func (b blobClient) get(ctx context.Context, id string) ([]byte, objectMeta, err
 	err := b.do(ctx, http.MethodGet, "/blobs/"+id, nil, "", func(resp *http.Response) error {
 		var err error
 		data, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
 		meta.Creator = resp.Header.Get("X-Creator")
 		meta.TraceID = resp.Header.Get("X-Trace-Id")
-		meta.Created, _ = time.Parse(time.RFC3339Nano, resp.Header.Get("X-Created"))
-		return err
+		if rawCreated := resp.Header.Get("X-Created"); rawCreated != "" {
+			created, parseErr := time.Parse(time.RFC3339Nano, rawCreated)
+			if parseErr != nil {
+				return fmt.Errorf("parsing X-Created header %q: %w", rawCreated, parseErr)
+			}
+			meta.Created = created
+		}
+		return nil
 	})
 	return data, meta, err
 }

@@ -80,14 +80,11 @@ func TestInitTelemetry(t *testing.T) {
 		otel.SetTextMapPropagator(previousPropagator)
 	})
 
-	t.Run("disabled when endpoint unset", func(t *testing.T) {
+	t.Run("fails when endpoint unset", func(t *testing.T) {
 		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 		shutdown, err := initTelemetry(t.Context(), "blobstore")
-		if err != nil {
-			t.Fatalf("initTelemetry: %v", err)
-		}
-		if err := shutdown(t.Context()); err != nil {
-			t.Fatalf("shutdown: %v", err)
+		if err == nil || shutdown != nil {
+			t.Fatalf("expected error for empty endpoint, got err=%v shutdownNil=%v", err, shutdown == nil)
 		}
 	})
 

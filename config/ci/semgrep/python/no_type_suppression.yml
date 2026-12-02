@@ -11,9 +11,13 @@ rules:
     pattern-regex: '(?m)#\s*type:\s*ignore(\[[^\]]*\])?'
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: python.no-mypy-ignore-errors
     languages: [python]
@@ -26,9 +30,13 @@ rules:
     pattern-regex: '(?m)^\s*#\s*mypy:\s*ignore-errors\b'
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: python.no-mypy-disable-error-code
     languages: [python]
@@ -41,9 +49,13 @@ rules:
     pattern-regex: '(?m)^\s*#\s*mypy:\s*disable-error-code\s*='
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: python.no-pyright-ignore
     languages: [python]
@@ -56,6 +68,10 @@ rules:
     pattern-regex: '(?m)(^\s*#\s*pyright:\s*ignore\b|#\s*pyright:\s*ignore\b)'
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"

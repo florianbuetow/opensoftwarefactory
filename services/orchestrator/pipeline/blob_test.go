@@ -19,22 +19,32 @@ func (e errCloser) Close() error { return e.err }
 
 func TestNewHTTPStoreAndConnectorsFromEnv(t *testing.T) {
 	t.Setenv("BLOB_URL", "")
-	if s := NewHTTPStoreFromEnv(); s.BaseURL != "http://blobstore:8080/blobs" || s.Client != http.DefaultClient {
-		t.Fatalf("default store = %+v", s)
+	if _, err := NewHTTPStoreFromEnv(); err == nil {
+		t.Fatal("expected error for unset BLOB_URL")
 	}
 	t.Setenv("BLOB_URL", "http://custom:9000/blobs/")
-	if s := NewHTTPStoreFromEnv(); s.BaseURL != "http://custom:9000/blobs" {
-		t.Fatalf("custom store = %+v", s)
+	if s, err := NewHTTPStoreFromEnv(); err != nil || s.BaseURL != "http://custom:9000/blobs" || s.Client != http.DefaultClient {
+		t.Fatalf("custom store = (%+v, %v)", s, err)
 	}
 
 	t.Setenv("CONNECTORS_URL", "")
-	if c := NewHTTPConnectorsFromEnv(nil, 123); c.BaseURL != "http://connectors:8080" || c.Client != http.DefaultClient || c.MaxBodyBytes != 123 {
-		t.Fatalf("default connectors = %+v", c)
+	if _, err := NewHTTPConnectorsFromEnv(nil, 123); err == nil {
+		t.Fatal("expected error for unset CONNECTORS_URL")
 	}
 	t.Setenv("CONNECTORS_URL", "http://conn:9090/")
 	customClient := &http.Client{}
-	if c := NewHTTPConnectorsFromEnv(customClient, 456); c.BaseURL != "http://conn:9090" || c.Client != customClient || c.MaxBodyBytes != 456 {
-		t.Fatalf("custom connectors = %+v", c)
+	if c, err := NewHTTPConnectorsFromEnv(customClient, 456); err != nil || c.BaseURL != "http://conn:9090" || c.Client != customClient || c.MaxBodyBytes != 456 {
+		t.Fatalf("custom connectors = (%+v, %v)", c, err)
+	}
+
+	t.Setenv("TEMPORAL_ADDRESS", "")
+	if _, err := Dial(); err == nil {
+		t.Fatal("expected error for unset TEMPORAL_ADDRESS")
+	}
+	t.Setenv("TEMPORAL_ADDRESS", "127.0.0.1:7233")
+	t.Setenv("TEMPORAL_NAMESPACE", "")
+	if _, err := Dial(); err == nil {
+		t.Fatal("expected error for unset TEMPORAL_NAMESPACE")
 	}
 
 	if got := RoundName("step", 2); got != "step.round-2" {

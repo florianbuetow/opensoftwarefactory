@@ -164,12 +164,13 @@ func TestOpenDBOnDiskAndHelpers(t *testing.T) {
 	if r, ok := parseDecimal("0.00"); !ok || decimalString(r) != "0" {
 		t.Fatalf("decimalString(0.00) = %v %v", r, ok)
 	}
-	if got := env("SQLDB_UNSET_TEST_VAR", "fallback"); got != "fallback" {
-		t.Fatalf("env fallback = %q", got)
+	t.Setenv("SQLDB_UNSET_TEST_VAR", "")
+	if _, err := requiredEnv("SQLDB_UNSET_TEST_VAR"); err == nil {
+		t.Fatal("expected error for unset requiredEnv")
 	}
 	t.Setenv("SQLDB_SET_TEST_VAR", "val")
-	if got := env("SQLDB_SET_TEST_VAR", "fallback"); got != "val" {
-		t.Fatalf("env set = %q", got)
+	if got, err := requiredEnv("SQLDB_SET_TEST_VAR"); err != nil || got != "val" {
+		t.Fatalf("requiredEnv set = (%q, %v)", got, err)
 	}
 }
 

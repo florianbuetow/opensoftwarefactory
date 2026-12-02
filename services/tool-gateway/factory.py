@@ -17,6 +17,18 @@ TRACE_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 TIMEOUT = 10.0
 
 
+CONFIG_KEYS = (
+    "max_name_depth",
+    "watch_interval_seconds",
+    "max_error_text",
+    "search_seconds",
+    "max_message_text",
+    "max_pull_limit",
+    "max_search_matches",
+    "max_match_text",
+)
+
+
 def _parse_config_line(raw_line: str, lineno: int) -> tuple[str, int] | None:
     line = raw_line.split("#", 1)[0].strip()
     if not line:
@@ -24,7 +36,7 @@ def _parse_config_line(raw_line: str, lineno: int) -> tuple[str, int] | None:
     if ":" not in line:
         raise ValueError(f"invalid tool-gateway config line {lineno}: {raw_line!r}")
     key, raw_value = (part.strip() for part in line.split(":", 1))
-    if key != "max_name_depth":
+    if key not in CONFIG_KEYS:
         raise ValueError(f"unknown tool-gateway configuration key {key!r}")
     try:
         parsed = int(raw_value, 10)
@@ -35,11 +47,9 @@ def _parse_config_line(raw_line: str, lineno: int) -> tuple[str, int] | None:
     return key, parsed
 
 
-def load_config(path: str | Path | None = None) -> dict[str, int]:
+def load_config(path: str | Path) -> dict[str, int]:
     """Load and validate the tool-gateway YAML configuration file."""
-    raw_path = str(path) if path is not None else os.environ.get("CONFIG_PATH", "").strip()
-    if not raw_path:
-        raise ValueError("CONFIG_PATH is required")
+    raw_path = str(path)
     try:
         text = Path(raw_path).read_text(encoding="utf-8")
     except OSError as exc:
@@ -53,14 +63,25 @@ def load_config(path: str | Path | None = None) -> dict[str, int]:
         if key in values:
             raise ValueError(f"duplicate tool-gateway configuration key {key!r}")
         values[key] = parsed
-    if "max_name_depth" not in values:
-        raise ValueError("required tool-gateway configuration key 'max_name_depth' is missing")
+    for key in CONFIG_KEYS:
+        if key not in values:
+            raise ValueError(f"required tool-gateway configuration key {key!r} is missing")
     return values
 
 
-def max_name_depth(path: str | Path | None = None) -> int:
+def load_env_config() -> dict[str, int]:
+    """Load and validate the tool-gateway YAML configuration referenced by CONFIG_PATH."""
+    return load_config(required_env("CONFIG_PATH"))
+
+
+def config_int(key: str) -> int:
+    """Return one required positive integer value from the tool-gateway configuration."""
+    return load_env_config()[key]
+
+
+def max_name_depth() -> int:
     """Return the configured maximum slash-separated name depth."""
-    return load_config(path)["max_name_depth"]
+    return config_int("max_name_depth")
 
 
 class NotFoundError(LookupError):
@@ -113,8 +134,8 @@ def _raise_for_write(response: httpx.Response, what: str) -> None:
         raise RuntimeError(f"{what}: HTTP {response.status_code}: {_error_message(response)}")
 
 
-def _check_registry_name(name: object, kind: str, depth: int | None = None) -> str:
-    limit = max_name_depth() if depth is None else depth
+def _check_registry_name(name: object, kind: str) -> str:
+    limit = max_name_depth()
     err = f"invalid {kind} name {name!r}: use up to {limit} lowercase segments of letters, digits, and dashes separated by /"
     if not isinstance(name, str) or not name or "\n" in name:
         raise ValueError(err)
@@ -132,8 +153,8 @@ def _check_registry_version(version: object) -> str:
     return version
 
 
-def _check_workflow_name(name: object, depth: int | None = None) -> str:
-    limit = max_name_depth() if depth is None else depth
+def _check_workflow_name(name: object) -> str:
+    limit = max_name_depth()
     if not isinstance(name, str) or not name or "\n" in name:
         raise ValueError(f"invalid workflow name {name!r}: use up to {limit} segments of letters, digits, and dashes separated by /")
     parts = name.split("/")
@@ -157,7 +178,7 @@ def _check_trace_id(trace_id: object) -> str:
 class Blobstore:
     """The blobstore service, which keeps artifacts as text under slash-separated IDs."""
 
-    def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
 
     def get(self, object_id: str) -> str:
@@ -166,13 +187,13 @@ class Blobstore:
         _raise_for_status(response, f"object {object_id!r}")
         return response.text
 
-    def put(self, object_id: str, content: str, creator: str, trace_id: str = "") -> None:
+    def put(self, object_id: str, content: str, creator: str, trace_id: str) -> None:
         """Store content under object_id with its creator and trace ID as metadata."""
         headers = {"X-Creator": creator, "X-Trace-Id": trace_id}
         response = self.client.put(f"/blobs/{_check_id(object_id)}", content=content.encode(), headers=headers)
         _raise_for_status(response, f"object {object_id!r}")
 
-    def list(self, prefix: str = "") -> dict[str, Any]:
+    def list(self, prefix: str) -> dict[str, Any]:
         """Return the immediate children of a prefix; NotFoundError if it does not exist."""
         prefix = prefix.strip("/")
         if prefix:
@@ -193,10 +214,10 @@ class Blobstore:
 class PolicyRegistry:
     """The policy registry service, which keeps versioned policies."""
 
-    def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
 
-    def get(self, policy_id: str, version: str = "latest") -> dict[str, Any]:
+    def fetch(self, policy_id: str, version: str) -> dict[str, Any]:
         """Return {"name","version","created","creator","files":{"policy.md": ...}}."""
         if not SEGMENT.match(policy_id) or not SEGMENT.match(version):
             raise ValueError(f"invalid policy id or version: {policy_id!r} {version!r}")
@@ -212,7 +233,7 @@ class Connectors:
     # A command in a dev pod may run for ten minutes; the call must outlast it.
     TOOL_TIMEOUT = 660.0
 
-    def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=self.TOOL_TIMEOUT, transport=transport)
 
     def tool(self, pod: str, tool: str, args: dict[str, Any], agent: str, run: str) -> object:
@@ -257,10 +278,10 @@ class Connectors:
 class TraceEvidence:
     """Read-only, bounded access to execution evidence; never accepts arbitrary URLs or SQL."""
 
-    def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
 
-    def read(self, trace_id: str, execution_id: str, cursor: str = "", limit: int = 100) -> dict[str, Any]:
+    def read(self, trace_id: str, execution_id: str, cursor: str, limit: int) -> dict[str, Any]:
         """Return one page of the spans and artifact references of a workflow execution."""
         self._validate_scope(trace_id, execution_id)
         if not _is_int(limit) or not 1 <= limit <= 500:
@@ -308,7 +329,7 @@ class TraceEvidence:
 class VersionedRegistry:
     """Client for the versioned registry service (agents or skills)."""
 
-    def __init__(self, base_url: str, prefix: str, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, base_url: str, prefix: str, transport: httpx.BaseTransport | None) -> None:
         self.prefix = prefix
         self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
 
@@ -336,7 +357,7 @@ class VersionedRegistry:
 class Orchestrator:
     """Client for the orchestrator service's versioned workflow API."""
 
-    def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
 
     def _post_workflow(self, name: str, definition: object, params: dict[str, str]) -> dict[str, Any]:
@@ -407,7 +428,7 @@ class Orchestrator:
         result: dict[str, Any] = response.json()
         return result
 
-    def pull_team_messages(self, team: str, member: str, channel: str, limit: int = 10) -> dict[str, Any]:
+    def pull_team_messages(self, team: str, member: str, channel: str, limit: int) -> dict[str, Any]:
         """Pull and acknowledge unread messages for a member on one team channel."""
         checked_team = _check_id(team)
         try:
@@ -438,10 +459,10 @@ class Orchestrator:
     def shutdown_run(
         self,
         trace_id: str,
-        mode: str = "cooperative",
-        step: str = "",
-        reason: str = "",
-        requested_by: str = "",
+        mode: str,
+        step: str,
+        reason: str,
+        requested_by: str,
     ) -> dict[str, Any]:
         """Request cooperative or forced shutdown of a run or step."""
         path = f"/api/runs/{trace_id}/steps/{step}/shutdown" if step else f"/api/runs/{trace_id}/shutdown"
@@ -459,10 +480,18 @@ class Orchestrator:
         return result
 
 
-evidence = TraceEvidence(os.environ.get("EVALUATION_URL", "http://evaluation:8080"))
-blobstore = Blobstore(os.environ.get("BLOBSTORE_URL", "http://blobstore:8080"))
-policies = PolicyRegistry(os.environ.get("POLICY_REGISTRY_URL", "http://policy-registry:8080"))
-agents = VersionedRegistry(os.environ.get("AGENT_REGISTRY_URL", "http://agent-registry:8080"), "agents")
-skills = VersionedRegistry(os.environ.get("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "skills")
-orchestrator = Orchestrator(os.environ.get("ORCHESTRATOR_URL", "http://orchestrator:8080"))
-connectors = Connectors(os.environ.get("CONNECTORS_URL", "http://connectors:8080"))
+def required_env(name: str) -> str:
+    """Return the value of a required environment variable or raise ValueError."""
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        raise ValueError(f"{name} is required")
+    return value.strip()
+
+
+evidence = TraceEvidence(required_env("EVALUATION_URL"), None)
+blobstore = Blobstore(required_env("BLOBSTORE_URL"), None)
+policies = PolicyRegistry(required_env("POLICY_REGISTRY_URL"), None)
+agents = VersionedRegistry(required_env("AGENT_REGISTRY_URL"), "agents", None)
+skills = VersionedRegistry(required_env("SKILL_REGISTRY_URL"), "skills", None)
+orchestrator = Orchestrator(required_env("ORCHESTRATOR_URL"), None)
+connectors = Connectors(required_env("CONNECTORS_URL"), None)

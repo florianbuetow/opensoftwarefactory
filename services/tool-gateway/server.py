@@ -42,8 +42,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-WATCH_INTERVAL = 2.0
-
 
 def log(level: str, msg: str, **fields: object) -> None:
     """Print one JSON log line with the time, the level, the message and the given fields."""
@@ -58,9 +56,9 @@ def namespace_files(tools_dir: Path) -> list[Path]:
     return sorted(p for p in tools_dir.glob("*.py") if p.is_file() and not p.name.startswith("_"))
 
 
-def load_tools(path: Path, module_name: str | None = None) -> ModuleType | None:
+def load_tools(path: Path) -> ModuleType | None:
     """Import one tools file by path, or log the error and return None."""
-    name = module_name or f"tool_ns_{path.stem}"
+    name = f"tool_ns_{path.stem}"
     try:
         spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:
@@ -82,11 +80,6 @@ def public_functions(module: ModuleType) -> list[FunctionType]:
     ]
 
 
-# Long enough for a refusal that names the rule, the reason and what to do instead, with a
-# list of allowed commands.
-MAX_ERROR_TEXT = 2000
-
-
 def reporting_errors[**P](fn: Callable[P, Any]) -> Callable[P, Any]:
     """Wrap a tool so that the caller receives the message of the exception the tool raised.
 
@@ -99,6 +92,7 @@ def reporting_errors[**P](fn: Callable[P, Any]) -> Callable[P, Any]:
     the answer. Any other exception is logged with its traceback and answered
     with its type and first line.
     """
+    max_error_text = factory.config_int("max_error_text")
 
     def failed(exc: Exception) -> CallToolResult:
         if isinstance(exc, ValueError) and str(exc).strip():
@@ -108,7 +102,7 @@ def reporting_errors[**P](fn: Callable[P, Any]) -> Callable[P, Any]:
             message = f"{type(exc).__name__}: {exc}".strip().split("\n", 1)[0].removesuffix(":")
             log("ERROR", "tool failed", tool=fn.__name__, error=message, traceback=traceback.format_exc())
         if fn.__name__ not in ("read_skill", "run_skill_script"):
-            message = message[:MAX_ERROR_TEXT]
+            message = message[:max_error_text]
         return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
     if inspect.iscoroutinefunction(fn):
@@ -153,6 +147,7 @@ def _build_namespace(path: Path) -> tuple[str, MCPServer, bool]:
 
 def build_app(tools_dir: Path) -> Starlette:
     """Return the ASGI app serving every namespace file in tools_dir."""
+    bind_host = factory.required_env("BIND_HOST")
     files = namespace_files(tools_dir)
     subapps: list[Starlette] = []
     namespaces: list[str] = []
@@ -161,12 +156,12 @@ def build_app(tools_dir: Path) -> Starlette:
         ns, mcp, ns_ready = _build_namespace(path)
         all_ready = all_ready and ns_ready
         namespaces.append(ns)
-        # The server runs in a pod and must be reachable from other pods, so it listens on all interfaces.
+        # The server runs in a pod and must be reachable from other pods, so BIND_HOST configures its listen address.
         subapp = mcp.streamable_http_app(
             streamable_http_path=f"/mcp/{ns}",
             stateless_http=True,
             json_response=True,
-            host="0.0.0.0",  # nosec B104
+            host=bind_host,
         )
         subapps.append(subapp)
 
@@ -212,9 +207,10 @@ def directory_snapshot(tools_dir: Path) -> dict[str, float | None]:
 
 def watch(tools_dir: Path) -> None:
     """Exit the process with code 0 once any namespace file is added, removed, or changed."""
+    interval = float(factory.config_int("watch_interval_seconds"))
     initial = directory_snapshot(tools_dir)
     while True:
-        time.sleep(WATCH_INTERVAL)
+        time.sleep(interval)
         if directory_snapshot(tools_dir) != initial:
             log("INFO", "tools directory changed, exiting for restart", path=str(tools_dir))
             os._exit(0)
@@ -222,13 +218,14 @@ def watch(tools_dir: Path) -> None:
 
 def main() -> None:
     """Serve all namespace files in TOOLS_DIR on PORT and exit for a restart when they change."""
-    factory.load_config()
-    tools_dir = Path(os.environ.get("TOOLS_DIR", "/tools"))
-    port = int(os.environ.get("PORT", "8080"))
+    factory.load_env_config()
+    bind_host = factory.required_env("BIND_HOST")
+    tools_dir = Path(factory.required_env("TOOLS_DIR"))
+    port = int(factory.required_env("PORT"))
     app = build_app(tools_dir)
     threading.Thread(target=watch, args=(tools_dir,), daemon=True).start()
-    log("INFO", "tool gateway listening", address=f"0.0.0.0:{port}", tools_dir=str(tools_dir))
-    uvicorn.run(app, host="0.0.0.0", port=port, access_log=False, log_level="warning")  # nosec B104
+    log("INFO", "tool gateway listening", address=f"{bind_host}:{port}", tools_dir=str(tools_dir))
+    uvicorn.run(app, host=bind_host, port=port, access_log=False, log_level="warning")
 
 
 if __name__ == "__main__":

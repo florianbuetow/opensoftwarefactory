@@ -15,6 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dir = await mkdtemp(path.join(tmpdir(), "factory-github-"));
 const children = [];
 const servers = [];
+let telemetryEndpoint = "";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function freePort() {
@@ -38,7 +39,7 @@ async function api(base, method, route, body, expected = 200, headers = {}) {
 }
 
 function launch(name, binary, args, env = {}) {
-  const child = spawn(binary, args, { env: { ...process.env, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(binary, args, { env: { ...process.env, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: telemetryEndpoint, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   child.output = "";
   child.label = name;
   for (const stream of [child.stdout, child.stderr]) {
@@ -86,6 +87,11 @@ async function until(fn, description) {
 }
 
 try {
+  const telemetryCollector = http.createServer((req, res) => { req.resume(); res.on("end", () => { res.writeHead(200); res.end(); }); });
+  await new Promise((resolve, reject) => { telemetryCollector.once("error", reject); telemetryCollector.listen(0, "127.0.0.1", resolve); });
+  servers.push(telemetryCollector);
+  telemetryEndpoint = `http://127.0.0.1:${telemetryCollector.address().port}/v1/traces`;
+
   const nats = process.env.NATS_SERVER_BIN || path.join(root, "scratch/measurements/bin/nats-server");
   await access(nats);
   let temporal = process.env.TEMPORAL_BIN;
@@ -276,14 +282,16 @@ try {
   const shared = {
     BLOBSTORE_URL: url("blobstore"), BLOB_URL: url("blobstore") + "/blobs", EVALUATION_URL: url("evaluation"),
     ORCHESTRATOR_URL: url("orchestrator"), AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
+    SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: "http://127.0.0.1:1",
+    CONNECTORS_URL: url("connectors"), AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: url("mcp-gateway"), TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`, TEMPORAL_NAMESPACE: "default",
-    NATS_URL: `nats://127.0.0.1:${ports.nats}`, NATS_USER: "fixture-publisher", NATS_PASSWORD: "fixture-publisher",
+    NATS_URL: `nats://127.0.0.1:${ports.nats}`, NATS_STREAM: "FACTORY_WORKFLOW_EVENTS", NATS_USER: "fixture-publisher", NATS_PASSWORD: "fixture-publisher",
   };
 
   await ready(launch("blobstore", path.join(dir, "blobstore"), ["-config", path.join(root, "infra/kubernetes/base/blobstore/config.yaml"), "-data", path.join(dir, "blobs"), "-addr", `127.0.0.1:${ports.blobstore}`], shared), url("blobstore") + "/healthz");
   await mkdir(path.join(dir, "state"));
-  await ready(launch("evaluation", path.join(dir, "evaluation"), ["-config", path.join(root, "infra/kubernetes/base/evaluation/config.yaml")], { ...shared, EVALUATION_ADDR: `127.0.0.1:${ports.evaluation}`, EVALUATION_LOCK_PATH: path.join(dir, "state/writer.lock"), OPENOBSERVE_CONFIG: path.join(dir, "absent.env"), OPENOBSERVE_URL: "http://127.0.0.1:1" }), url("evaluation") + "/healthz");
-  await ready(launch("registry", path.join(dir, "registry"), ["-config", path.join(root, "infra/kubernetes/base/registries/config.yaml"), "-addr", `127.0.0.1:${ports.registry}`], shared), url("registry") + "/healthz");
+  await ready(launch("evaluation", path.join(dir, "evaluation"), ["-config", path.join(root, "infra/kubernetes/base/evaluation/config.yaml")], { ...shared, EVALUATION_ADDR: `127.0.0.1:${ports.evaluation}`, EVALUATION_LOCK_PATH: path.join(dir, "state/writer.lock"), EVALUATION_PROJECTION_STREAM: "factory_measurements", OPENOBSERVE_CONFIG: path.join(dir, "absent.env"), OPENOBSERVE_URL: "http://127.0.0.1:1" }), url("evaluation") + "/healthz");
+  await ready(launch("registry", path.join(dir, "registry"), ["-config", path.join(root, "infra/kubernetes/base/registries/config.yaml"), "-addr", `127.0.0.1:${ports.registry}`], { ...shared, OTEL_SERVICE_NAME: "agent-registry" }), url("registry") + "/healthz");
   await writeFile(path.join(dir, "gateway.yaml"), JSON.stringify({
     telemetry: { queue_size: 512, batch_size: 128 }, usage_replay_limit: 100,
     transport: { max_idle_conns: 100, max_idle_conns_per_host: 16, disable_compression: true },
@@ -296,10 +304,14 @@ try {
   await ready(launch("agent", path.join(dir, "agent"), ["-config", path.join(root, "infra/kubernetes/base/agent/config.yaml")], { ...shared, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
   await ready(launch("connectors", path.join(dir, "connectors"), ["-config", path.join(root, "infra/kubernetes/base/connectors/config.yaml")], {
     ...shared, NATS_USER: "fixture-consumer", NATS_PASSWORD: "fixture-consumer",
+    GITHUB_NATS_STREAM: "GITHUB_EVENTS",
     CONNECTORS_ADDR: `127.0.0.1:${ports.connectors}`, CONNECTOR_SEED_FILE: path.join(dir, "no-seeds"),
     KUBERNETES_API_URL: url("fakeKube"), KUBERNETES_TOKEN_FILE: kubeTokenFile,
     GITHUB_API_URL: url("fakeGitHub"), GITHUB_WEB_URL: "https://github.com",
     GITHUB_GIT_BASE_URL: url("fakeGitHub"), GITHUB_MCP_URL: url("fakeMCP"),
+    GIT_HOST_URL: "http://127.0.0.1:1",
+    FACTORY_NAMESPACE: "opensoftwarefactory", DEVPOD_NAMESPACE: "opensoftwarefactory-devpods",
+    DEVPOD_IMAGE: "opensoftwarefactory-devpod:local", DEVPOD_IMAGE_PULL_POLICY: "Never",
     GITHUB_APP_ID: "12345", GITHUB_APP_SLUG: "factory-bot",
     GITHUB_APP_PRIVATE_KEY: privatePEM, GITHUB_WEBHOOK_SECRET: webhookSecret,
   }), url("connectors") + "/healthz");

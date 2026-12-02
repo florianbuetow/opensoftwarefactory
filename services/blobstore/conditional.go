@@ -331,8 +331,12 @@ func (s *store) replayTransaction(journalPath string, j *transactionJournal) err
 			s.dropTraceEntry(j.PreviousTrace, j.ID)
 			s.mu.Unlock()
 		}
-		pruneEmpty(filepath.Dir(object), s.objects)
-		pruneEmpty(filepath.Dir(metaPath), s.meta)
+		if err := pruneEmpty(filepath.Dir(object), s.objects); err != nil {
+			return err
+		}
+		if err := pruneEmpty(filepath.Dir(metaPath), s.meta); err != nil {
+			return err
+		}
 	}
 	if err := os.Remove(journalPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

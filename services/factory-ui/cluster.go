@@ -124,8 +124,11 @@ func (c *clusterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var status struct {
 			Message string `json:"message"`
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if json.Unmarshal(body, &status) != nil || status.Message == "" {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			c.logger.Warn("reading kubernetes error response", "path", resource, "error", err)
+			status.Message = resp.Status
+		} else if json.Unmarshal(body, &status) != nil || status.Message == "" {
 			status.Message = resp.Status
 		}
 		writeJSON(w, resp.StatusCode, map[string]string{"error": status.Message})
@@ -136,7 +139,9 @@ func (c *clusterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		c.logger.Error("streaming kubernetes response", "path", resource, "error", err)
+	}
 }
 
 // podNames returns the names of the pods Kubernetes lists in the namespace.

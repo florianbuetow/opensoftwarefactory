@@ -64,9 +64,13 @@ type HTTPStore struct {
 	BaseURL string
 }
 
-// NewHTTPStoreFromEnv uses BLOB_URL, defaulting to the in-cluster blobstore.
-func NewHTTPStoreFromEnv() HTTPStore {
-	return HTTPStore{BaseURL: strings.TrimRight(env("BLOB_URL", "http://blobstore:8080/blobs"), "/"), Client: http.DefaultClient}
+// NewHTTPStoreFromEnv uses BLOB_URL and fails fast when unset.
+func NewHTTPStoreFromEnv() (HTTPStore, error) {
+	baseURL, err := requiredEnv("BLOB_URL")
+	if err != nil {
+		return HTTPStore{}, err
+	}
+	return HTTPStore{BaseURL: strings.TrimRight(baseURL, "/"), Client: http.DefaultClient}, nil
 }
 
 // closeAfter closes c and adds a failed Close to the error the caller returns.
@@ -333,9 +337,9 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+func requiredEnv(key string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v, nil
 	}
-	return fallback
+	return "", fmt.Errorf("%s is required", key)
 }

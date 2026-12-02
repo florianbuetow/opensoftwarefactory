@@ -22,7 +22,6 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
-	"go.temporal.io/sdk/converter"
 )
 
 import "opensoftwarefactory/orchestrator/pipeline"
@@ -127,7 +126,15 @@ func connectNATS() (*nats.Conn, jetstream.JetStream, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	nc, err := nats.Connect(envString("NATS_URL", nats.DefaultURL), opts...)
+	natsURL, err := requiredEnv("NATS_URL")
+	if err != nil {
+		return nil, nil, err
+	}
+	streamName, err := requiredEnv("NATS_STREAM")
+	if err != nil {
+		return nil, nil, err
+	}
+	nc, err := nats.Connect(natsURL, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -138,7 +145,7 @@ func connectNATS() (*nats.Conn, jetstream.JetStream, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := ensureWorkflowEventStream(ctx, js, envString("NATS_STREAM", "FACTORY_WORKFLOW_EVENTS")); err != nil {
+	if err := ensureWorkflowEventStream(ctx, js, streamName); err != nil {
 		nc.Close()
 		return nil, nil, err
 	}
@@ -154,11 +161,11 @@ func workflowEventStreamConfig(name string) jetstream.StreamConfig {
 	return jetstream.StreamConfig{Name: name, Subjects: []string{workflowEventStartedSubject, workflowEventFinishedSubject}, Retention: jetstream.LimitsPolicy, Discard: jetstream.DiscardNew, Storage: jetstream.FileStorage, Replicas: 1, MaxConsumers: -1, MaxMsgs: -1, MaxBytes: -1, MaxMsgSize: -1}
 }
 
-func envString(key, fallback string) string {
+func requiredEnv(key string) (string, error) {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
+		return v, nil
 	}
-	return fallback
+	return "", fmt.Errorf("%s is required", key)
 }
 
 func (s *eventService) run(ctx context.Context) {
@@ -228,8 +235,14 @@ func (s *eventService) recoverRunStarts(ctx context.Context) error {
 		}
 		obligation.Run.ExecutionID = exec.GetRunId()
 		obligation.Metadata.ExecutionID = exec.GetRunId()
-		record, _ := json.MarshalIndent(obligation.Run, "", "  ")
-		metadata, _ := json.MarshalIndent(obligation.Metadata, "", "  ")
+		record, err := json.MarshalIndent(obligation.Run, "", "  ")
+		if err != nil {
+			return err
+		}
+		metadata, err := json.MarshalIndent(obligation.Metadata, "", "  ")
+		if err != nil {
+			return err
+		}
 		prefix := pipeline.RunPrefix(obligation.Run.TraceID)
 		err = s.store.Put(ctx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: obligation.Run.StartedBy, TraceID: obligation.Run.TraceID})
 		if err != nil {
@@ -252,9 +265,12 @@ func (s *eventService) recoverRunStarts(ctx context.Context) error {
 }
 
 func (s *eventService) acceptExecution(ctx context.Context, accepted *knownOpenExecution) error {
-	data, _ := json.MarshalIndent(accepted, "", "  ")
-	if _, err := s.store.PutIfAbsent(ctx, workflowOpenPrefix+"/"+accepted.ExecutionID+".json", data, pipeline.Meta{Creator: "orchestrator"}); err != nil && !errors.Is(err, pipeline.ErrPreconditionFailed) {
+	data, err := json.MarshalIndent(accepted, "", "  ")
+	if err != nil {
 		return err
+	}
+	if _, putErr := s.store.PutIfAbsent(ctx, workflowOpenPrefix+"/"+accepted.ExecutionID+".json", data, pipeline.Meta{Creator: "orchestrator"}); putErr != nil && !errors.Is(putErr, pipeline.ErrPreconditionFailed) {
+		return putErr
 	}
 	desc, err := s.temporal.DescribeWorkflowExecution(ctx, accepted.WorkflowID, accepted.ExecutionID)
 	if err != nil {
@@ -332,7 +348,10 @@ func (s *eventService) persistExecution(ctx context.Context, info *workflowpb.Wo
 	if err := s.persistExecutionIdentity(ctx, info); err != nil {
 		return err
 	}
-	events := eventsForExecution(info)
+	events, err := eventsForExecution(info)
+	if err != nil {
+		return err
+	}
 	for i := range events {
 		event := &events[i]
 		if rootBlockedEligible(event) {
@@ -359,7 +378,10 @@ func (s *eventService) persistExecution(ctx context.Context, info *workflowpb.Wo
 		} else if !errors.Is(publishedErr, pipeline.ErrNotFound) {
 			return publishedErr
 		}
-		data, _ := json.MarshalIndent(workflowEventPublication{Event: *event}, "", "  ")
+		data, err := json.MarshalIndent(workflowEventPublication{Event: *event}, "", "  ")
+		if err != nil {
+			return err
+		}
 		if _, err := s.store.PutIfAbsent(ctx, workflowEventPrefix+"/"+event.ID+".json", data, pipeline.Meta{Creator: "orchestrator"}); err != nil && !errors.Is(err, pipeline.ErrPreconditionFailed) {
 			return err
 		}
@@ -371,13 +393,18 @@ func (s *eventService) persistExecution(ctx context.Context, info *workflowpb.Wo
 }
 
 func (s *eventService) persistExecutionIdentity(ctx context.Context, info *workflowpb.WorkflowExecutionInfo) error {
-	events := eventsForExecution(info)
+	events, err := eventsForExecution(info)
+	if err != nil {
+		return err
+	}
 	if len(events) == 0 {
 		return nil
 	}
 	event := events[0]
 	prefix := ""
-	_ = converter.GetDefaultDataConverter().FromPayload(info.GetMemo().GetFields()["artifact_prefix"], &prefix)
+	if memoErr := decodeMemoField(info.GetMemo().GetFields(), "artifact_prefix", &prefix); memoErr != nil {
+		return memoErr
+	}
 	if prefix == "" {
 		prefix = pipeline.RunPrefix(event.TraceID)
 	}
@@ -389,7 +416,10 @@ func (s *eventService) persistExecutionIdentity(ctx context.Context, info *workf
 		record["closed_at"] = info.GetCloseTime().AsTime().Format(time.RFC3339Nano)
 		record["status"] = workflowOutcome(info.GetStatus())
 	}
-	data, _ := json.MarshalIndent(record, "", "  ")
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
 	return s.store.Put(ctx, workflowExecutionPrefix+"/"+event.ExecutionID+".json", data, pipeline.Meta{Creator: "orchestrator"})
 }
 
@@ -397,19 +427,23 @@ func rootBlockedEligible(event *WorkflowEvent) bool {
 	return event.Type == "workflow.finished" && event.Status == "completed" && event.ParentExecutionID == ""
 }
 
-func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) []WorkflowEvent {
+func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) ([]WorkflowEvent, error) {
 	exec := info.GetExecution()
 	if exec == nil || exec.GetRunId() == "" {
-		return nil
+		return nil, nil
 	}
 	workflowName, traceID := "", exec.GetWorkflowId()
 	version := 0
 	fields := info.GetMemo().GetFields()
-	_ = converter.GetDefaultDataConverter().FromPayload(fields["workflow"], &workflowName)
-	_ = converter.GetDefaultDataConverter().FromPayload(fields["workflow_version"], &version)
-	_ = converter.GetDefaultDataConverter().FromPayload(fields["trace_id"], &traceID)
+	if err := errors.Join(
+		decodeMemoField(fields, "workflow", &workflowName),
+		decodeMemoField(fields, "workflow_version", &version),
+		decodeMemoField(fields, "trace_id", &traceID),
+	); err != nil {
+		return nil, err
+	}
 	if workflowName == "" || version < 1 {
-		return nil
+		return nil, nil
 	}
 	parent := ""
 	if p := info.GetParentExecution(); p != nil {
@@ -433,7 +467,7 @@ func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) []WorkflowEvent 
 		finished.ID = workflowEventID(finished.ExecutionID, finished.Type)
 		out = append(out, finished)
 	}
-	return out
+	return out, nil
 }
 
 const (
@@ -474,8 +508,11 @@ func (s *eventService) persistExecutionMeasurement(ctx context.Context, info *wo
 		return receiptErr
 	}
 	delivery := executionMeasurementDelivery{Measurement: measurement}
-	data, _ := json.MarshalIndent(delivery, "", "  ")
-	_, err := s.store.PutIfAbsent(ctx, executionMeasurementPrefix+"/"+eventID+".json", data, pipeline.Meta{Creator: "orchestrator"})
+	data, err := json.MarshalIndent(delivery, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = s.store.PutIfAbsent(ctx, executionMeasurementPrefix+"/"+eventID+".json", data, pipeline.Meta{Creator: "orchestrator"})
 	if errors.Is(err, pipeline.ErrPreconditionFailed) {
 		return nil
 	}
@@ -483,8 +520,8 @@ func (s *eventService) persistExecutionMeasurement(ctx context.Context, info *wo
 }
 
 func executionMeasurementForInfo(info *workflowpb.WorkflowExecutionInfo) (map[string]any, bool) {
-	events := eventsForExecution(info)
-	if len(events) < 2 {
+	events, err := eventsForExecution(info)
+	if err != nil || len(events) < 2 {
 		return nil, false
 	}
 	event := events[len(events)-1]
@@ -533,7 +570,10 @@ func (s *eventService) deliverMeasurements(ctx context.Context) error {
 		} else if !errors.Is(receiptErr, pipeline.ErrNotFound) {
 			return receiptErr
 		}
-		payload, _ := json.Marshal(delivery.Measurement)
+		payload, err := json.Marshal(delivery.Measurement)
+		if err != nil {
+			return err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, base+"/api/measurements/"+url.PathEscape(measurementID), bytes.NewReader(payload))
 		if err != nil {
 			return err
@@ -551,9 +591,12 @@ func (s *eventService) deliverMeasurements(ctx context.Context) error {
 			}
 			return err
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, s.maxBodyBytes))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, s.maxBodyBytes))
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			return closeErr
+			return errors.Join(readErr, closeErr)
+		}
+		if readErr != nil {
+			return readErr
 		}
 		if resp.StatusCode == http.StatusPreconditionFailed {
 			matched, verifyErr := verifyStoredMeasurement(ctx, client, base, measurementID, delivery.Measurement, s.maxBodyBytes)
@@ -575,7 +618,10 @@ func (s *eventService) deliverMeasurements(ctx context.Context) error {
 }
 
 func (s *eventService) completeMeasurementDelivery(ctx context.Context, pendingID, measurementID string) error {
-	receipt, _ := json.MarshalIndent(map[string]any{"schema_version": 1, "measurement_id": measurementID, "delivered_at": time.Now().UTC().Format(time.RFC3339Nano)}, "", "  ")
+	receipt, err := json.MarshalIndent(map[string]any{"schema_version": 1, "measurement_id": measurementID, "delivered_at": time.Now().UTC().Format(time.RFC3339Nano)}, "", "  ")
+	if err != nil {
+		return err
+	}
 	if _, err := s.store.PutIfAbsent(ctx, executionMeasurementDeliveredPrefix+"/"+measurementID+".json", receipt, pipeline.Meta{Creator: "orchestrator"}); err != nil && !errors.Is(err, pipeline.ErrPreconditionFailed) {
 		return err
 	}
@@ -607,8 +653,13 @@ func verifyStoredMeasurement(ctx context.Context, client *http.Client, base, id 
 	if err != nil {
 		return false, err
 	}
-	encoded, _ := json.Marshal(expected)
-	_ = json.Unmarshal(encoded, &normalized)
+	encoded, err := json.Marshal(expected)
+	if err != nil {
+		return false, err
+	}
+	if unmarshalErr := json.Unmarshal(encoded, &normalized); unmarshalErr != nil {
+		return false, unmarshalErr
+	}
 	for key, want := range normalized {
 		if key == "occurred_at" {
 			equivalent, parseErr := equivalentVisibilityTimestamp(want, actual[key])
@@ -685,13 +736,19 @@ func (s *eventService) publishPending(ctx context.Context) error {
 		if event.Type == "workflow.started" {
 			subject = workflowEventStartedSubject
 		}
-		payload, _ := json.Marshal(event)
-		if _, err := s.js.Publish(ctx, subject, payload, jetstream.WithMsgID(event.ID)); err != nil {
+		payload, err := json.Marshal(event)
+		if err != nil {
 			return err
+		}
+		if _, pubErr := s.js.Publish(ctx, subject, payload, jetstream.WithMsgID(event.ID)); pubErr != nil {
+			return pubErr
 		}
 		now := time.Now().UTC()
 		publication.PublishedAt = &now
-		completed, _ := json.MarshalIndent(publication, "", "  ")
+		completed, err := json.MarshalIndent(publication, "", "  ")
+		if err != nil {
+			return err
+		}
 		if _, err := s.store.PutIfAbsent(ctx, publishedID, completed, pipeline.Meta{Creator: "orchestrator"}); err != nil && !errors.Is(err, pipeline.ErrPreconditionFailed) {
 			return err
 		}

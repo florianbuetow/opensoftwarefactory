@@ -146,7 +146,10 @@ func (s *service) backfillBatch(w http.ResponseWriter, r *http.Request) {
 			}
 			job.Error = e.Error()
 			job.UpdatedAt = time.Now().UTC()
-			_, _ = s.writeObject(r.Context(), backfillPrefix+"/"+job.ID+".json", job, object.Revision)
+			if _, writeErr := s.writeObject(r.Context(), backfillPrefix+"/"+job.ID+".json", job, object.Revision); writeErr != nil {
+				s.dependencyFailure(w, errors.Join(e, writeErr))
+				return
+			}
 			writeJSON(w, 200, map[string]any{"processed": 0, "created": created, "next_cursor": job.Cursor, "done": false, "status": job.Status, "error": job.Error})
 			return
 		}
@@ -158,7 +161,12 @@ func (s *service) backfillBatch(w http.ResponseWriter, r *http.Request) {
 	job.Error = ""
 	done := false
 	if end == len(job.RunIDs) {
-		done, _ = s.backfillGenerationComplete(r.Context(), job.Generation)
+		var compErr error
+		done, compErr = s.backfillGenerationComplete(r.Context(), job.Generation)
+		if compErr != nil {
+			s.dependencyFailure(w, compErr)
+			return
+		}
 		if done {
 			job.Status = jobComplete
 		} else {
@@ -219,7 +227,9 @@ func (s *service) backfillRun(ctx context.Context, runID string, generation int6
 			Finished string `json:"finished"`
 			Status   string `json:"status"`
 		}
-		_ = s.getJSON(ctx, s.blobs, "/blobs/runs/"+runID+"/metadata.json", &metadata)
+		if metaErr := s.getJSON(ctx, s.blobs, "/blobs/runs/"+runID+"/metadata.json", &metadata); metaErr != nil && !errors.Is(metaErr, errNotFound) {
+			return 0, metaErr
+		}
 		measurement := Measurement{SchemaVersion: 1, ID: hashID("legacy-execution", runID, run.ExecutionID), Kind: kindExecution, TraceID: runID, ExecutionID: run.ExecutionID, ParentExecutionID: run.ParentExecutionID, Workflow: run.Workflow, OccurredAt: run.Started, Status: statusMissing, Missing: []string{}}
 		if run.WorkflowVersion > 0 {
 			measurement.WorkflowVersion = &run.WorkflowVersion
@@ -354,17 +364,19 @@ func applyLegacyUsage(m *Measurement, raw json.RawMessage, aggregate bool) {
 }
 
 func (s *service) enqueueBackfillMeasurement(ctx context.Context, m *Measurement, generation int64) (int, error) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return 0, err
+	}
 	objectID := measurementObject(m.Kind, m.ID)
-	if existing, err := s.readObject(ctx, objectID); err == nil {
-		raw, _ := json.Marshal(m)
+	if existing, readErr := s.readObject(ctx, objectID); readErr == nil {
 		if jsonEquivalent(existing.Data, raw) {
 			return 0, nil
 		}
 		return 0, errPrecondition
-	} else if !errors.Is(err, errNotFound) {
-		return 0, err
+	} else if !errors.Is(readErr, errNotFound) {
+		return 0, readErr
 	}
-	raw, _ := json.Marshal(m)
 	op := mutationOperation{SchemaVersion: 1, ID: uuid.NewString(), ObjectID: objectID, MeasurementID: m.ID, ExpectedRevision: "*", Replacement: raw, AffectedHour: m.OccurredAt.UTC().Truncate(time.Hour), Generation: generation, Phase: opIntent, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	if _, err := s.writeObject(ctx, operationPrefix+"/"+op.ID+".json", op, "*"); err != nil {
 		return 0, err
@@ -427,7 +439,9 @@ func (s *service) resumeBackfills(ctx context.Context) error {
 				}
 				job.Error = runErr.Error()
 				job.UpdatedAt = time.Now().UTC()
-				_, _ = s.writeObject(ctx, id, job, object.Revision)
+				if _, writeErr := s.writeObject(ctx, id, job, object.Revision); writeErr != nil {
+					return errors.Join(runErr, writeErr)
+				}
 				return nil
 			}
 			created += n
@@ -438,10 +452,16 @@ func (s *service) resumeBackfills(ctx context.Context) error {
 		job.Error = ""
 		if end < len(job.RunIDs) {
 			job.Status = jobRunning
-		} else if complete, _ := s.backfillGenerationComplete(ctx, job.Generation); complete {
-			job.Status = jobComplete
 		} else {
-			job.Status = jobProjectionPending
+			complete, compErr := s.backfillGenerationComplete(ctx, job.Generation)
+			if compErr != nil {
+				return compErr
+			}
+			if complete {
+				job.Status = jobComplete
+			} else {
+				job.Status = jobProjectionPending
+			}
 		}
 		job.UpdatedAt = time.Now().UTC()
 		_, e = s.writeObject(ctx, id, job, object.Revision)

@@ -154,9 +154,12 @@ func (g gitHostProvider) call(ctx context.Context, method, path string, in, out 
 		var failure struct {
 			Error string `json:"error"`
 		}
-		_ = json.Unmarshal(data, &failure)
-		if failure.Error != "" {
+		if unmarshalErr := json.Unmarshal(data, &failure); unmarshalErr == nil && failure.Error != "" {
 			return fmt.Errorf("git-host answered %s: %s", resp.Status, failure.Error)
+		} else if unmarshalErr != nil {
+			if body := strings.TrimSpace(string(data)); body != "" {
+				return fmt.Errorf("git-host answered %s: %s", resp.Status, body)
+			}
 		}
 		return fmt.Errorf("git-host answered %s", resp.Status)
 	}
@@ -306,8 +309,13 @@ func (g githubProvider) call(ctx context.Context, repo *repository, method, path
 		var failure struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(data, &failure)
-		return fmt.Errorf("GitHub answered %s: %s", resp.Status, scrubSecret(failure.Message, token))
+		var msg string
+		if unmarshalErr := json.Unmarshal(data, &failure); unmarshalErr == nil {
+			msg = scrubSecret(failure.Message, token)
+		} else {
+			msg = scrubSecret(strings.TrimSpace(string(data)), token)
+		}
+		return fmt.Errorf("GitHub answered %s: %s", resp.Status, msg)
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -374,7 +382,15 @@ func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, er
 		if p.ReadOnly {
 			return nil, errors.New("refused: this dev pod is read-only, so pull requests cannot be opened. Use get_pull_request or comment_on_pull_request instead")
 		}
-		title, body := strings.TrimSpace(in.text("title")), in.text("body")
+		rawTitle, titleErr := in.text("title")
+		if titleErr != nil {
+			return nil, titleErr
+		}
+		title := strings.TrimSpace(rawTitle)
+		body, bodyErr := in.text("body")
+		if bodyErr != nil {
+			return nil, bodyErr
+		}
 		if title == "" {
 			return nil, errors.New("refused: create_pull_request needs a title. Pass a short title that says what the change does, and the description as body")
 		}
@@ -402,11 +418,21 @@ func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, er
 			return nil, errors.New("refused: update_pull_request needs a new title, a new body, or both")
 		}
 		pr := *p.PullRequest
-		if in.has("title") && strings.TrimSpace(in.text("title")) != "" {
-			pr.Title = strings.TrimSpace(in.text("title"))
+		if in.has("title") {
+			title, titleErr := in.text("title")
+			if titleErr != nil {
+				return nil, titleErr
+			}
+			if trimmed := strings.TrimSpace(title); trimmed != "" {
+				pr.Title = trimmed
+			}
 		}
 		if in.has("body") {
-			pr.Body = in.text("body")
+			body, bodyErr := in.text("body")
+			if bodyErr != nil {
+				return nil, bodyErr
+			}
+			pr.Body = body
 		}
 		if err = s.provider(repo).edit(ctx, repo, &pr); err != nil {
 			return nil, fmt.Errorf("update_pull_request failed: %v", err)
@@ -416,7 +442,11 @@ func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, er
 		if p.PullRequest == nil {
 			return nil, errors.New(noPullRequest)
 		}
-		body := strings.TrimSpace(in.text("body"))
+		rawBody, err := in.text("body")
+		if err != nil {
+			return nil, err
+		}
+		body := strings.TrimSpace(rawBody)
 		if body == "" {
 			return nil, errors.New("refused: comment_on_pull_request needs a body: the text of the comment")
 		}
@@ -622,7 +652,11 @@ func (s *service) decidePublishRequest(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, errors.New(`decision must be "approve" or "reject"`))
 		return
 	}
-	n, _ := strconv.Atoi(r.PathValue("n"))
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil {
+		s.fail(w, 400, errors.New("publish request number must be an integer"))
+		return
+	}
 	id := r.PathValue("id")
 	decisions.Lock()
 	defer decisions.Unlock()
@@ -639,8 +673,8 @@ func (s *service) decidePublishRequest(w http.ResponseWriter, r *http.Request) {
 			return statusError(404, "dev pod %s has no publish request %d", id, n)
 		})
 	}
-	if _, err := set(func(*publishRequest) {}); err != nil {
-		s.fail(w, 502, err)
+	if _, setErr := set(func(*publishRequest) {}); setErr != nil {
+		s.fail(w, 502, setErr)
 		return
 	}
 	if req.State != requestPending && req.State != requestApproved {
@@ -649,10 +683,10 @@ func (s *service) decidePublishRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	if !approve {
-		if _, err := set(func(q *publishRequest) {
+		if _, setErr := set(func(q *publishRequest) {
 			q.State, q.Comment, q.DecidedBy, q.Decided, q.Result = requestRejected, in.Comment, in.DecidedBy, &now, "Rejected."
-		}); err != nil {
-			s.fail(w, 502, err)
+		}); setErr != nil {
+			s.fail(w, 502, setErr)
 			return
 		}
 		writeJSON(w, 200, req)
@@ -667,7 +701,9 @@ func (s *service) decidePublishRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	outcome, err := s.publish(r.Context(), &p, &req)
 	if err != nil {
-		_, _ = set(func(q *publishRequest) { q.Result = "Failed: " + err.Error() })
+		if _, setErr := set(func(q *publishRequest) { q.Result = "Failed: " + err.Error() }); setErr != nil {
+			err = errors.Join(err, setErr)
+		}
 		writeJSON(w, 502, map[string]any{"error": err.Error(), "request": req})
 		return
 	}
@@ -694,7 +730,10 @@ func (s *service) publish(ctx context.Context, p *devPod, req *publishRequest) (
 		if req.Kind == publishPush {
 			return fmt.Sprintf("Pushed the branch %s to %s.", p.WorkBranch, repo.URL), nil
 		}
-		pushed, _ := s.pod(p.ID)
+		pushed, ok := s.pod(p.ID)
+		if !ok {
+			return "", statusError(404, "dev pod %s does not exist", p.ID)
+		}
 		current = &pushed
 	}
 	if current.PullRequest != nil {
@@ -703,7 +742,10 @@ func (s *service) publish(ctx context.Context, p *devPod, req *publishRequest) (
 	if _, err = s.createPullRequest(ctx, current, repo, req.Run, req.Agent, req.Title, req.Body); err != nil {
 		return "", err
 	}
-	created, _ := s.pod(p.ID)
+	created, ok := s.pod(p.ID)
+	if !ok {
+		return "", statusError(404, "dev pod %s does not exist", p.ID)
+	}
 	if created.PullRequest.URL != "" {
 		return "Pull request created: " + created.PullRequest.URL, nil
 	}

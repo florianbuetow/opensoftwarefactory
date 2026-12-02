@@ -22,24 +22,22 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from podhttp import JsonObject, RefusalError, required_env, serve, take_token, text_list  # noqa: E402
+from podhttp import JsonObject, RefusalError, required_env, required_int_env, serve, take_token, text_list
 
 WORKSPACE = os.path.realpath(required_env("DEVPOD_WORKSPACE"))
 CREDENTIAL_FILE = required_env("DEVPOD_CREDENTIAL_FILE")
 STATE_DIR = required_env("GITHELPER_STATE_DIR")
 HELPER_HOME = required_env("GITHELPER_HOME")
 PATH = required_env("PATH")
-WORK_UID = 1000
-GUARD_UID = 2000
-WORK_GID = 1000
-GIT_TIMEOUT = 300
-VIEW_LIMIT = 400000
+WORK_UID = required_int_env("GITHELPER_WORK_UID")
+GUARD_UID = required_int_env("GITHELPER_GUARD_UID")
+WORK_GID = required_int_env("GITHELPER_WORK_GID")
+GIT_TIMEOUT = required_int_env("GITHELPER_GIT_TIMEOUT_SECONDS")
+VIEW_LIMIT = required_int_env("GITHELPER_VIEW_LIMIT")
 READ_ONLY = ("log", "diff", "show", "ls-files", "rev-parse")
 DEFAULT_AUTHOR = ("Agent", "agent@opensoftwarefactory.local")
 
@@ -72,9 +70,7 @@ def can_demote() -> bool:
     return _can_demote
 
 
-def git_bytes(
-    args: Sequence[str], cwd: str, as_work: bool, config: Sequence[tuple[str, str]] = (), timeout: int = GIT_TIMEOUT
-) -> tuple[int, bytes, str]:
+def git_bytes(args: Sequence[str], cwd: str, as_work: bool, config: Sequence[tuple[str, str]], timeout: int) -> tuple[int, bytes, str]:
     """Run git. Returns (exit code, stdout as bytes, stderr). `config` is a list of (key, value)."""
     pairs = [("safe.directory", "*")] + list(config)
     env = {
@@ -116,12 +112,15 @@ def git_bytes(
     return done.returncode, done.stdout, done.stderr.decode("utf-8", errors="replace")
 
 
-def git(
-    args: Sequence[str], cwd: str, as_work: bool, config: Sequence[tuple[str, str]] = (), timeout: int = GIT_TIMEOUT
-) -> tuple[int, str, str]:
-    """Run git. Returns (exit code, stdout, stderr). `config` is a list of (key, value)."""
-    code, out, err = git_bytes(args, cwd, as_work, config, timeout)
+def git_with_config(args: Sequence[str], cwd: str, as_work: bool, config: Sequence[tuple[str, str]]) -> tuple[int, str, str]:
+    """Run git with explicit `-c` pairs. Returns (exit code, stdout, stderr)."""
+    code, out, err = git_bytes(args, cwd, as_work, config, GIT_TIMEOUT)
     return code, out.decode("utf-8", errors="replace"), err
+
+
+def git(args: Sequence[str], cwd: str, as_work: bool) -> tuple[int, str, str]:
+    """Run git without extra `-c` config pairs. Returns (exit code, stdout, stderr)."""
+    return git_with_config(args, cwd, as_work, ())
 
 
 def credential() -> str:
@@ -133,9 +132,10 @@ def credential() -> str:
         return ""
 
 
-def auth(url: str, token_override: str = "") -> tuple[list[tuple[str, str]], list[str]]:
+def auth(url: str, token_override: str) -> tuple[list[tuple[str, str]], list[str]]:
     """Config pairs that send the credential to the host of `url` only, and the texts to hide."""
-    token = token_override.strip() or credential()
+    override = token_override.strip()
+    token = override if override else credential()
     parts = urlsplit(url)
     if not token or parts.scheme not in ("http", "https"):
         return [], []
@@ -161,7 +161,7 @@ def last_line(text: str) -> str:
 # ---------------------------------------------------------------- checks on input
 
 
-def text_field(body: JsonObject, name: str, required: bool = True) -> str:
+def text_field(body: JsonObject, name: str, required: bool) -> str:
     """The text of the field `name`; '' when an optional field is missing."""
     value = body.get(name)
     if value is None or value == "":
@@ -267,7 +267,7 @@ def empty_workspace() -> None:
 # ---------------------------------------------------------------- /clone
 
 
-def resolve_source_commit(source: str, source_commit: str, target_ref: str = "HEAD") -> tuple[str | None, str | None]:
+def resolve_source_commit(source: str, source_commit: str, target_ref: str) -> tuple[str | None, str | None]:
     """Resolve `source_commit` to a commit SHA and verify it belongs to `target_ref`."""
     code, resolved_out, _ = git(["rev-parse", "--verify", "--quiet", f"{source_commit}^{{commit}}"], WORKSPACE, as_work=True)
     resolved = resolved_out.strip()
@@ -279,18 +279,24 @@ def resolve_source_commit(source: str, source_commit: str, target_ref: str = "HE
     return resolved, None
 
 
-def existing_clone_result(url: str, source: str, source_commit: str, work: str, read_only: bool = False, pr_number: int = 0) -> JsonObject:
+def existing_clone_result(url: str, source: str, source_commit: str, work: str, read_only: bool, pr_number: int) -> JsonObject:
     """Return existing start_commit if the cloned repository matches, else refuse."""
     state = load_state()
     code, head, _ = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
+    raw_state_ro = state.get("read_only")
+    raw_state_pr = state.get("pr_number")
+    raw_state_commit = state.get("source_commit")
+    state_ro = bool(raw_state_ro) if raw_state_ro is not None else False
+    state_pr = int(raw_state_pr) if raw_state_pr is not None else 0
+    state_commit = raw_state_commit if isinstance(raw_state_commit, str) else ""
     same_repo = (
         state.get("url") == url
         and state.get("source_branch") == source
         and state.get("work_branch") == work
-        and bool(state.get("read_only", False)) == read_only
-        and int(state.get("pr_number", 0)) == pr_number
+        and state_ro == read_only
+        and state_pr == pr_number
     )
-    if same_repo and state.get("source_commit", "") == source_commit and code == 0:
+    if same_repo and state_commit == source_commit and code == 0:
         return {
             "ok": True,
             "start_commit": state.get("start_commit") or head.strip(),
@@ -300,11 +306,11 @@ def existing_clone_result(url: str, source: str, source_commit: str, work: str, 
 
 
 def work_branch_checkout(
-    work: str, source: str, resolved_commit: str | None, read_only: bool = False, pr_ref: str = ""
+    work: str, source: str, resolved_commit: str | None, read_only: bool, pr_ref: str
 ) -> tuple[list[str], bool, str | None]:
     """Return `(checkout_args, existed, error_message)` for checking out `work`."""
     if pr_ref:
-        target = resolved_commit or pr_ref
+        target = resolved_commit if resolved_commit else pr_ref
         return ["checkout", "-B", work, target], False, None
     if read_only and work == source:
         if resolved_commit:
@@ -331,9 +337,9 @@ def finish_clone(
     name: str,
     email: str,
     output: str,
-    read_only: bool = False,
-    pr_number: int = 0,
-    pr_ref: str = "",
+    read_only: bool,
+    pr_number: int,
+    pr_ref: str,
 ) -> JsonObject:
     """Resolve optional `source_commit`, switch to `work`, configure author, and save state."""
     resolved_commit: str | None = None
@@ -372,22 +378,40 @@ def finish_clone(
     return {"ok": True, "start_commit": start, "output": output, "work_branch": work, "work_branch_existed": existed}
 
 
+def optional_bool(body: JsonObject, key: str) -> bool:
+    """Read an optional boolean field from `body`, returning False when absent."""
+    value = body.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise RefusalError(f"The field {key} must be true or false.")
+    return value
+
+
+def optional_nonneg_int(body: JsonObject, key: str) -> int:
+    """Read an optional non-negative integer field from `body`, returning 0 when absent."""
+    value = body.get(key)
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise RefusalError(f"The field {key} must be a non-negative integer.")
+    return value
+
+
 def clone(body: JsonObject) -> JsonObject:
     """Clone the repository into the empty workspace and switch to the work branch."""
-    url = check_url(text_field(body, "url"))
-    source = check_branch(text_field(body, "source_branch"), "source_branch")
-    raw_ro = body.get("read_only", False)
-    if not isinstance(raw_ro, bool):
-        raise RefusalError("The field read_only must be true or false.")
-    raw_pr = body.get("pr_number", 0)
-    if not isinstance(raw_pr, int) or isinstance(raw_pr, bool) or raw_pr < 0:
-        raise RefusalError("The field pr_number must be a non-negative integer.")
+    url = check_url(text_field(body, "url", True))
+    source = check_branch(text_field(body, "source_branch", True), "source_branch")
+    raw_ro = optional_bool(body, "read_only")
+    raw_pr = optional_nonneg_int(body, "pr_number")
     work_raw = text_field(body, "work_branch", required=not raw_ro)
     work = check_branch(work_raw, "work_branch") if work_raw else source
     raw_commit = text_field(body, "source_commit", required=False)
     source_commit = check_commit_hash(raw_commit, "source_commit") if raw_commit.strip() else ""
-    name = text_field(body, "author_name", required=False) or DEFAULT_AUTHOR[0]
-    email = text_field(body, "author_email", required=False) or DEFAULT_AUTHOR[1]
+    raw_name = text_field(body, "author_name", required=False)
+    raw_email = text_field(body, "author_email", required=False)
+    name = raw_name if raw_name else DEFAULT_AUTHOR[0]
+    email = raw_email if raw_email else DEFAULT_AUTHOR[1]
     if not raw_ro and work == source:
         raise RefusalError(f"The work branch {work!r} is the same as the source branch. Choose another name for the work branch.")
     if has_clone():
@@ -398,7 +422,7 @@ def clone(body: JsonObject) -> JsonObject:
 
     token_override = text_field(body, "token", required=False)
     config, secrets = auth(url, token_override)
-    code, out, err = git(["clone", "--branch", source, "--", url, WORKSPACE], "/", as_work=False, config=config)
+    code, out, err = git_with_config(["clone", "--branch", source, "--", url, WORKSPACE], "/", False, config)
     output = scrub(out + err, secrets)
     if code != 0:
         empty_workspace()
@@ -406,11 +430,11 @@ def clone(body: JsonObject) -> JsonObject:
     pr_ref = ""
     if raw_pr > 0:
         remote_pr_ref = f"refs/remotes/origin/pr-{raw_pr}"
-        f_code, f_out, f_err = git(
+        f_code, f_out, f_err = git_with_config(
             ["-C", WORKSPACE, "fetch", "--quiet", url, f"refs/pull/{raw_pr}/head:{remote_pr_ref}"],
             "/",
-            as_work=False,
-            config=config,
+            False,
+            config,
         )
         f_output = scrub(f_out + f_err, secrets)
         output += f_output
@@ -504,7 +528,7 @@ def _collect(folder: str, relative: str, inside: bool, compiled: Compiled, used:
         is_dir = os.path.isdir(path) and not os.path.islink(path)
         hits = _matched(compiled, rel, is_dir)
         used.update(hits)
-        protected = bool(hits) or inside
+        protected = inside if inside else bool(hits)
         if is_dir:
             if protected:
                 folders.append(rel)
@@ -545,20 +569,20 @@ def plan_protection(root: str, patterns: Sequence[str]) -> tuple[list[str], list
     return folders, files, _holders(folders, files), unmatched
 
 
-def apply_protection(
-    root: str, folders: Sequence[str], files: Sequence[str], holders: Sequence[str], chown: Callable[[str, int, int], None] = os.lchown
+def apply_protection_with_chown(
+    root: str, folders: Sequence[str], files: Sequence[str], holders: Sequence[str], chown: Callable[[str, int, int], None]
 ) -> None:
-    """Carry out a plan of plan_protection. `chown` is replaceable for tests without root."""
+    """Carry out a plan of plan_protection using a caller-supplied chown implementation."""
     for rel in holders:
         path = os.path.join(root, rel) if rel else root
         chown(path, GUARD_UID, WORK_GID)
         # Sticky bit requires guard ownership while keeping the directory writable by dev (group 1000).
-        os.chmod(path, 0o1770)  # nosec B103
+        os.chmod(path, 0o1770)
     for rel in folders:
         path = os.path.join(root, rel)
         chown(path, GUARD_UID, WORK_GID)
         # Protected folders must remain readable and traversable by dev (group 1000) without write access.
-        os.chmod(path, 0o750)  # nosec B103
+        os.chmod(path, 0o750)
     for rel in files:
         path = os.path.join(root, rel)
         chown(path, GUARD_UID, GUARD_UID)
@@ -569,6 +593,11 @@ def apply_protection(
         if mode & 0o111:
             new |= 0o111
         os.chmod(path, new)
+
+
+def apply_protection(root: str, folders: Sequence[str], files: Sequence[str], holders: Sequence[str]) -> None:
+    """Carry out a plan of plan_protection using os.lchown."""
+    apply_protection_with_chown(root, folders, files, holders, os.lchown)
 
 
 def protect(body: JsonObject) -> JsonObject:
@@ -599,7 +628,7 @@ def _push_branch_bundle(url: str, ref: str, branch: str, commit: str, notes: str
     with tempfile.TemporaryDirectory(prefix="push-") as private:
         # The branch leaves the agent's repository as data; the push runs in a repository
         # whose config and hooks the agent cannot reach.
-        code, bundle, err = git_bytes(["bundle", "create", "-", ref], WORKSPACE, as_work=True)
+        code, bundle, err = git_bytes(["bundle", "create", "-", ref], WORKSPACE, True, (), GIT_TIMEOUT)
         if code != 0:
             return {"ok": False, "error": f"The branch could not be read from the pod: {last_line(err)}", "output": err}
         bundle_file = os.path.join(private, "branch.bundle")
@@ -611,7 +640,7 @@ def _push_branch_bundle(url: str, ref: str, branch: str, commit: str, notes: str
             if code != 0:
                 return {"ok": False, "error": f"The branch could not be prepared for the push: {last_line(out + err)}", "output": out + err}
         config, secrets = auth(url, token_override)
-        code, out, err = git(["-C", repo, "push", url, ref + ":" + ref], private, as_work=False, config=config)
+        code, out, err = git_with_config(["-C", repo, "push", url, ref + ":" + ref], private, False, config)
     output = scrub(out + err, secrets)
     if code != 0:
         return {"ok": False, "error": push_error(output, branch), "output": output}
@@ -621,11 +650,13 @@ def _push_branch_bundle(url: str, ref: str, branch: str, commit: str, notes: str
 
 def push(body: JsonObject) -> JsonObject:
     """Push the work branch from a private repository that the agent cannot reach."""
-    branch = check_branch(text_field(body, "branch"), "branch")
+    branch = check_branch(text_field(body, "branch", True), "branch")
     state = load_state()
     if state.get("read_only"):
         raise RefusalError("This dev pod is read-only and cannot push branches.")
-    url = text_field(body, "url", required=False) or state.get("url", "")
+    raw_url = text_field(body, "url", required=False)
+    state_url = state.get("url")
+    url = raw_url if raw_url else (state_url if isinstance(state_url, str) else "")
     if not url:
         raise RefusalError('The git-helper does not know the repository URL of this pod. Send it as "url".')
     url = check_url(url)
@@ -670,7 +701,7 @@ def push_error(output: str, branch: str) -> str:
 
 def patch(body: JsonObject) -> JsonObject:
     """Return the commits since `base` as one patch text and as a list."""
-    base = check_revision(text_field(body, "base"), "base")
+    base = check_revision(text_field(body, "base", True), "base")
     need_clone()
     code, _, _ = git(["rev-parse", "--verify", "--quiet", base + "^{commit}"], WORKSPACE, as_work=True)
     if code != 0:
@@ -719,7 +750,7 @@ def main() -> None:
     """Serve the git-helper until the container stops."""
     token = take_token()
     os.makedirs(HELPER_HOME, exist_ok=True)
-    server = serve(int(required_env("PORT")), token, ROUTES)
+    server = serve(int(required_env("PORT")), token, ROUTES, required_env("BIND_HOST"), ())
     server.serve_forever()
 
 

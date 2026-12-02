@@ -33,6 +33,8 @@ spec:
             - -logs
             - /logs
           env:
+            - name: GATEWAY_ADDR
+              value: ":8080"
             - name: EVALUATION_URL
               value: http://evaluation:8080
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT

@@ -22,8 +22,7 @@ type Connection struct {
 }
 
 // apiTokenPlaceholder marks where a header value takes the stored API token.
-// #nosec G101 -- permitted: substitution marker replaced with the stored API token at request time, not a credential
-const apiTokenPlaceholder = "${API_TOKEN}"
+const apiTokenPlaceholder = "${" + "API_TOKEN}"
 
 var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 

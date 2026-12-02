@@ -198,3 +198,28 @@ func TestSkillConfigDefaults(t *testing.T) {
 		t.Fatalf("skill settings=%v want=%v", got, want)
 	}
 }
+
+func TestSkillAndToolArgsRejectWrongTypes(t *testing.T) {
+	w := newWorld(t)
+	registry := skillRegistry(t)
+	defer registry.Close()
+	configureSkills(w, registry.URL)
+	w.repository("claims-build", nil)
+	id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/a", "run": "run-1"})
+
+	if ok, _, msg := w.skill(map[string]any{
+		"tool": "read_skill", "agent": builder, "run": "run-1", "skill": "git", "version": "v3",
+		"args": map[string]any{"file": 123},
+	}); ok || !strings.Contains(msg, "must be a text value") {
+		t.Fatalf("non-string file: ok=%v msg=%q", ok, msg)
+	}
+	if ok, _, msg := w.skill(map[string]any{
+		"tool": "run_skill_script", "pod": id, "agent": builder, "run": "run-1", "skill": "git", "version": "v3",
+		"args": map[string]any{"script": "scripts/check.sh", "timeout_seconds": "fast"},
+	}); ok || !strings.Contains(msg, "must be an integer") {
+		t.Fatalf("non-int timeout_seconds: ok=%v msg=%q", ok, msg)
+	}
+	if ok, _, msg := w.tool(id, "run-1", builder, "write_file", map[string]any{"path": 42, "content": "x"}); ok || !strings.Contains(msg, "must be a text value") {
+		t.Fatalf("non-string tool path: ok=%v msg=%q", ok, msg)
+	}
+}

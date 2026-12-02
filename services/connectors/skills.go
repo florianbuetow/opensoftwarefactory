@@ -65,12 +65,15 @@ func (s *service) runSkillTool(ctx context.Context, in *skillToolInput) (any, er
 		if err := validateSkillNameVersion(in.Skill, in.Version); err != nil {
 			return nil, err
 		}
-		file := rawText(in.Args, "file")
+		file, err := rawText(in.Args, "file")
+		if err != nil {
+			return nil, err
+		}
 		if file == "" {
 			file = "SKILL.md"
 		}
-		if err := validateSkillFile(file); err != nil {
-			return nil, err
+		if fileErr := validateSkillFile(file); fileErr != nil {
+			return nil, fileErr
 		}
 		files, err := s.skillFiles(ctx, in.Skill, in.Version)
 		if err != nil {
@@ -104,13 +107,16 @@ func (s *service) runSkillScript(ctx context.Context, in *skillToolInput) (any, 
 	if err := validateSkillNameVersion(in.Skill, in.Version); err != nil {
 		return nil, err
 	}
-	script := rawText(in.Args, "script")
-	if err := validateSkillFile(script); err != nil {
+	script, err := rawText(in.Args, "script")
+	if err != nil {
 		return nil, err
 	}
+	if fileErr := validateSkillFile(script); fileErr != nil {
+		return nil, fileErr
+	}
 	arguments := []string{}
-	if raw, ok := in.Args["args"]; ok && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &arguments); err != nil {
+	if raw, hasArgs := in.Args["args"]; hasArgs {
+		if unmarshalErr := json.Unmarshal(raw, &arguments); unmarshalErr != nil {
 			return nil, errors.New("refused: skill script args must be a list of text values. Pass each argument as a separate string")
 		}
 	}
@@ -128,7 +134,10 @@ func (s *service) runSkillScript(ctx context.Context, in *skillToolInput) (any, 
 	if _, ok := files[script]; !ok {
 		return nil, missingSkillFile(in.Skill, script, files)
 	}
-	timeout := rawInt(in.Args, "timeout_seconds")
+	timeout, err := rawInt(in.Args, "timeout_seconds")
+	if err != nil {
+		return nil, err
+	}
 	if timeout <= 0 {
 		timeout = s.cfg.skillTimeout
 	}
@@ -179,7 +188,10 @@ func (s *service) skillFiles(ctx context.Context, skill, version string) (files 
 		return nil, fmt.Errorf("refused: skill %q version %s does not exist. Fix the agent to use a stored skill version", skill, version)
 	}
 	if resp.StatusCode != http.StatusOK {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 2000))
+		if readErr != nil {
+			return nil, fmt.Errorf("refused: skill %q version %s could not be read from the skill registry: %s (and reading body failed: %v). Try again", skill, version, resp.Status, readErr)
+		}
 		return nil, fmt.Errorf("refused: skill %q version %s could not be read from the skill registry: %s %s. Try again", skill, version, resp.Status, strings.TrimSpace(string(data)))
 	}
 	var stored struct {
@@ -228,16 +240,30 @@ func missingSkillFile(skill, file string, files map[string]string) error {
 	return fmt.Errorf("refused: %q is not a file of skill %q. Choose one of: %s", file, skill, strings.Join(listed, ", "))
 }
 
-func rawText(args map[string]json.RawMessage, key string) string {
+const jsonNull = "null"
+
+func rawText(args map[string]json.RawMessage, key string) (string, error) {
+	raw, ok := args[key]
+	if !ok || string(raw) == jsonNull {
+		return "", nil
+	}
 	var value string
-	_ = json.Unmarshal(args[key], &value)
-	return value
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("refused: %q must be a text value", key)
+	}
+	return value, nil
 }
 
-func rawInt(args map[string]json.RawMessage, key string) int {
+func rawInt(args map[string]json.RawMessage, key string) (int, error) {
+	raw, ok := args[key]
+	if !ok || string(raw) == jsonNull {
+		return 0, nil
+	}
 	var value int
-	_ = json.Unmarshal(args[key], &value)
-	return value
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return 0, fmt.Errorf("refused: %q must be an integer", key)
+	}
+	return value, nil
 }
 
 func skillOutputWarning(result skillScriptResult, cfg *config) string {

@@ -162,7 +162,11 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 				m.TextValue = &value
 			}
 		}
-		data, _ := json.Marshal(m)
+		data, marshalErr := json.Marshal(m)
+		if marshalErr != nil {
+			s.dependencyFailure(w, marshalErr)
+			return
+		}
 		op := mutationOperation{SchemaVersion: 1, ID: uuid.NewString(), ObjectID: measurementObject(kindJudge, m.ID), MeasurementID: m.ID, Replacement: data, AffectedHour: now.Truncate(time.Hour), Generation: generation, Phase: opIntent, CreatedAt: now, UpdatedAt: now}
 		opRevision, opErr := s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, "*")
 		err = opErr
@@ -180,7 +184,12 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 			}
 			existingRevision := existing.Revision
 			existing.Revision = ""
-			if b, _ := json.Marshal(existing); !bytes.Equal(b, data) {
+			b, existingMarshalErr := json.Marshal(existing)
+			if existingMarshalErr != nil {
+				s.dependencyFailure(w, existingMarshalErr)
+				return
+			}
+			if !bytes.Equal(b, data) {
 				op.Phase, op.UpdatedAt = opCancelled, time.Now().UTC()
 				if finishErr := s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); finishErr != nil {
 					s.dependencyFailure(w, finishErr)

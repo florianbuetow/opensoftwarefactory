@@ -11,7 +11,8 @@ rules:
       }
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"

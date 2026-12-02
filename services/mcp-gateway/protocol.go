@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
@@ -45,14 +46,12 @@ func protocolHeaders(initializing bool) http.Header {
 	return h
 }
 
-func initializeRequest(id string) []byte {
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": methodInitialize, "params": map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "mcp-gateway", "version": "1"}}})
-	return b
+func initializeRequest(id string) ([]byte, error) {
+	return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": methodInitialize, "params": map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "mcp-gateway", "version": "1"}}})
 }
 
-func initializedNotification() []byte {
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": methodInitialized})
-	return b
+func initializedNotification() ([]byte, error) {
+	return json.Marshal(map[string]any{"jsonrpc": "2.0", "method": methodInitialized})
 }
 
 func parseRequest(data []byte, h http.Header) (rpcRequest, string, error) {
@@ -212,7 +211,9 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 					return writeErr
 				}
 			}
-			_, _ = fmt.Fprintln(w)
+			if _, writeErr := fmt.Fprintln(w); writeErr != nil {
+				return writeErr
+			}
 			return http.NewResponseController(w).Flush()
 		})
 		if err != nil {
@@ -241,7 +242,11 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	outcome, detail = responseOutcome(body, req.Method)
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(body)
+	if _, err := w.Write(body); err != nil {
+		status, detail = http.StatusBadGateway, err.Error()
+		outcome = outcomeError
+		g.log.Warn("writing MCP response failed", "service", service, "error", err)
+	}
 }
 
 func copyCorrelationHeaders(dst, src http.Header) {
@@ -344,7 +349,9 @@ func copyErrorResponse(w http.ResponseWriter, resp *http.Response, maxResponseBy
 		w.Header().Set("Retry-After", retry)
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, int64(maxResponseBytes)))
+	if _, err := io.Copy(w, io.LimitReader(resp.Body, int64(maxResponseBytes))); err != nil {
+		slog.Warn("copying upstream error response failed", "status", resp.StatusCode, "error", err)
+	}
 }
 
 func filterSSE(lines []string, req rpcRequest, c *Config) ([]string, error) {
@@ -381,7 +388,9 @@ func filterResponse(data []byte, req rpcRequest, c *Config) ([]byte, error) {
 	}
 	if method, ok := msg["method"]; ok {
 		var m string
-		_ = json.Unmarshal(method, &m)
+		if err := json.Unmarshal(method, &m); err != nil {
+			return nil, fmt.Errorf("invalid upstream JSON-RPC notification method: %w", err)
+		}
 		if m == "notifications/progress" && len(msg["id"]) == 0 {
 			return data, nil
 		}
@@ -402,7 +411,11 @@ func filterResponse(data []byte, req rpcRequest, c *Config) ([]byte, error) {
 		if err := validateInitialize(result); err != nil {
 			return nil, err
 		}
-		result["capabilities"], _ = json.Marshal(map[string]any{"tools": map[string]any{}})
+		capabilities, err := json.Marshal(map[string]any{"tools": map[string]any{}})
+		if err != nil {
+			return nil, err
+		}
+		result["capabilities"] = capabilities
 	case methodToolsList:
 		tools, err := toolList(result)
 		if err != nil {
@@ -413,14 +426,24 @@ func filterResponse(data []byte, req rpcRequest, c *Config) ([]byte, error) {
 			var item struct {
 				Name string `json:"name"`
 			}
-			_ = json.Unmarshal(tool, &item)
+			if unmarshalErr := json.Unmarshal(tool, &item); unmarshalErr != nil {
+				return nil, fmt.Errorf("upstream tool is invalid: %w", unmarshalErr)
+			}
 			if c.allowed(item.Name) {
 				kept = append(kept, tool)
 			}
 		}
-		result["tools"], _ = json.Marshal(kept)
+		toolsJSON, err := json.Marshal(kept)
+		if err != nil {
+			return nil, err
+		}
+		result["tools"] = toolsJSON
 	}
-	msg["result"], _ = json.Marshal(result)
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	msg["result"] = resultJSON
 	return json.Marshal(msg)
 }
 

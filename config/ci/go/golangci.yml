@@ -66,3 +66,34 @@ issues:
   exclude-use-default: false
   max-issues-per-linter: 0
   max-same-issues: 0
+  exclude-rules:
+    # Value receiver is required so encoding/json and yaml.v3 invoke ChannelSpec custom marshalers on []ChannelSpec elements.
+    - path: ^pipeline/team_comms\.go$
+      linters:
+        - gocritic
+      text: "hugeParam: c is heavy"
+    # Signatures dictated by third-party jetstream.JetStream and jetstream.Stream interfaces in test fakes.
+    - path: _test\.go$
+      linters:
+        - gocritic
+      text: "^hugeParam: "
+      source: "jetstream\\.(StreamConfig|ConsumerConfig)"
+    # Operator-configured command in mcpconfig.json (stdio transport) and test fixture subprocesses.
+    - path: ^stdio\.go$
+      linters:
+        - gosec
+      text: "G204|G702"
+    - path: ^(gateway_test|binary_integration_test|gateway_integration_test)\.go$
+      linters:
+        - gosec
+      text: "G204"
+    # Operator-configured upstream URLs (mcpconfig.json and GitHub API/MCP configuration).
+    - path: ^(http|github_(app|events|mcp|connect))\.go$
+      linters:
+        - gosec
+      text: "G704"
+    # Local cluster ingress uses http://localhost; Secure tracks TLS or X-Forwarded-Proto on the request.
+    - path: ^github_connect\.go$
+      linters:
+        - gosec
+      text: "G124"

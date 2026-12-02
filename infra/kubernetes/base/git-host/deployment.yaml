@@ -28,12 +28,18 @@ spec:
           image: opensoftwarefactory-git-host:local
           imagePullPolicy: Never
           env:
+            - name: BIND_HOST
+              value: "0.0.0.0"
             - name: SEED_DIR
               value: /seed-root/current/git-host
             - name: PORT
               value: "8080"
             - name: GIT_HOST_DATA
               value: /data
+            - name: GIT_HOST_MAX_BODY_BYTES
+              value: "268435456"
+            - name: GIT_HOST_MAX_PREVIEW_BYTES
+              value: "524288"
           ports:
             - name: http
               containerPort: 8080

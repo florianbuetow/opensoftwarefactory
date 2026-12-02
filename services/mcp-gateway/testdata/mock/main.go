@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,7 +31,9 @@ func response(raw []byte, initialized *bool) map[string]any {
 			ProtocolVersion string         `json:"protocolVersion"`
 		} `json:"params"`
 	}
-	_ = json.Unmarshal(raw, &req)
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "invalid JSON: " + err.Error()}}
+	}
 	out := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 	if req.Method == "initialize" {
 		if req.Params.ProtocolVersion != version {
@@ -67,13 +70,7 @@ func response(raw []byte, initialized *bool) map[string]any {
 		mu.Lock()
 		calls = append(calls, req.Params.Name)
 		if path := os.Getenv("MOCK_CALLS_FILE"); path != "" {
-			if root, err := os.OpenRoot(filepath.Dir(path)); err == nil {
-				if f, err := root.OpenFile(filepath.Base(path), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-					_, _ = fmt.Fprintln(f, req.Params.Name)
-					_ = f.Close()
-				}
-				_ = root.Close()
-			}
+			recordMockCall(path, req.Params.Name)
 		}
 		mu.Unlock()
 		out["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": req.Params.Arguments["text"]}}, "structuredContent": req.Params.Arguments}
@@ -83,6 +80,30 @@ func response(raw []byte, initialized *bool) map[string]any {
 	return out
 }
 
+func recordMockCall(path, name string) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		log.Printf("mock calls root open failed: %v", err)
+		return
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			log.Printf("mock calls root close failed: %v", closeErr)
+		}
+	}()
+	f, err := root.OpenFile(filepath.Base(path), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		log.Printf("mock calls file open failed: %v", err)
+		return
+	}
+	if _, err := fmt.Fprintln(f, name); err != nil {
+		log.Printf("mock calls write failed: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		log.Printf("mock calls file close failed: %v", err)
+	}
+}
+
 func main() {
 	addr := flag.String("http", "", "HTTP listen address; omit for stdio")
 	flag.Parse()
@@ -90,7 +111,9 @@ func main() {
 		http.HandleFunc("/calls", func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
-			_ = json.NewEncoder(w).Encode(calls)
+			if err := json.NewEncoder(w).Encode(calls); err != nil {
+				log.Printf("mock /calls encode failed: %v", err)
+			}
 		})
 		http.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodDelete {
@@ -113,7 +136,10 @@ func main() {
 			var req struct {
 				Method string `json:"method"`
 			}
-			_ = json.Unmarshal(raw, &req)
+			if err := json.Unmarshal(raw, &req); err != nil {
+				http.Error(w, "invalid", 400)
+				return
+			}
 			if req.Method != "initialize" && r.Header.Get("MCP-Protocol-Version") != version {
 				http.Error(w, "legacy protocol header required", 400)
 				return
@@ -148,7 +174,9 @@ func main() {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(res)
+			if err := json.NewEncoder(w).Encode(res); err != nil {
+				log.Printf("mock /mcp encode failed: %v", err)
+			}
 		})
 		server := &http.Server{Addr: *addr, ReadHeaderTimeout: 10 * time.Second}
 		if err := server.ListenAndServe(); err != nil {
@@ -161,7 +189,9 @@ func main() {
 	for scanner.Scan() {
 		res := response(scanner.Bytes(), &initialized)
 		if res != nil {
-			_ = json.NewEncoder(os.Stdout).Encode(res)
+			if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+				log.Printf("mock stdio encode failed: %v", err)
+			}
 		}
 	}
 }

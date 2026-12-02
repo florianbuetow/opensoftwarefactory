@@ -1,0 +1,14 @@
+rules:
+  - id: dockerfile.no-env-defaults
+    languages: [generic]
+    severity: ERROR
+    message: >
+      Do not bake runtime configuration defaults into Dockerfile ENV directives.
+      Only container/toolchain environment variables (PATH, HOME, PYTHONPATH,
+      PYTHONUNBUFFERED, PYTHONDONTWRITEBYTECODE, UV_*) are permitted; inject
+      service configuration via Kubernetes manifests or config files.
+    paths:
+      include:
+        - "/services/*/Dockerfile"
+    pattern-regex: >-
+      (?m)^\s*ENV\b(?:[ \t]+(?:\\\r?\n[ \t]*)?(?:PATH|HOME|PYTHONPATH|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE|UV_[A-Z0-9_]+)=(?:"[^"]*"|'[^']*'|[^\s\\]+))*(?:[ \t]+(?:\\\r?\n[ \t]*)?)(?!(?:PATH|HOME|PYTHONPATH|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE|UV_[A-Z0-9_]+)(?:=|[ \t]))([A-Za-z_][A-Za-z0-9_]*)(?:=[^\s\\]*|[ \t]+[^\s]+)

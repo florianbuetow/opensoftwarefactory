@@ -15,12 +15,21 @@ import (
 
 import "opensoftwarefactory/orchestrator/pipeline"
 
+func mustIntakeClaimID(t *testing.T, bindingID, eventID string) string {
+	t.Helper()
+	id, err := intakeClaimID(bindingID, eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestIntakeClaimIdentityUsesBindingAndEvent(t *testing.T) {
-	a := intakeClaimID("quality/main", "event-7")
-	if a != intakeClaimID("quality/main", "event-7") {
+	a := mustIntakeClaimID(t, "quality/main", "event-7")
+	if a != mustIntakeClaimID(t, "quality/main", "event-7") {
 		t.Fatal("claim identity is not stable")
 	}
-	if a == intakeClaimID("quality/other", "event-7") || a == intakeClaimID("quality/main", "event-8") {
+	if a == mustIntakeClaimID(t, "quality/other", "event-7") || a == mustIntakeClaimID(t, "quality/main", "event-8") {
 		t.Fatal("claim identity does not include the full pair")
 	}
 	if !pipeline.ValidID(a) {
@@ -30,7 +39,7 @@ func TestIntakeClaimIdentityUsesBindingAndEvent(t *testing.T) {
 
 func TestCanonicalIntakeClaimIdentityGolden(t *testing.T) {
 	// The SHA-256 of the JSON list ["quality/main","event-7"].
-	if got := intakeClaimID("quality/main", "event-7"); got != "intake-claims/48b88392bf98a698106b2e9ace8da14006657710959d09d328b2d0b40126f2d9.json" {
+	if got := mustIntakeClaimID(t, "quality/main", "event-7"); got != "intake-claims/48b88392bf98a698106b2e9ace8da14006657710959d09d328b2d0b40126f2d9.json" {
 		t.Fatalf("golden=%s", got)
 	}
 }

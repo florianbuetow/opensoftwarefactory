@@ -32,6 +32,10 @@ spec:
               value: http://evaluation:8080
             - name: TEMPORAL_ADDRESS
               value: temporal:7233
+            - name: TEMPORAL_NAMESPACE
+              value: default
+            - name: CHAT_ADDR
+              value: ":8080"
             - name: BLOB_URL
               value: http://blobstore:8080/blobs
             - name: AGENT_REGISTRY_URL

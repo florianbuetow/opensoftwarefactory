@@ -69,27 +69,55 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var (
+		orchestratorURL, agentsURL, policiesURL, skillsURL, blobsURL     string
+		llmURL, mcpURL, toolsURL, evaluationsURL, sqldbURL               string
+		connectorsURL, gitHostURL, observabilityURL, observabilityConfig string
+		logCollectorURL, tracingHealthURL, tracingMetricsURL, seedDir    string
+	)
+	if loadErr := loadRequiredEnv([]envBinding{
+		{&orchestratorURL, "ORCHESTRATOR_URL"},
+		{&agentsURL, "AGENT_REGISTRY_URL"},
+		{&policiesURL, "POLICY_REGISTRY_URL"},
+		{&skillsURL, "SKILL_REGISTRY_URL"},
+		{&blobsURL, "BLOBSTORE_URL"},
+		{&llmURL, "LLM_GATEWAY_URL"},
+		{&mcpURL, "MCP_GATEWAY_URL"},
+		{&toolsURL, "TOOL_GATEWAY_URL"},
+		{&evaluationsURL, "EVALUATION_URL"},
+		{&sqldbURL, "SQLDB_URL"},
+		{&connectorsURL, "CONNECTORS_URL"},
+		{&gitHostURL, "GIT_HOST_URL"},
+		{&observabilityURL, "OBSERVABILITY_URL"},
+		{&observabilityConfig, "OBSERVABILITY_CONFIG"},
+		{&logCollectorURL, "LOG_COLLECTOR_URL"},
+		{&tracingHealthURL, "TRACING_HEALTH_URL"},
+		{&tracingMetricsURL, "TRACING_METRICS_URL"},
+		{&seedDir, "FACTORY_SEED_DIR"},
+	}); loadErr != nil {
+		return loadErr
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	handler, err := newHandler(&backends{
 		chatTimeout:  config.chatTimeout,
-		orchestrator: env("ORCHESTRATOR_URL", "http://orchestrator:8080"),
-		agents:       env("AGENT_REGISTRY_URL", "http://agent-registry:8080"),
-		policies:     env("POLICY_REGISTRY_URL", "http://policy-registry:8080"),
-		skills:       env("SKILL_REGISTRY_URL", "http://skill-registry:8080"),
-		blobs:        env("BLOBSTORE_URL", "http://blobstore:8080"),
-		llm:          env("LLM_GATEWAY_URL", "http://llm-gateway:8080"),
-		mcp:          env("MCP_GATEWAY_URL", "http://mcp-gateway:8080"),
-		tools:        env("TOOL_GATEWAY_URL", "http://tool-gateway:8080"),
-		evaluations:  env("EVALUATION_URL", "http://evaluation:8080"),
-		sqldb:        env("SQLDB_URL", "http://sqldb:8080"),
-		connectors:   env("CONNECTORS_URL", "http://connectors:8080"),
-		gitHost:      env("GIT_HOST_URL", "http://git-host:8080"),
+		orchestrator: orchestratorURL,
+		agents:       agentsURL,
+		policies:     policiesURL,
+		skills:       skillsURL,
+		blobs:        blobsURL,
+		llm:          llmURL,
+		mcp:          mcpURL,
+		tools:        toolsURL,
+		evaluations:  evaluationsURL,
+		sqldb:        sqldbURL,
+		connectors:   connectorsURL,
+		gitHost:      gitHostURL,
 		cluster:      &clusterProxy{apiBase: inClusterAPI(), dir: serviceAccountDir, logger: logger},
-		observability: loadObservability(config, validateObservabilityURL(env("OBSERVABILITY_URL", "http://openobserve:5080")),
-			env("OBSERVABILITY_CONFIG", "/openobserve/config/openobserve.env"),
-			validateObservabilityURL(env("LOG_COLLECTOR_URL", "http://log-collector:2020")),
-			validateObservabilityURL(env("TRACING_HEALTH_URL", "http://telemetry-collector:13133")),
-			validateObservabilityURL(env("TRACING_METRICS_URL", "http://telemetry-collector:8888/metrics"))),
+		observability: loadObservability(config, validateObservabilityURL(observabilityURL),
+			observabilityConfig,
+			validateObservabilityURL(logCollectorURL),
+			validateObservabilityURL(tracingHealthURL),
+			validateObservabilityURL(tracingMetricsURL)),
 	}, logger)
 	if err != nil {
 		return err
@@ -97,7 +125,7 @@ func run() error {
 	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go seedDefaults(ctx, env("BLOBSTORE_URL", "http://blobstore:8080"), env("FACTORY_SEED_DIR", "/seed"), logger)
+	go seedDefaults(ctx, blobsURL, seedDir, logger)
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("factory-ui listening", "address", server.Addr)
@@ -313,7 +341,9 @@ func getOnly(next http.Handler) http.Handler {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("writing JSON response", "error", err)
+	}
 }
 
 // closeAfter closes c and adds a failed Close to the error the caller returns.
@@ -324,9 +354,25 @@ func closeAfter(err error, c io.Closer) error {
 	return err
 }
 
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+type envBinding struct {
+	target *string
+	key    string
+}
+
+func loadRequiredEnv(bindings []envBinding) error {
+	for _, b := range bindings {
+		v, err := requiredEnv(b.key)
+		if err != nil {
+			return err
+		}
+		*b.target = v
 	}
-	return fallback
+	return nil
+}
+
+func requiredEnv(key string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v, nil
+	}
+	return "", fmt.Errorf("%s is required", key)
 }

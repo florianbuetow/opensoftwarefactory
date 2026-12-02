@@ -95,13 +95,11 @@ func openDB(path string) (*sql.DB, error) {
 		"PRAGMA busy_timeout=5000;",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("applying %s: %w", pragma, err)
+			return nil, closeAfter(fmt.Errorf("applying %s: %w", pragma, err), db)
 		}
 	}
 	if _, err := db.Exec(schemaSQL); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("initializing schema: %w", err)
+		return nil, closeAfter(fmt.Errorf("initializing schema: %w", err), db)
 	}
 	return db, nil
 }

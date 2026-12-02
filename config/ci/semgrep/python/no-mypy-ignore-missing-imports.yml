@@ -16,3 +16,4 @@ rules:
     paths:
       include:
         - pyproject.toml
+        - "**/pyproject.toml"

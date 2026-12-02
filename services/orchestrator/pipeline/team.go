@@ -1126,8 +1126,9 @@ func (a *Activities) OpenTeam(ctx context.Context, req *OpenTeamRequest) (OpenTe
 	for i, m := range members {
 		switch {
 		case m.Kind == WorkflowMember:
-			d, _ := FindDefinition(definitions, m.Ref)
-			members[i].Description = d.Description
+			if d, ok := FindDefinition(definitions, m.Ref); ok {
+				members[i].Description = d.Description
+			}
 		case m.Kind == HumanMember:
 		case a.DescribeAgent != nil:
 			members[i].Description = a.DescribeAgent(ctx, m.Ref)

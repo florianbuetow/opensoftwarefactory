@@ -12,9 +12,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from factory import NotFoundError, agents, blobstore, connectors, evidence, orchestrator, policies, skills, valid_id
+from factory import NotFoundError, agents, blobstore, config_int, connectors, evidence, orchestrator, policies, skills, valid_id
 
-SEARCH_SECONDS = 5.0
+
+def _search_seconds() -> float:
+    return float(config_int("search_seconds"))
+
 
 # The return type of the tools that answer with a JSON object. At run time it is the bare
 # dict: the MCP library derives an output schema from dict[str, Any] and then validates the
@@ -183,10 +186,6 @@ TEAM_FILE_NAME = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(md|txt|json"
     r"|py|go|js|ts|tsx|jsx|java|kt|rs|c|h|cpp|cs|rb|php|sh|sql|html|css|yaml|yml|toml|xml)$"
 )
-MAX_MESSAGE_TEXT = 100000
-MAX_PULL_LIMIT = 100
-MAX_SEARCH_MATCHES = 200
-MAX_MATCH_TEXT = 500
 
 
 def get_policy(policy_id: str, version: str = "latest") -> str:
@@ -197,7 +196,7 @@ def get_policy(policy_id: str, version: str = "latest") -> str:
     version does not exist, a message saying so is returned instead.
     """
     try:
-        policy = policies.get(policy_id, version)
+        policy = policies.fetch(policy_id, version)
     except NotFoundError:
         return f"Policy {policy_id!r} version {version!r} does not exist."
     text: str = policy["files"]["policy.md"]
@@ -285,7 +284,7 @@ def read_session_file(session: str, name: str, start_line: int = 0, end_line: in
         return f"Invalid range: start_line and end_line must be 0 or greater. {name} has {total} lines."
     if total == 0:
         return f"{name} is empty."
-    first = start_line or 1
+    first = start_line if start_line > 0 else 1
     last = min(end_line or total, total)
     if first > total:
         return f"Line {first} is outside {name}, which has {total} lines."
@@ -314,18 +313,20 @@ def search_session_files(session: str, pattern: str, name: str = "") -> JsonObje
         raise ValueError(f"invalid regular expression {pattern!r}: {exc}") from exc
     names = [name] if name else [entry["name"] for entry in _session_files(session)]
     texts = [(file_name, blobstore.get(_session_file(session, file_name))) for file_name in names]
-    return _within(SEARCH_SECONDS, lambda: _search(regex, texts), "the search took too long; simplify the pattern")
+    return _within(_search_seconds(), lambda: _search(regex, texts), "the search took too long; simplify the pattern")
 
 
 def _search(regex: re.Pattern[str], texts: list[tuple[str, str]]) -> dict[str, Any]:
+    max_search_matches = config_int("max_search_matches")
+    max_match_text = config_int("max_match_text")
     matches: list[dict[str, Any]] = []
     for file_name, text in texts:
         for number, line in enumerate(text.splitlines(), start=1):
             if not regex.search(line):
                 continue
-            if len(matches) == MAX_SEARCH_MATCHES:
+            if len(matches) == max_search_matches:
                 return {"matches": matches, "truncated": True}
-            matches.append({"file": file_name, "line": number, "text": line[:MAX_MATCH_TEXT]})
+            matches.append({"file": file_name, "line": number, "text": line[:max_match_text]})
     return {"matches": matches, "truncated": False}
 
 
@@ -419,17 +420,19 @@ def send_message(team: str, member: str, channel: str, text: str) -> JsonObject:
     checked_team = _team_path(team)
     if not _is_text(text) or not text.strip():
         raise ValueError("text is empty: pass the complete message as text")
-    if len(text) > MAX_MESSAGE_TEXT:
+    max_message_text = config_int("max_message_text")
+    if len(text) > max_message_text:
         raise ValueError(
-            f"text has {len(text)} characters, the limit is {MAX_MESSAGE_TEXT}: write the content to a "
+            f"text has {len(text)} characters, the limit is {max_message_text}: write the content to a "
             "workspace file with write_session_file and send a short message naming the file"
         )
     return orchestrator.post_team_message(checked_team, member, channel, text)
 
 
 def _checked_pull_limit(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_PULL_LIMIT:
-        raise ValueError(f"limit must be an integer between 1 and {MAX_PULL_LIMIT}")
+    max_pull_limit = config_int("max_pull_limit")
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= max_pull_limit:
+        raise ValueError(f"limit must be an integer between 1 and {max_pull_limit}")
     return value
 
 
@@ -479,7 +482,8 @@ def finish_team(team: str, member: str, files: list[str], summary: str) -> str:
             "Write them with write_session_file or correct the names, then call finish_team again"
         )
     finished = {"summary": summary, "files": files, "finished_at": _now()}
-    blobstore.put(f"{team}/finished.json", json.dumps(finished), "tool-gateway", info.get("trace_id", ""))
+    raw_trace = info.get("trace_id")
+    blobstore.put(f"{team}/finished.json", json.dumps(finished), "tool-gateway", raw_trace if isinstance(raw_trace, str) else "")
     return f"Team finished. Result files: {', '.join(files)}."
 
 
@@ -510,6 +514,7 @@ def shutdown_run(
         mode=cleaned_mode,
         step=cleaned_step,
         reason=reason.strip(),
+        requested_by="",
     )
 
 
@@ -576,7 +581,8 @@ def _team(team: str) -> dict[str, Any]:
 
 
 def _team_member(info: dict[str, Any], member: str) -> None:
-    names = [entry["name"] for entry in info.get("members", [])]
+    raw_members = info.get("members")
+    names = [entry["name"] for entry in raw_members] if isinstance(raw_members, list) else []
     if member not in names:
         raise ValueError(f"{member!r} is not a member of this team: pass your own member name as member. Members: {names}")
 

@@ -26,6 +26,8 @@ spec:
           image: opensoftwarefactory-tool-gateway:local
           imagePullPolicy: Never
           env:
+            - name: BIND_HOST
+              value: "0.0.0.0"
             - name: EVALUATION_URL
               value: http://evaluation:8080
             - name: PORT

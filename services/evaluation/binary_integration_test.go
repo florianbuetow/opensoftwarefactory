@@ -29,8 +29,14 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob := exec.Command(blobBin, "-config", blobConfig, "-data", filepath.Join(tmp, "blob-data"), "-addr", blobAddr) //nolint:gosec // permitted: the test starts the binary it has just built
-	blob.Env = os.Environ()
+	telemetryCollector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer telemetryCollector.Close()
+	otelEndpoint := telemetryCollector.URL + "/v1/traces"
+
+	blob := exec.Command(blobBin, "-config", blobConfig, "-data", filepath.Join(tmp, "blob-data"), "-addr", blobAddr)
+	blob.Env = append(os.Environ(), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+otelEndpoint)
 	if startErr := blob.Start(); startErr != nil {
 		t.Fatal(startErr)
 	}
@@ -50,8 +56,8 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evaluation := exec.Command(evaluationBin, "-config", evaluationConfig) //nolint:gosec // permitted: the test starts the binary it has just built
-	evaluation.Env = append(os.Environ(), "EVALUATION_ADDR="+evaluationAddr, "BLOBSTORE_URL=http://"+blobAddr, "ORCHESTRATOR_URL="+orchestrator.URL, "OPENOBSERVE_URL="+openobserve.URL, "OPENOBSERVE_CONFIG="+config, "EVALUATION_LOCK_PATH="+filepath.Join(tmp, "writer.lock"), "EVALUATION_PROJECTION_STREAM=factory_measurements_test_binary")
+	evaluation := exec.Command(evaluationBin, "-config", evaluationConfig)
+	evaluation.Env = append(os.Environ(), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+otelEndpoint, "EVALUATION_ADDR="+evaluationAddr, "BLOBSTORE_URL=http://"+blobAddr, "ORCHESTRATOR_URL="+orchestrator.URL, "OPENOBSERVE_URL="+openobserve.URL, "OPENOBSERVE_CONFIG="+config, "EVALUATION_LOCK_PATH="+filepath.Join(tmp, "writer.lock"), "EVALUATION_PROJECTION_STREAM=factory_measurements_test_binary")
 	if startErr := evaluation.Start(); startErr != nil {
 		t.Fatal(startErr)
 	}

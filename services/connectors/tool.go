@@ -34,15 +34,13 @@ const (
 var agentRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/@-]{0,199}$`)
 
 // text reads a string argument; a missing one is empty.
-func (in toolInput) text(key string) string {
-	var v string
-	_ = json.Unmarshal(in.Args[key], &v)
-	return v
+func (in toolInput) text(key string) (string, error) {
+	return rawText(in.Args, key)
 }
 
 func (in toolInput) has(key string) bool {
 	raw, ok := in.Args[key]
-	return ok && string(raw) != "null"
+	return ok && string(raw) != jsonNull
 }
 
 // tool answers every call with 200: ok with the result, or not ok with a message for the
@@ -103,16 +101,24 @@ func (s *service) active(ctx context.Context, id string) {
 
 // checkWrite refuses a write to a protected path and a write a rule blocks.
 func checkWrite(p *devPod, in toolInput) error {
-	if strings.TrimSpace(in.text("path")) == "" {
+	rawPath, err := in.text("path")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(rawPath) == "" {
 		return fmt.Errorf(`refused: %s needs a path. Pass the file's path relative to the workspace, for example "src/panel.py"`, in.Tool)
 	}
-	file := workspacePath(in.text("path"))
+	file := workspacePath(rawPath)
 	if pattern := protectedBy(p.Protected, file); pattern != "" {
 		return fmt.Errorf("refused: %s on %q. The file is protected in this dev pod (protected: %q), so an agent may not change it. Leave it as it is and change other files. If the task cannot be done without changing it, call report_blocked with the reason", in.Tool, file, pattern)
 	}
-	content := in.text("content")
+	contentKey := "content"
 	if in.Tool == "edit_file" {
-		content = in.text("new_text")
+		contentKey = "new_text"
+	}
+	content, err := in.text(contentKey)
+	if err != nil {
+		return err
 	}
 	for _, rl := range p.Rules {
 		if rl.applies(in.Tool, file, content) {
@@ -125,7 +131,10 @@ func checkWrite(p *devPod, in toolInput) error {
 // agentCommand runs a command for an agent when the agent's allowed commands and the pod's
 // rules let it.
 func (s *service) agentCommand(ctx context.Context, p *devPod, in toolInput) (any, error) {
-	command := in.text("command")
+	command, err := in.text("command")
+	if err != nil {
+		return nil, err
+	}
 	patterns, err := s.allowedCommands(ctx, in.Agent)
 	if err != nil {
 		return nil, fmt.Errorf("refused: the command %q was not run, because the allowed commands of the agent %q could not be read: %v. Try again; if it keeps failing, call report_blocked with the reason", command, in.Agent, err)
@@ -164,11 +173,15 @@ func (s *service) setAuthor(ctx context.Context, p *devPod, agent string) {
 }
 
 func (s *service) reportBlocked(ctx context.Context, p *devPod, in toolInput) (any, error) {
-	reason := strings.TrimSpace(in.text("reason"))
+	rawReason, err := in.text("reason")
+	if err != nil {
+		return nil, err
+	}
+	reason := strings.TrimSpace(rawReason)
 	if reason == "" {
 		return nil, errors.New("refused: report_blocked needs a reason. Say in one or two sentences what stops the work and what would be needed to continue")
 	}
-	_, err := s.change(ctx, p.ID, func(p *devPod) error {
+	_, err = s.change(ctx, p.ID, func(p *devPod) error {
 		p.Blocked = append(p.Blocked, blockedReport{Run: in.Run, Agent: in.Agent, Reason: reason, Time: s.now()})
 		return nil
 	})

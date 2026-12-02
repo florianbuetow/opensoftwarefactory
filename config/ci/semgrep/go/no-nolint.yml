@@ -15,7 +15,8 @@ rules:
     pattern-regex: '//\s*nolint'
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"

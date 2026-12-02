@@ -1,0 +1,189 @@
+rules:
+  - id: go.no-env-fallback
+    languages: [go]
+    severity: ERROR
+    message: >
+      Environment variable fallback values hide missing configuration.
+      Require environment variables explicitly and return an error when unset
+      or empty instead of falling back to a hardcoded default.
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-either:
+      - pattern: env($KEY, $FALLBACK)
+      - pattern: envString($KEY, $FALLBACK)
+      - pattern: |
+          func env($KEY string, $FALLBACK string) string {
+              ...
+          }
+      - pattern: |
+          func env($KEY, $FALLBACK string) string {
+              ...
+          }
+      - pattern: |
+          func envString($KEY string, $FALLBACK string) string {
+              ...
+          }
+      - pattern: |
+          func envString($KEY, $FALLBACK string) string {
+              ...
+          }
+      - pattern: |
+          $V := os.Getenv(...)
+          ...
+          if $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          $V = os.Getenv(...)
+          ...
+          if $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          $V := strings.TrimSpace(os.Getenv(...))
+          ...
+          if $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          $V = strings.TrimSpace(os.Getenv(...))
+          ...
+          if $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          if $V := os.Getenv(...); $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          if $V := strings.TrimSpace(os.Getenv(...)); $V == "" {
+              $V = $DEFAULT
+          }
+      - patterns:
+          - pattern: |
+              $V := os.Getenv(...)
+              ...
+              if $V == "" {
+                  return $DEFAULT
+              }
+          - pattern-not: |
+              $V := os.Getenv(...)
+              ...
+              if $V == "" {
+                  return "", ...
+              }
+          - pattern-not: |
+              $V := os.Getenv(...)
+              ...
+              if $V == "" {
+                  return nil, ...
+              }
+          - pattern-not: |
+              $V := os.Getenv(...)
+              ...
+              if $V == "" {
+                  return errors.New(...)
+              }
+          - pattern-not: |
+              $V := os.Getenv(...)
+              ...
+              if $V == "" {
+                  return fmt.Errorf(...)
+              }
+          - metavariable-regex:
+              metavariable: $DEFAULT
+              regex: '^(?!""$)'
+      - patterns:
+          - pattern: |
+              $V := strings.TrimSpace(os.Getenv(...))
+              ...
+              if $V == "" {
+                  return $DEFAULT
+              }
+          - pattern-not: |
+              $V := strings.TrimSpace(os.Getenv(...))
+              ...
+              if $V == "" {
+                  return "", ...
+              }
+          - pattern-not: |
+              $V := strings.TrimSpace(os.Getenv(...))
+              ...
+              if $V == "" {
+                  return nil, ...
+              }
+          - pattern-not: |
+              $V := strings.TrimSpace(os.Getenv(...))
+              ...
+              if $V == "" {
+                  return errors.New(...)
+              }
+          - pattern-not: |
+              $V := strings.TrimSpace(os.Getenv(...))
+              ...
+              if $V == "" {
+                  return fmt.Errorf(...)
+              }
+          - metavariable-regex:
+              metavariable: $DEFAULT
+              regex: '^(?!""$)'
+      - patterns:
+          - pattern: |
+              if $V := os.Getenv(...); $V != "" {
+                  return $V
+              }
+              return $DEFAULT
+          - pattern-not: |
+              if $V := os.Getenv(...); $V != "" {
+                  return $V, ...
+              }
+              return "", ...
+          - pattern-not: |
+              if $V := os.Getenv(...); $V != "" {
+                  return $V, ...
+              }
+              return nil, ...
+          - metavariable-regex:
+              metavariable: $DEFAULT
+              regex: '^(?!""$)'
+      - patterns:
+          - pattern: |
+              if $V := strings.TrimSpace(os.Getenv(...)); $V != "" {
+                  return $V
+              }
+              return $DEFAULT
+          - pattern-not: |
+              if $V := strings.TrimSpace(os.Getenv(...)); $V != "" {
+                  return $V, ...
+              }
+              return "", ...
+          - pattern-not: |
+              if $V := strings.TrimSpace(os.Getenv(...)); $V != "" {
+                  return $V, ...
+              }
+              return nil, ...
+          - metavariable-regex:
+              metavariable: $DEFAULT
+              regex: '^(?!""$)'
+      - pattern: |
+          $V, $OK := os.LookupEnv(...)
+          ...
+          if !$OK || $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          $V, $OK := os.LookupEnv(...)
+          ...
+          if !$OK {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          if $V, $OK := os.LookupEnv(...); !$OK || $V == "" {
+              $V = $DEFAULT
+          }
+      - pattern: |
+          if $V, $OK := os.LookupEnv(...); $OK && $V != "" {
+              return $V
+          }
+          return $DEFAULT

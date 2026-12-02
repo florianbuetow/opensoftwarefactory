@@ -57,7 +57,10 @@ func (s *service) openObserveSearch(ctx context.Context, sql string, from, to ti
 	if s.openobserve == "" || s.openobserveUser == "" || s.openobservePassword == "" {
 		return openObserveResult{}, errors.New("OpenObserve query is not configured")
 	}
-	body, _ := json.Marshal(map[string]any{"query": map[string]any{"sql": sql, "start_time": from.UnixMicro(), "end_time": to.UnixMicro(), "from": offset, "size": limit}, "search_type": "ui", "timeout": 12})
+	body, err := json.Marshal(map[string]any{"query": map[string]any{"sql": sql, "start_time": from.UnixMicro(), "end_time": to.UnixMicro(), "from": offset, "size": limit}, "search_type": "ui", "timeout": 12})
+	if err != nil {
+		return openObserveResult{}, err
+	}
 	endpoint := s.openobserve + "/api/default/_search?use_cache=false"
 	if signal != "" {
 		endpoint += "&type=" + signal
@@ -409,7 +412,11 @@ func (s *service) getCostSeries(w http.ResponseWriter, r *http.Request, groupFie
 	rates := map[string]*big.Rat{}
 	for _, conversion := range conversions {
 		if conversion.ToCurrency == currency {
-			rate, _ := decimal(conversion.Rate, true)
+			rate, convErr := decimal(conversion.Rate, true)
+			if convErr != nil {
+				s.dependencyFailure(w, fmt.Errorf("invalid conversion rate %s->%s: %w", conversion.FromCurrency, conversion.ToCurrency, convErr))
+				return
+			}
 			rates[conversion.FromCurrency] = rate
 		}
 	}

@@ -9,10 +9,11 @@ rules:
     pattern: $X, _ = $FUNC(...)
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"
 
   - id: go.no-blank-error-check
     languages: [go]
@@ -24,10 +25,11 @@ rules:
       _, _ = $FUNC(...)
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"
 
   - id: go.no-unchecked-error-assignment
     languages: [go]
@@ -38,7 +40,8 @@ rules:
       _ = $FUNC(...)
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"

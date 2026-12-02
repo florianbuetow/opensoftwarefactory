@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,10 +94,13 @@ func (s *Service) compilePrompt(ctx context.Context, prompt string) (string, []r
 			return "", nil, fmt.Errorf("compiling agent: required policy %q: policy service: %w", token.id, err)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		_ = resp.Body.Close()
+		closeErr := resp.Body.Close()
 		cancel()
 		if readErr != nil {
-			return "", nil, fmt.Errorf("compiling agent: required policy %q: policy service: %w", token.id, readErr)
+			return "", nil, fmt.Errorf("compiling agent: required policy %q: policy service: %w", token.id, errors.Join(readErr, closeErr))
+		}
+		if closeErr != nil {
+			return "", nil, fmt.Errorf("compiling agent: required policy %q: policy service: %w", token.id, closeErr)
 		}
 		if resp.StatusCode == http.StatusNotFound {
 			return "", nil, requiredPolicyError{text: fmt.Sprintf("compiling agent: required policy %q does not exist", token.id)}

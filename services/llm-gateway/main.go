@@ -32,13 +32,25 @@ func run() (err error) {
 		return err
 	}
 	if c.BlobstoreURL == "" {
-		c.BlobstoreURL = env("BLOBSTORE_URL", "http://blobstore:8080")
+		blobstoreURL, envErr := requiredEnv("BLOBSTORE_URL")
+		if envErr != nil {
+			return envErr
+		}
+		c.BlobstoreURL = blobstoreURL
 	}
 	if c.EvaluationURL == "" {
-		c.EvaluationURL = env("EVALUATION_URL", "http://evaluation:8080")
+		evaluationURL, envErr := requiredEnv("EVALUATION_URL")
+		if envErr != nil {
+			return envErr
+		}
+		c.EvaluationURL = evaluationURL
 	}
 	if c.Telemetry.Endpoint == "" {
-		c.Telemetry.Endpoint = os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+		endpoint, envErr := requiredEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+		if envErr != nil {
+			return envErr
+		}
+		c.Telemetry.Endpoint = endpoint
 		c.Telemetry.Insecure = strings.HasPrefix(c.Telemetry.Endpoint, "http://")
 	}
 	var level slog.Level
@@ -79,7 +91,11 @@ func run() (err error) {
 	}
 	replayCancel()
 	defer gateway.transport.CloseIdleConnections()
-	server := &http.Server{Addr: env("GATEWAY_ADDR", ":8080"), Handler: gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	addr, err := requiredEnv("GATEWAY_ADDR")
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Addr: addr, Handler: gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go gateway.replayUsageOutboxLoop(ctx)
@@ -101,9 +117,9 @@ func run() (err error) {
 	return nil
 }
 
-func env(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
+func requiredEnv(key string) (string, error) {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value, nil
 	}
-	return fallback
+	return "", fmt.Errorf("%s is required", key)
 }

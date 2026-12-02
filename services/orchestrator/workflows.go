@@ -274,7 +274,7 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rename := func(ref string) string {
-			if name, version, ok := pipeline.ParseWorkflowRef(ref); ok && name == old {
+			if name, version, parsed := pipeline.ParseWorkflowRef(ref); parsed && name == old {
 				return pipeline.WorkflowRef(renamed, version)
 			}
 			return ref
@@ -314,13 +314,16 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
-				if position, ok := step.MemberPositions[from]; ok {
+				if position, hasPos := step.MemberPositions[from]; hasPos {
 					delete(step.MemberPositions, from)
 					step.MemberPositions[to] = position
 				}
 			}
 		}
-		newest, _ := c.find(renamed, 0)
+		newest, ok := c.find(renamed, 0)
+		if !ok {
+			return refuse(http.StatusInternalServerError, "renamed workflow %q disappeared", renamed)
+		}
 		stored = c.view(&newest)
 		return nil
 	})

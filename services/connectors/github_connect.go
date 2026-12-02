@@ -20,6 +20,7 @@ import (
 
 const (
 	githubStateCookieName = "factory_github_state"
+	schemeHTTP            = "http"
 	schemeHTTPS           = "https"
 )
 
@@ -179,7 +180,7 @@ func (s *service) githubAppCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func setGitHubStateCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	// #nosec G124 -- permitted: local Factory kind ingress uses http://localhost; Secure tracks TLS or X-Forwarded-Proto
+	// Local Factory kind ingress uses http://localhost; Secure tracks TLS or X-Forwarded-Proto.
 	http.SetCookie(w, &http.Cookie{
 		Name:     githubStateCookieName,
 		Value:    value,
@@ -409,7 +410,6 @@ func (s *service) verifyGitHubAccess(ctx context.Context, canonicalURL, owner, r
 	}
 	req.Header.Set("Accept", githubMediaType)
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
-	// #nosec G704 -- permitted: target is operator-configured GitHub API base
 	resp, err := client.Do(req)
 	if err != nil {
 		return meta, errors.New("GitHub API check failed: GitHub is not reachable")
@@ -426,8 +426,12 @@ func (s *service) verifyGitHubAccess(ctx context.Context, canonicalURL, owner, r
 		var failure struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(data, &failure)
-		msg := scrubSecret(failure.Message, token)
+		var msg string
+		if unmarshalErr := json.Unmarshal(data, &failure); unmarshalErr == nil {
+			msg = scrubSecret(failure.Message, token)
+		} else {
+			msg = scrubSecret(strings.TrimSpace(string(data)), token)
+		}
 		if msg == "" {
 			msg = resp.Status
 		}
@@ -452,13 +456,18 @@ func (s *service) verifyGitHubAccess(ctx context.Context, canonicalURL, owner, r
 		}
 		branchReq.Header.Set("Accept", githubMediaType)
 		branchReq.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
-		// #nosec G704 -- permitted: target is operator-configured GitHub API base
 		branchResp, err := client.Do(branchReq)
 		if err != nil {
 			return meta, errors.New("GitHub branch check failed: GitHub is not reachable")
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(branchResp.Body, 1<<20))
-		_ = branchResp.Body.Close()
+		_, copyErr := io.Copy(io.Discard, io.LimitReader(branchResp.Body, 1<<20))
+		branchCloseErr := branchResp.Body.Close()
+		if copyErr != nil {
+			return meta, copyErr
+		}
+		if branchCloseErr != nil {
+			return meta, branchCloseErr
+		}
 		if branchResp.StatusCode/100 != 2 {
 			return meta, fmt.Errorf("branch %q was not found or is not accessible on GitHub (%s)", branch, branchResp.Status)
 		}
@@ -486,7 +495,6 @@ func (s *service) probeGitUploadPack(ctx context.Context, canonicalURL, owner, r
 	}
 	req.Header.Set("User-Agent", "git/2.45.0")
 	client := noRedirectClient(s.http)
-	// #nosec G704 -- permitted: canonicalized GitHub HTTPS endpoint with redirects disabled
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("git transport check failed: %s", scrubSecret(err.Error(), token))

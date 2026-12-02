@@ -32,25 +32,42 @@ def required_env(name: str) -> str:
     return value
 
 
+def required_int_env(name: str) -> int:
+    """Return a positive integer from an environment variable; report invalid values and exit with code 1."""
+    raw = required_env(name)
+    try:
+        value = int(raw, 10)
+    except ValueError:
+        sys.stderr.write(f"The environment variable {name} must be an integer, got {raw!r}.\n")
+        sys.exit(1)
+    if value <= 0:
+        sys.stderr.write(f"The environment variable {name} must be positive, got {value}.\n")
+        sys.exit(1)
+    return value
+
+
 DATA = required_env("GIT_HOST_DATA")
 SEED_SCRIPT = os.path.join(required_env("SEED_DIR"), "seed.sh")
 PATH = required_env("PATH")
 HOME = required_env("HOME")
-MAX_BODY = 256 * 1024 * 1024
+MAX_BODY = required_int_env("GIT_HOST_MAX_BODY_BYTES")
 REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9][A-Za-z0-9._-]*\.git/[A-Za-z0-9._/-]+")
 BROWSE_PATH = re.compile(r"/browse/([A-Za-z0-9][A-Za-z0-9._-]*)\.git")
 API_PR_PATH = re.compile(r"/api/repos/([A-Za-z0-9][A-Za-z0-9._-]*)\.git/pulls(?:/([1-9][0-9]*)(?:/(comments|merge))?)?")
-MAX_PREVIEW = 512 * 1024
+MAX_PREVIEW = required_int_env("GIT_HOST_MAX_PREVIEW_BYTES")
 PR_LOCK = threading.Lock()
 
 
-def git(repo: str, *args: str, env: dict[str, str] | None = None) -> bytes:
-    """Run a git command in a repository and return its output."""
-    merged_env = None
-    if env:
-        merged_env = os.environ.copy()
-        merged_env.update(env)
+def git_with_env(repo: str, env: dict[str, str], *args: str) -> bytes:
+    """Run a git command in a repository with extra environment variables and return its output."""
+    merged_env = os.environ.copy()
+    merged_env.update(env)
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True, env=merged_env).stdout
+
+
+def git(repo: str, *args: str) -> bytes:
+    """Run a git command in a repository and return its output."""
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True).stdout
 
 
 def now_iso() -> str:
@@ -116,7 +133,7 @@ def link(base: str, **params: str) -> str:
     return html.escape(base + ("?" + query if query else ""), quote=True)
 
 
-def page(title: str, body: str, home: str = "../") -> str:
+def page(title: str, body: str, home: str) -> str:
     """Wrap a body in the HTML page layout."""
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -185,6 +202,18 @@ def write_json_atomic(path: str, data: dict[str, Any]) -> None:
         raise
 
 
+def query_param(query: dict[str, list[str]], key: str) -> str:
+    """Return the first query value for `key`, or '' when absent."""
+    values = query.get(key)
+    return values[0] if values else ""
+
+
+def payload_str(payload: dict[str, Any], key: str) -> str:
+    """Return a string value from a JSON payload, or '' when absent."""
+    value = payload.get(key)
+    return "" if value is None else str(value)
+
+
 def list_prs(repo: str) -> list[dict[str, Any]]:
     """List all pull requests for a repository, newest first."""
     directory = pr_dir(repo)
@@ -196,7 +225,7 @@ def list_prs(repo: str) -> list[dict[str, Any]]:
             continue
         with open(os.path.join(directory, entry), encoding="utf-8") as handle:
             items.append(json.load(handle))
-    items.sort(key=lambda item: int(item.get("number", 0)), reverse=True)
+    items.sort(key=lambda item: int(item["number"]), reverse=True)
     return items
 
 
@@ -210,7 +239,7 @@ def read_pr(repo: str, number: int) -> dict[str, Any]:
     return data
 
 
-def create_pr(repo: str, title: str, body: str, head: str, base: str, created_by: str = "") -> dict[str, Any]:
+def create_pr(repo: str, title: str, body: str, head: str, base: str, created_by: str) -> dict[str, Any]:
     """Create and persist a pull request record in the repository."""
     clean_title = title.strip()
     clean_head = head.strip()
@@ -221,7 +250,7 @@ def create_pr(repo: str, title: str, body: str, head: str, base: str, created_by
         raise ValueError("Pull request needs distinct head and base branches")
     with PR_LOCK:
         existing = list_prs(repo)
-        next_number = max((int(item.get("number", 0)) for item in existing), default=0) + 1
+        next_number = max((int(item["number"]) for item in existing), default=0) + 1
         stamp = now_iso()
         pr: dict[str, Any] = {
             "number": next_number,
@@ -252,14 +281,14 @@ def update_pr(repo: str, number: int, title: str | None, body: str | None) -> di
     return pr
 
 
-def comment_pr(repo: str, number: int, body: str, author: str = "") -> dict[str, Any]:
+def comment_pr(repo: str, number: int, body: str, author: str) -> dict[str, Any]:
     """Add a comment to a pull request."""
     clean_body = body.strip()
     if not clean_body:
         raise ValueError("Comment needs text")
     with PR_LOCK:
         pr = read_pr(repo, number)
-        comments = list(pr.get("comments") or [])
+        comments = list(pr["comments"])
         comments.append({"body": clean_body, "author": author.strip(), "created": now_iso()})
         pr["comments"] = comments
         pr["updated"] = now_iso()
@@ -267,7 +296,7 @@ def comment_pr(repo: str, number: int, body: str, author: str = "") -> dict[str,
     return pr
 
 
-def merge_pr(repo: str, number: int, merged_by: str = "") -> dict[str, Any]:
+def merge_pr(repo: str, number: int, merged_by: str) -> dict[str, Any]:
     """Merge a pull request's head branch into its base branch in the bare repository."""
     with PR_LOCK:
         pr = read_pr(repo, number)
@@ -287,7 +316,8 @@ def merge_pr(repo: str, number: int, merged_by: str = "") -> dict[str, Any]:
         if merged.returncode != 0:
             raise ValueError("Merge conflict: branches cannot be merged cleanly")
         tree_oid = merged.stdout.decode().strip().splitlines()[0]
-        who = merged_by.strip() or "Git host"
+        clean_merged_by = merged_by.strip()
+        who = clean_merged_by if clean_merged_by else "Git host"
         author_env = {
             "GIT_AUTHOR_NAME": who,
             "GIT_AUTHOR_EMAIL": "git-host@opensoftwarefactory.local",
@@ -295,7 +325,7 @@ def merge_pr(repo: str, number: int, merged_by: str = "") -> dict[str, Any]:
             "GIT_COMMITTER_EMAIL": "git-host@opensoftwarefactory.local",
         }
         message = f"Merge pull request #{number}: {pr['title']}"
-        new_commit = git(repo, "commit-tree", tree_oid, "-p", base_oid, "-p", head_oid, "-m", message, env=author_env).decode().strip()
+        new_commit = git_with_env(repo, author_env, "commit-tree", tree_oid, "-p", base_oid, "-p", head_oid, "-m", message).decode().strip()
         git(repo, "update-ref", base_ref, new_commit, base_oid)
         stamp = now_iso()
         pr["state"] = "merged"
@@ -391,14 +421,14 @@ def pulls_view(repo: str, ref: str, refs: list[str], default: str) -> str:
     rows: list[str] = []
     for pr in prs:
         number = int(pr["number"])
-        state = str(pr.get("state", "open"))
+        state = str(pr["state"])
         badge_class = "badge-merged" if state == "merged" else "badge-open"
         rows.append(
             f'<tr><td class="mono">#{number}</td>'
-            f'<td><a href="{link("", view="pull", ref=ref, pr=str(number))}">{html.escape(str(pr.get("title", "")))}</a></td>'
-            f'<td class="mono">{html.escape(str(pr.get("head", "")))} → {html.escape(str(pr.get("base", "")))}</td>'
+            f'<td><a href="{link("", view="pull", ref=ref, pr=str(number))}">{html.escape(str(pr["title"]))}</a></td>'
+            f'<td class="mono">{html.escape(str(pr["head"]))} → {html.escape(str(pr["base"]))}</td>'
             f'<td><span class="badge {badge_class}">{html.escape(state)}</span></td>'
-            f"<td>{time_html(str(pr.get('created', '')))}</td></tr>"
+            f"<td>{time_html(str(pr['created']))}</td></tr>"
         )
     table = (
         "<table><thead><tr><th>#</th><th>Title</th><th>Branches</th><th>State</th><th>Created</th></tr></thead><tbody>"
@@ -426,21 +456,21 @@ def pulls_view(repo: str, ref: str, refs: list[str], default: str) -> str:
     return table + form
 
 
-def pull_view(repo: str, ref: str, pr_param: str, error: str = "") -> str:
+def pull_view(repo: str, ref: str, pr_param: str, error: str) -> str:
     """Render one pull request, its diff, commits, comments, and merge control."""
     if not pr_param.isdigit():
         raise ValueError("Invalid pull request number")
     number = int(pr_param)
     pr = read_pr(repo, number)
-    state = str(pr.get("state", "open"))
+    state = str(pr["state"])
     badge_class = "badge-merged" if state == "merged" else "badge-open"
-    head_branch = str(pr.get("head", ""))
-    base_branch = str(pr.get("base", ""))
+    head_branch = str(pr["head"])
+    base_branch = str(pr["base"])
     refs = set(branch_names(repo))
     can_diff = head_branch in refs and base_branch in refs
     meta = [
         f'<span class="badge {badge_class}">{html.escape(state)}</span>',
-        f"<span>Created {time_html(str(pr.get('created', '')))}</span>",
+        f"<span>Created {time_html(str(pr['created']))}</span>",
     ]
     if pr.get("created_by"):
         meta.append(f"<span>by {html.escape(str(pr['created_by']))}</span>")
@@ -449,10 +479,10 @@ def pull_view(repo: str, ref: str, pr_param: str, error: str = "") -> str:
     header = (
         f'<p><a href="{link("", view="pulls", ref=ref)}">All pull requests</a></p>'
         f'<div class="pr-card">'
-        f"<h2>#{number} {html.escape(str(pr.get('title', '')))}</h2>"
+        f"<h2>#{number} {html.escape(str(pr['title']))}</h2>"
         f'<p class="muted">{" · ".join(meta)}</p>'
         f'<p class="mono">{html.escape(head_branch)} → {html.escape(base_branch)}</p>'
-        + (f'<p style="white-space:pre-wrap">{html.escape(str(pr.get("body", "")))}</p>' if pr.get("body") else "")
+        + (f'<p style="white-space:pre-wrap">{html.escape(str(pr["body"]))}</p>' if pr.get("body") else "")
     )
     if error:
         header += f'<p style="color:#c23a3a">{html.escape(error)}</p>'
@@ -497,11 +527,11 @@ def pull_view(repo: str, ref: str, pr_param: str, error: str = "") -> str:
             "<h2>Diff</h2><pre>" + (html.escape(patch[:MAX_PREVIEW].decode("utf-8", "replace")) if patch else "No changes.") + "</pre>"
         )
 
-    comments = list(pr.get("comments") or [])
+    comments = list(pr["comments"])
     comment_cards = "".join(
         f'<div class="pr-card"><p class="muted">{html.escape(str(c.get("author") or "Comment"))} · '
-        f"{time_html(str(c.get('created', '')))}</p>"
-        f'<p style="white-space:pre-wrap">{html.escape(str(c.get("body", "")))}</p></div>'
+        f"{time_html(str(c['created']))}</p>"
+        f'<p style="white-space:pre-wrap">{html.escape(str(c["body"]))}</p></div>'
         for c in comments
     )
     comment_form = (
@@ -510,7 +540,7 @@ def pull_view(repo: str, ref: str, pr_param: str, error: str = "") -> str:
         f'<label>Add comment<textarea name="body" rows="3" required></textarea></label>'
         f'<div><button class="btn" type="submit">Comment</button></div></form>'
     )
-    comments_body = comment_cards or '<p class="muted">No comments yet.</p>'
+    comments_body = comment_cards if comment_cards else '<p class="muted">No comments yet.</p>'
     return header + commits_html + diff_html + "<h2>Comments</h2>" + comments_body + comment_form
 
 
@@ -522,31 +552,33 @@ def view_body(
     commit: str,
     refs: list[str],
     default: str,
-    error: str = "",
+    error: str,
 ) -> str:
     """Render the part of the repository page that depends on the view."""
     if view == "commits":
         return commits_view(repo, ref, commit)
     if view == "commit":
-        return commit_view(repo, ref, commit, query.get("commit", [""])[0])
+        return commit_view(repo, ref, commit, query_param(query, "commit"))
     if view == "pulls":
         return pulls_view(repo, ref, refs, default)
     if view == "pull":
-        return pull_view(repo, ref, query.get("pr", [""])[0], error)
-    path = query.get("path", [""])[0]
+        return pull_view(repo, ref, query_param(query, "pr"), error)
+    path = query_param(query, "path")
     if view == "file":
         return file_view(repo, commit, path)
     return files_view(repo, ref, commit, path)
 
 
-def repository_page(repo: str, name: str, query: dict[str, list[str]], error: str = "") -> str:
+def repository_page(repo: str, name: str, query: dict[str, list[str]], error: str) -> str:
     """Render the browser page of a repository for the requested view."""
     refs = branch_names(repo)
     default = git(repo, "symbolic-ref", "--short", "HEAD").decode().strip()
-    ref = query.get("ref", [default])[0]
+    raw_ref = query_param(query, "ref")
+    ref = raw_ref if raw_ref else default
     if ref not in refs:
         raise ValueError("No such branch")
-    view = query.get("view", ["files"])[0]
+    raw_view = query_param(query, "view")
+    view = raw_view if raw_view else "files"
     if view not in ("files", "commits", "file", "commit", "pulls", "pull"):
         raise ValueError("No such view")
     commit = git(repo, "rev-parse", "--verify", f"refs/heads/{ref}^{{commit}}").decode().strip()
@@ -568,7 +600,7 @@ def repository_page(repo: str, name: str, query: dict[str, list[str]], error: st
     )
     body += f'<aside aria-label="Branches">{branch_links}</aside>{tabs}'
     body += view_body(repo, query, view, ref, commit, refs, default, error)
-    return page(name + " · Git host", body)
+    return page(name + " · Git host", body, "../")
 
 
 def read_chunked(stream: io.BufferedIOBase, limit: int) -> bytes:
@@ -708,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
             self.plain(404, "No such repository.\n")
             return
         try:
-            self.html(200, repository_page(repo, name, parse_qs(query)))
+            self.html(200, repository_page(repo, name, parse_qs(query), ""))
         except (ValueError, subprocess.CalledProcessError):
             self.plain(404, "No such branch, file, or directory.\n")
 
@@ -731,15 +763,16 @@ class Handler(BaseHTTPRequestHandler):
                     (form.get("body") or [""])[0],
                     (form.get("head") or [""])[0],
                     (form.get("base") or [""])[0],
+                    "",
                 )
                 self.redirect("?" + urlencode({"view": "pull", "pr": str(pr["number"]), **({"ref": ref} if ref else {})}))
                 return
             if action == "merge" and pr_param.isdigit():
-                merge_pr(repo, int(pr_param))
+                merge_pr(repo, int(pr_param), "")
                 self.redirect("?" + urlencode({"view": "pull", "pr": pr_param, **({"ref": ref} if ref else {})}))
                 return
             if action == "comment" and pr_param.isdigit():
-                comment_pr(repo, int(pr_param), (form.get("body") or [""])[0])
+                comment_pr(repo, int(pr_param), (form.get("body") or [""])[0], "")
                 self.redirect("?" + urlencode({"view": "pull", "pr": pr_param, **({"ref": ref} if ref else {})}))
                 return
             self.plain(400, "Unknown action.\n")
@@ -757,11 +790,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "POST":
                 pr = create_pr(
                     repo,
-                    str(payload.get("title", "")),
-                    str(payload.get("body", "")),
-                    str(payload.get("head", "")),
-                    str(payload.get("base", "")),
-                    str(payload.get("created_by", "")),
+                    payload_str(payload, "title"),
+                    payload_str(payload, "body"),
+                    payload_str(payload, "head"),
+                    payload_str(payload, "base"),
+                    payload_str(payload, "created_by"),
                 )
                 return 201, pr
             return 405, {"error": "Method not allowed"}
@@ -773,9 +806,9 @@ class Handler(BaseHTTPRequestHandler):
             pr_body = str(payload["body"]) if "body" in payload else None
             return 200, update_pr(repo, number, title, pr_body)
         if sub == "comments" and self.command == "POST":
-            return 201, comment_pr(repo, number, str(payload.get("body", "")), str(payload.get("author", "")))
+            return 201, comment_pr(repo, number, payload_str(payload, "body"), payload_str(payload, "author"))
         if sub == "merge" and self.command == "POST":
-            return 200, merge_pr(repo, number, str(payload.get("merged_by", "")))
+            return 200, merge_pr(repo, number, payload_str(payload, "merged_by"))
         return 405, {"error": "Method not allowed"}
 
     def handle_pr_api(self, name: str, pr_str: str | None, sub: str | None, body: bytes) -> None:
@@ -862,8 +895,8 @@ def main() -> None:
     """Seed the repositories and serve them until stopped."""
     if not run_seed(SEED_SCRIPT):
         sys.stderr.write(f"git-host starts without seed data; {SEED_SCRIPT} is not mounted\n")
-    # The server runs in a pod and must be reachable from other pods, so it listens on all interfaces.
-    server = ThreadingHTTPServer(("0.0.0.0", int(required_env("PORT"))), Handler)  # nosec B104
+    # The server runs in a pod and must be reachable from other pods, so BIND_HOST configures the listen address.
+    server = ThreadingHTTPServer((required_env("BIND_HOST"), int(required_env("PORT"))), Handler)
     server.daemon_threads = True
     sys.stderr.write(f"git-host serves {DATA} on port {server.server_address[1]}\n")
     server.serve_forever()

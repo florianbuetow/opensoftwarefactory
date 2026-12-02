@@ -61,8 +61,7 @@ func acquireWriterLock(path string) (*writerLock, error) {
 		return nil, err
 	}
 	if err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("another evaluation writer owns %s: %w", path, err)
+		return nil, errors.Join(fmt.Errorf("another evaluation writer owns %s: %w", path, err), file.Close())
 	}
 	return &writerLock{file: file}, nil
 }
@@ -71,16 +70,21 @@ func (l *writerLock) Close() error {
 	if l == nil || l.file == nil {
 		return nil
 	}
-	_ = unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
-	return l.file.Close()
+	unlockErr := unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
+	closeErr := l.file.Close()
+	return errors.Join(unlockErr, closeErr)
 }
 
 func (s *service) projectorLoop(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
-		_ = s.projectPending(ctx)
-		_ = s.resumeBackfills(ctx)
+		if err := s.projectPending(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("projecting pending evaluation operations failed", "error", err)
+		}
+		if err := s.resumeBackfills(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("resuming evaluation backfills failed", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -141,13 +145,16 @@ func (s *service) projectPending(ctx context.Context) error {
 		}
 		hours = chosen
 	}
+	var projectionErrs []error
 	for _, hour := range hours {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, _ = s.advanceProjection(ctx, hour, generations[hour])
+		if _, advErr := s.advanceProjection(ctx, hour, generations[hour]); advErr != nil {
+			projectionErrs = append(projectionErrs, advErr)
+		}
 	}
-	return nil
+	return errors.Join(projectionErrs...)
 }
 
 // recoverOperation carries an operation forward from the phase it was left in
@@ -192,13 +199,17 @@ func (s *service) recoverOperation(ctx context.Context, id, revision string, op 
 				if readErr != nil || !jsonEquivalent(latest.Data, op.Replacement) {
 					op.Phase = opConflict
 					op.Error = "canonical precondition failed during recovery"
-					_ = persist()
+					if persistErr := persist(); persistErr != nil {
+						return errors.Join(errPrecondition, persistErr)
+					}
 					return errPrecondition
 				}
 			}
 			if writeErr != nil && !errors.Is(writeErr, errPrecondition) {
 				op.Error = writeErr.Error()
-				_ = persist()
+				if persistErr := persist(); persistErr != nil {
+					return errors.Join(writeErr, persistErr)
+				}
 				return writeErr
 			}
 			if strings.HasPrefix(op.ObjectID, "measurements/") {
@@ -223,13 +234,17 @@ func (s *service) recoverOperation(ctx context.Context, id, revision string, op 
 		measurement, err := s.loadMeasurement(ctx, kindUsage, op.MeasurementID)
 		if err != nil {
 			op.Error = err.Error()
-			_ = persist()
+			if persistErr := persist(); persistErr != nil {
+				return errors.Join(err, persistErr)
+			}
 			return err
 		}
 		cost, err := s.calculateCost(ctx, &measurement, "", op.Generation)
 		if err != nil {
 			op.Error = err.Error()
-			_ = persist()
+			if persistErr := persist(); persistErr != nil {
+				return errors.Join(err, persistErr)
+			}
 			return err
 		}
 		condition := "*"
@@ -238,13 +253,14 @@ func (s *service) recoverOperation(ctx context.Context, id, revision string, op 
 			if json.Unmarshal(current.Data, &old) == nil && old.Generation > op.Generation {
 				op.Phase = opProjectionPending
 				op.Error = ""
-				_ = persist()
-				return nil
+				return persist()
 			}
 			condition = current.Revision
 		} else if !errors.Is(readErr, errNotFound) {
 			op.Error = readErr.Error()
-			_ = persist()
+			if persistErr := persist(); persistErr != nil {
+				return errors.Join(readErr, persistErr)
+			}
 			return readErr
 		}
 		op.CostReplacement = &cost
@@ -260,17 +276,24 @@ func (s *service) recoverOperation(ctx context.Context, id, revision string, op 
 		_, err := s.writeObject(ctx, costPrefix+"/"+op.MeasurementID+".json", op.CostReplacement, op.CostExpectedRevision)
 		if errors.Is(err, errPrecondition) {
 			current, readErr := s.readObject(ctx, costPrefix+"/"+op.MeasurementID+".json")
-			expected, _ := json.Marshal(op.CostReplacement)
+			expected, marshalErr := json.Marshal(op.CostReplacement)
+			if marshalErr != nil {
+				return marshalErr
+			}
 			if readErr != nil || !jsonEquivalent(current.Data, expected) {
 				op.Phase = opConflict
 				op.Error = "cost precondition failed during recovery"
-				_ = persist()
+				if persistErr := persist(); persistErr != nil {
+					return errors.Join(errPrecondition, persistErr)
+				}
 				return errPrecondition
 			}
 		}
 		if err != nil && !errors.Is(err, errPrecondition) {
 			op.Error = err.Error()
-			_ = persist()
+			if persistErr := persist(); persistErr != nil {
+				return errors.Join(err, persistErr)
+			}
 			return err
 		}
 		s.syncCostToSQLDB(ctx, op.CostReplacement)

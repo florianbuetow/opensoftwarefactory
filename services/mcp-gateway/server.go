@@ -68,8 +68,10 @@ func (g *gateway) load(ctx context.Context) error {
 func (g *gateway) close() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, e := range g.entries {
-		_ = e.upstream.Close()
+	for name, e := range g.entries {
+		if err := e.upstream.Close(); err != nil {
+			g.log.Warn("closing upstream failed", "service", name, "error", err)
+		}
 	}
 }
 
@@ -93,7 +95,9 @@ func (g *gateway) routes() http.Handler {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Warn("writing JSON response failed", "status", status, "error", err)
+	}
 }
 
 func apiError(w http.ResponseWriter, status int, err error) {
@@ -172,7 +176,9 @@ func (g *gateway) save(w http.ResponseWriter, r *http.Request) {
 	delete(g.invalid, name)
 	g.mu.Unlock()
 	if old != nil && old.upstream != u {
-		_ = old.upstream.Close()
+		if err := old.upstream.Close(); err != nil {
+			g.log.Warn("closing replaced upstream failed", "service", name, "error", err)
+		}
 	}
 	writeJSON(w, 200, c)
 }
@@ -195,7 +201,9 @@ func (g *gateway) remove(w http.ResponseWriter, r *http.Request) {
 	delete(g.invalid, name)
 	g.mu.Unlock()
 	if old != nil {
-		_ = old.upstream.Close()
+		if err := old.upstream.Close(); err != nil {
+			g.log.Warn("closing removed upstream failed", "service", name, "error", err)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -220,7 +228,11 @@ func (g *gateway) fetchUpstreamTools(ctx context.Context, name string, e *entry,
 			g.closeResponse(resp, name)
 		}
 	}()
-	initResp, err := e.upstream.RoundTrip(ctx, initializeRequest("connection-test"), protocolHeaders(true))
+	initReq, err := initializeRequest("connection-test")
+	if err != nil {
+		return nil, err
+	}
+	initResp, err := e.upstream.RoundTrip(ctx, initReq, protocolHeaders(true))
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +249,11 @@ func (g *gateway) fetchUpstreamTools(ctx context.Context, name string, e *entry,
 	if session != "" {
 		notifHeaders.Set("Mcp-Session-Id", session)
 	}
-	initialized, err := e.upstream.RoundTrip(ctx, initializedNotification(), notifHeaders)
+	initNotif, err := initializedNotification()
+	if err != nil {
+		return nil, err
+	}
+	initialized, err := e.upstream.RoundTrip(ctx, initNotif, notifHeaders)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +270,10 @@ func (g *gateway) fetchUpstreamTools(ctx context.Context, name string, e *entry,
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "connection-test", "method": methodToolsList, "params": params})
+		payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "connection-test", "method": methodToolsList, "params": params})
+		if err != nil {
+			return nil, err
+		}
 		headers := protocolHeaders(false)
 		if session != "" {
 			headers.Set("Mcp-Session-Id", session)
@@ -286,7 +305,9 @@ func (g *gateway) fetchUpstreamTools(ctx context.Context, name string, e *entry,
 		}
 		var nextCursor string
 		if rawCursor, ok := result["nextCursor"]; ok {
-			_ = json.Unmarshal(rawCursor, &nextCursor)
+			if err := json.Unmarshal(rawCursor, &nextCursor); err != nil {
+				return nil, fmt.Errorf("upstream nextCursor is invalid: %w", err)
+			}
 		}
 		if nextCursor == "" {
 			break

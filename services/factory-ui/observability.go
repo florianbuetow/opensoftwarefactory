@@ -128,9 +128,12 @@ func (o *observabilityClient) searchWithin(ctx context.Context, sql string, star
 	if !o.configured() {
 		return observabilitySearch{}, errors.New("log search is not configured")
 	}
-	body, _ := json.Marshal(map[string]any{"query": map[string]any{
+	body, err := json.Marshal(map[string]any{"query": map[string]any{
 		"sql": sql, "start_time": start.UnixMicro(), "end_time": end.UnixMicro(), "from": 0, "size": size,
 	}, "search_type": "ui", "timeout": seconds})
+	if err != nil {
+		return observabilitySearch{}, fmt.Errorf("encoding log search request: %w", err)
+	}
 	endpoint := o.base + "/api/default/_search"
 	if signal != "" {
 		endpoint += "?type=" + url.QueryEscape(signal)
@@ -147,11 +150,15 @@ func (o *observabilityClient) searchWithin(ctx context.Context, sql string, star
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		_, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		statusErr := fmt.Errorf("log search returned %s", resp.Status)
 		if resp.StatusCode == http.StatusRequestTimeout {
-			return observabilitySearch{}, errSearchTooSlow
+			statusErr = errSearchTooSlow
 		}
-		return observabilitySearch{}, fmt.Errorf("log search returned %s", resp.Status)
+		if drainErr != nil {
+			return observabilitySearch{}, errors.Join(statusErr, drainErr)
+		}
+		return observabilitySearch{}, statusErr
 	}
 	var result observabilitySearch
 	err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&result)

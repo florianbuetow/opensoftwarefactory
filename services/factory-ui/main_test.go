@@ -432,12 +432,16 @@ func (f failingCloser) Close() error { return f.err }
 
 func TestEnvAndCloseAfter(t *testing.T) {
 	t.Setenv("FACTORY_UI_TEST_ENV", "")
-	if got := env("FACTORY_UI_TEST_ENV", "fallback"); got != "fallback" {
-		t.Fatalf("unset env = %q", got)
+	if _, err := requiredEnv("FACTORY_UI_TEST_ENV"); err == nil {
+		t.Fatal("expected error for unset requiredEnv")
 	}
 	t.Setenv("FACTORY_UI_TEST_ENV", "custom")
-	if got := env("FACTORY_UI_TEST_ENV", "fallback"); got != "custom" {
-		t.Fatalf("set env = %q", got)
+	var bound string
+	if err := loadRequiredEnv([]envBinding{{&bound, "FACTORY_UI_TEST_ENV"}}); err != nil || bound != "custom" {
+		t.Fatalf("loadRequiredEnv = (%q, %v), want (custom, nil)", bound, err)
+	}
+	if err := loadRequiredEnv([]envBinding{{&bound, "FACTORY_UI_TEST_MISSING"}}); err == nil {
+		t.Fatal("expected error for missing envBinding")
 	}
 
 	baseErr := errors.New("base")

@@ -1,0 +1,21 @@
+rules:
+  - id: python.no-env-fallback
+    languages: [python]
+    severity: ERROR
+    message: >
+      Environment variable fallback values hide missing configuration.
+      Read required environment variables without a default and raise an explicit
+      error when unset or empty.
+    paths:
+      include:
+        - services/
+        - scripts/
+      exclude:
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
+    pattern-either:
+      - pattern: os.getenv($KEY, $DEFAULT)
+      - pattern: os.getenv($KEY, default=$DEFAULT)
+      - pattern: os.environ.get($KEY, $DEFAULT)
+      - pattern: os.environ.get($KEY, default=$DEFAULT)

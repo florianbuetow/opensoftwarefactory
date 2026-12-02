@@ -56,7 +56,9 @@ func (s *server) syncRunStart(ctx context.Context, run *RunRecord) {
 		}
 		return
 	}
-	_ = resp.Body.Close()
+	if closeErr := resp.Body.Close(); closeErr != nil && s.logger != nil {
+		s.logger.Warn("closing sqldb response body failed", "trace_id", run.TraceID, "error", closeErr)
+	}
 }
 
 func (s *server) syncRunDelete(ctx context.Context, traceID string) {
@@ -76,5 +78,7 @@ func (s *server) syncRunDelete(ctx context.Context, traceID string) {
 		}
 		return
 	}
-	_ = resp.Body.Close()
+	if closeErr := resp.Body.Close(); closeErr != nil && s.logger != nil {
+		s.logger.Warn("closing sqldb response body failed", "trace_id", traceID, "error", closeErr)
+	}
 }

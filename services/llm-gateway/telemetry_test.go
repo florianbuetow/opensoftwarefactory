@@ -13,20 +13,10 @@ import (
 	"go.opentelemetry.io/otel"
 )
 
-func TestInitTelemetryDisabled(t *testing.T) {
+func TestInitTelemetryRequiresEndpoint(t *testing.T) {
 	shutdown, err := initTelemetry(context.Background(), TelemetryConfig{QueueSize: new(16), BatchSize: new(2)})
-	if err != nil {
-		t.Fatalf("initTelemetry() error = %v", err)
-	}
-
-	_, span := otel.Tracer("test").Start(context.Background(), "disabled")
-	if span.IsRecording() {
-		t.Fatal("disabled telemetry created a recording span")
-	}
-	span.End()
-
-	if err := shutdown(context.Background()); err != nil {
-		t.Fatalf("shutdown() error = %v", err)
+	if err == nil || shutdown != nil {
+		t.Fatalf("expected error for missing telemetry endpoint, got err=%v shutdownNil=%v", err, shutdown == nil)
 	}
 }
 

@@ -264,8 +264,8 @@ func (s *service) exportSet(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 502, err)
 		return
 	}
-	if err := s.refreshPresence(ctx, &set); err != nil {
-		s.fail(w, http.StatusBadGateway, fmt.Errorf("verifying source runs: %w", err))
+	if refreshErr := s.refreshPresence(ctx, &set); refreshErr != nil {
+		s.fail(w, http.StatusBadGateway, fmt.Errorf("verifying source runs: %w", refreshErr))
 		return
 	}
 	name := safeName(set.Name)
@@ -283,22 +283,28 @@ func (s *service) exportSet(w http.ResponseWriter, r *http.Request) {
 		if modified.IsZero() {
 			modified = set.Updated
 		}
-		f, err := zw.CreateHeader(&zip.FileHeader{Name: name + "/" + file, Method: zip.Deflate, Modified: modified})
-		if err != nil {
-			return err
+		f, createErr := zw.CreateHeader(&zip.FileHeader{Name: name + "/" + file, Method: zip.Deflate, Modified: modified})
+		if createErr != nil {
+			return createErr
 		}
-		_, err = f.Write(data)
-		return err
+		_, writeErr := f.Write(data)
+		return writeErr
 	}
 	// Once the download has begun, a failure can only be reported inside the archive.
 	abort := func(err error) {
 		s.log.Warn("evaluation export failed", "set", set.ID, "error", err)
-		_ = add("EXPORT-FAILED.txt", []byte("The export stopped early: "+err.Error()+"\n"), time.Time{})
+		if writeErr := add("EXPORT-FAILED.txt", []byte("The export stopped early: "+err.Error()+"\n"), time.Time{}); writeErr != nil {
+			s.log.Warn("writing evaluation export failure marker failed", "set", set.ID, "error", writeErr)
+		}
 	}
-	if err := add("README.md", []byte(exportReadme), time.Time{}); err != nil {
+	if addErr := add("README.md", []byte(exportReadme), time.Time{}); addErr != nil {
 		return
 	}
-	stored, _ := json.MarshalIndent(set, "", "  ")
+	stored, err := json.MarshalIndent(set, "", "  ")
+	if err != nil {
+		abort(err)
+		return
+	}
 	if err := add("set.json", stored, time.Time{}); err != nil {
 		return
 	}
@@ -318,7 +324,11 @@ func (s *service) exportSet(w http.ResponseWriter, r *http.Request) {
 			abort(fmt.Errorf("run %s: %w", run.TraceID, err))
 			return
 		}
-		data, _ := json.MarshalIndent(manifest, "", "  ")
+		data, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			abort(err)
+			return
+		}
 		if err := add(dir+"manifest.json", data, time.Time{}); err != nil {
 			return
 		}
@@ -354,7 +364,14 @@ func (s *service) exportRun(ctx context.Context, trace string, manifest *exportM
 			file = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(file, path.Ext(file)), n, path.Ext(file))
 		}
 		used[file] = true
-		modified, _ := time.Parse(time.RFC3339Nano, o.Created)
+		var modified time.Time
+		if o.Created != "" {
+			var parseErr error
+			modified, parseErr = time.Parse(time.RFC3339Nano, o.Created)
+			if parseErr != nil {
+				return fmt.Errorf("parsing object %s timestamp: %w", o.ID, parseErr)
+			}
+		}
 		if err := add(file, data, modified); err != nil {
 			return err
 		}

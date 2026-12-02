@@ -16,6 +16,10 @@ rules:
     pattern-regex: '#\s*nosec'
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"

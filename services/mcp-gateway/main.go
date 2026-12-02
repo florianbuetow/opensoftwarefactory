@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,9 +35,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	base := os.Getenv("BLOBSTORE_URL")
+	base := strings.TrimSpace(os.Getenv("BLOBSTORE_URL"))
 	if base == "" {
-		base = "http://blobstore:8080"
+		return errors.New("BLOBSTORE_URL is required")
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	shutdownTelemetry, err := initTelemetry(context.Background(), "mcp-gateway")
@@ -85,8 +86,7 @@ func run() error {
 		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(drain); err != nil {
-			_ = srv.Close()
-			return err
+			return errors.Join(err, srv.Close())
 		}
 	}
 	return nil

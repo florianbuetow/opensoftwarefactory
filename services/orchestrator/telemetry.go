@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -15,7 +18,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
 type runTraceIDKey struct{}
@@ -53,6 +55,24 @@ func newFactoryIDGenerator() *factoryIDGenerator {
 	return &factoryIDGenerator{}
 }
 
+func randomBytes(dst []byte) {
+	if _, err := rand.Read(dst); err != nil {
+		panic(fmt.Errorf("reading cryptographic random bytes: %w", err))
+	}
+}
+
+func (g *factoryIDGenerator) randomSpanID() trace.SpanID {
+	var sid trace.SpanID
+	for !sid.IsValid() {
+		var buf [8]byte
+		randomBytes(buf[:])
+		if binary.LittleEndian.Uint64(buf[:]) != 0 {
+			sid = trace.SpanID(buf)
+		}
+	}
+	return sid
+}
+
 func (g *factoryIDGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) {
 	if tid, ok := ctx.Value(runTraceIDKey{}).(trace.TraceID); ok && tid.IsValid() {
 		return tid, g.NewSpanID(ctx, tid)
@@ -61,35 +81,34 @@ func (g *factoryIDGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.S
 	defer g.mu.Unlock()
 	var tid trace.TraceID
 	for !tid.IsValid() {
-		_, _ = rand.Read(tid[:])
+		randomBytes(tid[:])
 	}
-	var sid trace.SpanID
-	for !sid.IsValid() {
-		_, _ = rand.Read(sid[:])
-	}
-	return tid, sid
+	return tid, g.randomSpanID()
 }
 
 func (g *factoryIDGenerator) NewSpanID(_ context.Context, _ trace.TraceID) trace.SpanID {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var sid trace.SpanID
-	for !sid.IsValid() {
-		var buf [8]byte
-		_, _ = rand.Read(buf[:])
-		if binary.LittleEndian.Uint64(buf[:]) != 0 {
-			sid = trace.SpanID(buf)
-		}
+	return g.randomSpanID()
+}
+
+func validateTelemetryEndpoint(endpoint string) error {
+	parsed, err := url.ParseRequestURI(endpoint)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must be an absolute HTTP(S) URL without credentials, query, or fragment")
 	}
-	return sid
+	return nil
 }
 
 func initTelemetry(ctx context.Context, service string) (func(context.Context) error, error) {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	endpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
 	if endpoint == "" {
-		otel.SetTracerProvider(noop.NewTracerProvider())
-		return func(context.Context) error { return nil }, nil
+		return nil, errors.New("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is required")
+	}
+	if err := validateTelemetryEndpoint(endpoint); err != nil {
+		return nil, err
 	}
 	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint), otlptracehttp.WithInsecure())
 	if err != nil {
@@ -97,8 +116,7 @@ func initTelemetry(ctx context.Context, service string) (func(context.Context) e
 	}
 	res, err := resource.New(ctx, resource.WithAttributes(attribute.String("service.name", service)))
 	if err != nil {
-		_ = exporter.Shutdown(ctx)
-		return nil, err
+		return nil, errors.Join(err, exporter.Shutdown(ctx))
 	}
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),

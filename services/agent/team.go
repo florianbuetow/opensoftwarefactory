@@ -212,7 +212,10 @@ func teamNote(team string, t teamFile, member string, channels []teamChannel, pu
 	workflowChannel := ""
 	for _, c := range channels {
 		if len(c.Members) == 2 {
-			other, _ := c.otherSide(member)
+			other, ok := c.otherSide(member)
+			if !ok {
+				continue
+			}
 			switch {
 			case !c.sends(member):
 				fmt.Fprintf(&b, "- channel `%s` <- receives from `%s` only; you cannot send on it.", c.ID, other)

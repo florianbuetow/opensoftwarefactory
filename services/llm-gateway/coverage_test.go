@@ -52,12 +52,12 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func TestEnvHelper(t *testing.T) {
 	t.Setenv("LLM_GATEWAY_TEST_ENV", "custom-value")
-	if got := env("LLM_GATEWAY_TEST_ENV", "fallback"); got != "custom-value" {
-		t.Fatalf("got %q, want custom-value", got)
+	if got, err := requiredEnv("LLM_GATEWAY_TEST_ENV"); err != nil || got != "custom-value" {
+		t.Fatalf("got (%q, %v), want (custom-value, nil)", got, err)
 	}
 	t.Setenv("LLM_GATEWAY_TEST_ENV", "")
-	if got := env("LLM_GATEWAY_TEST_ENV", "fallback"); got != "fallback" {
-		t.Fatalf("got %q, want fallback", got)
+	if _, err := requiredEnv("LLM_GATEWAY_TEST_ENV"); err == nil {
+		t.Fatal("expected error for empty requiredEnv")
 	}
 }
 

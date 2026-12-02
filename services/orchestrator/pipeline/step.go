@@ -51,9 +51,17 @@ func StepActivity(store Store, creator string, h Handler) func(context.Context, 
 // Dial connects to Temporal at TEMPORAL_ADDRESS in TEMPORAL_NAMESPACE,
 // retrying for up to two minutes while Temporal starts.
 func Dial(interceptors ...interceptor.ClientInterceptor) (client.Client, error) {
+	hostPort, err := requiredEnv("TEMPORAL_ADDRESS")
+	if err != nil {
+		return nil, err
+	}
+	namespace, err := requiredEnv("TEMPORAL_NAMESPACE")
+	if err != nil {
+		return nil, err
+	}
 	opts := client.Options{
-		HostPort:     env("TEMPORAL_ADDRESS", "temporal:7233"),
-		Namespace:    env("TEMPORAL_NAMESPACE", "default"),
+		HostPort:     hostPort,
+		Namespace:    namespace,
 		Interceptors: interceptors,
 	}
 	deadline := time.Now().Add(2 * time.Minute)
@@ -71,6 +79,6 @@ func Dial(interceptors ...interceptor.ClientInterceptor) (client.Client, error) 
 // taskQueue as their creator.
 func ServeStep(c client.Client, store Store, taskQueue string, h Handler) error {
 	w := worker.New(c, taskQueue, worker.Options{})
-	w.RegisterActivityWithOptions(StepActivity(store, taskQueue, h), activity.RegisterOptions{Name: env("STEP_ACTIVITY", DefaultActivity)})
+	w.RegisterActivityWithOptions(StepActivity(store, taskQueue, h), activity.RegisterOptions{Name: DefaultActivity})
 	return w.Run(worker.InterruptCh())
 }

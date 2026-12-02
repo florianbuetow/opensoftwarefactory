@@ -143,19 +143,25 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 	stopped := false
 	for msg := range batch.Messages() {
 		if stopped {
-			_ = msg.Nak()
+			if err := msg.Nak(); err != nil {
+				s.log.Warn("nacking skipped event viewer message failed", "error", err)
+			}
 			continue
 		}
 		meta, metaErr := msg.Metadata()
 		if metaErr != nil {
-			_ = msg.Nak()
+			if err := msg.Nak(); err != nil {
+				s.log.Warn("nacking event viewer message without metadata failed", "error", err)
+			}
 			continue
 		}
 		var event factoryEvent
 		if json.Unmarshal(msg.Data(), &event) == nil && (query == "" || strings.Contains(strings.ToLower(string(msg.Data())), strings.ToLower(query))) {
 			if bytesUsed+len(msg.Data()) > s.cfg.viewerMaxBytes {
 				stopped = true
-				_ = msg.Nak()
+				if err := msg.Nak(); err != nil {
+					s.log.Warn("nacking oversized event viewer message failed", "error", err)
+				}
 				continue
 			}
 			if len(out.Events) < limit {
@@ -163,7 +169,9 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 				bytesUsed += len(msg.Data())
 			}
 		}
-		_ = msg.Ack()
+		if err := msg.Ack(); err != nil {
+			s.log.Warn("acknowledging event viewer message failed", "error", err)
+		}
 		out.NextSequence = meta.Sequence.Stream + 1
 		if len(out.Events) >= limit {
 			stopped = true
@@ -195,7 +203,9 @@ func (s *service) runViewerCleanup(ctx context.Context) {
 			}
 			s.viewerMu.Unlock()
 			for _, id := range expired {
-				_ = s.js.DeleteConsumer(ctx, s.eventStream, id)
+				if err := s.js.DeleteConsumer(ctx, s.eventStream, id); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+					s.log.Warn("deleting expired event viewer consumer failed", "consumer", id, "error", err)
+				}
 			}
 		}
 	}

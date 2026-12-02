@@ -9,9 +9,13 @@ rules:
     pattern: $VAR = $DICT[$KEY] if $KEY in $DICT else $DEFAULT
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-or-operator-fallback
     languages: [python]
@@ -37,9 +41,13 @@ rules:
     pattern: $VAR = $EXPR or $DEFAULT
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-getattr-with-default
     languages: [python]
@@ -50,9 +58,13 @@ rules:
     pattern: getattr($OBJ, $ATTR, $DEFAULT)
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-ternary-none-check-fallback
     languages: [python]
@@ -63,9 +75,13 @@ rules:
     pattern: $VAR = $DEFAULT if $EXPR is None else $EXPR
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-walrus-or-fallback
     languages: [python]
@@ -76,6 +92,10 @@ rules:
     pattern: ($VAR := $EXPR) or $DEFAULT
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"

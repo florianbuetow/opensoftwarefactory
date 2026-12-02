@@ -41,7 +41,15 @@ PLAN.md
 
 # Locally built service binaries.
 /services/agent/agent
+/services/blobstore/blobstore
+/services/connectors/connectors
+/services/evaluation/evaluation
 /services/factory-ui/factory-ui
+/services/llm-gateway/llm-gateway
+/services/mcp-gateway/mcp-gateway
+/services/orchestrator/orchestrator
+/services/registry/registry
+/services/sqldb/sqldb
 # Examples are private, local-only material.
 /examples/
 .impeccable/

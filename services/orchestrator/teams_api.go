@@ -127,7 +127,10 @@ func (s *server) buildMemberChannels(ctx context.Context, comms pipeline.TeamCom
 	for _, p := range pending {
 		pendingMap[p.Channel] = p
 	}
-	notified, _ := comms.NotifiedSeqs(ctx, manifest.TraceID, team, member)
+	notified, err := comms.NotifiedSeqs(ctx, manifest.TraceID, team, member)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]pipeline.ChannelStatus, 0, len(own))
 	for _, ch := range own {
 		pulled, numPending, _ := comms.ConsumerCursor(ctx, manifest.TraceID, team, member, ch.ID)
@@ -280,7 +283,11 @@ func (s *server) getTeamChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	finished, _ := s.teamIsFinished(r.Context(), team)
+	finished, err := s.teamIsFinished(r.Context(), team)
+	if err != nil {
+		s.fail(w, http.StatusBadGateway, err)
+		return
+	}
 	humanPending := map[string]int{}
 	var humanOwn []pipeline.TeamChannel
 	for _, ch := range manifest.Channels {
@@ -661,7 +668,11 @@ func (s *server) handleShutdown(w http.ResponseWriter, r *http.Request, step str
 		Reason:      strings.TrimSpace(body.Reason),
 	}
 	if mode == pipeline.ShutdownCooperative && s.blobs != nil {
-		payload, _ := json.MarshalIndent(req, "", "  ")
+		payload, err := json.MarshalIndent(req, "", "  ")
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, err)
+			return
+		}
 		meta := pipeline.Meta{Creator: requestedBy, TraceID: trace}
 		prefix := pipeline.RunPrefix(trace)
 		if step == "" {
@@ -674,7 +685,10 @@ func (s *server) handleShutdown(w http.ResponseWriter, r *http.Request, step str
 				s.fail(w, http.StatusBadGateway, err)
 				return
 			}
-			_ = s.blobs.Put(r.Context(), pipeline.TeamPath(prefix, step)+"/shutdown.json", payload, meta)
+			if err := s.blobs.Put(r.Context(), pipeline.TeamPath(prefix, step)+"/shutdown.json", payload, meta); err != nil {
+				s.fail(w, http.StatusBadGateway, err)
+				return
+			}
 		}
 	}
 	if err := s.runner.SignalShutdown(r.Context(), trace, req); err != nil {

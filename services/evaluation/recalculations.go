@@ -143,37 +143,50 @@ func (s *service) startRecalculation(w http.ResponseWriter, r *http.Request) {
 		s.dependencyFailure(w, err)
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"id": job.ID, "display_currency": job.DisplayCurrency, "measurement_ids": job.MeasurementIDs, "from": job.From, "to": job.To})
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, s.orchestrator+"/api/measurement-recalculations", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.http.Do(req)
+	body, err := json.Marshal(map[string]any{"id": job.ID, "display_currency": job.DisplayCurrency, "measurement_ids": job.MeasurementIDs, "from": job.From, "to": job.To})
+	if err != nil {
+		s.dependencyFailure(w, err)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.orchestrator+"/api/measurement-recalculations", bytes.NewReader(body))
 	if err != nil {
 		job.Status = jobStartFailed
 		job.Error = err.Error()
 	} else {
-		defer func() {
-			if closeErr := resp.Body.Close(); closeErr != nil {
-				s.log.Error("closing the orchestrator response failed", "recalculation", job.ID, "error", closeErr)
-			}
-		}()
-		if resp.StatusCode/100 != 2 {
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := s.http.Do(req)
+		if doErr != nil {
 			job.Status = jobStartFailed
-			job.Error = "orchestrator returned " + resp.Status
+			job.Error = doErr.Error()
 		} else {
-			var accepted struct {
-				WorkflowID string `json:"workflow_id"`
-			}
-			if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&accepted) != nil || accepted.WorkflowID == "" {
+			defer func() {
+				if closeErr := resp.Body.Close(); closeErr != nil {
+					s.log.Error("closing the orchestrator response failed", "recalculation", job.ID, "error", closeErr)
+				}
+			}()
+			if resp.StatusCode/100 != 2 {
 				job.Status = jobStartFailed
-				job.Error = "orchestrator response omitted workflow_id"
+				job.Error = "orchestrator returned " + resp.Status
 			} else {
-				job.Status = jobRunning
-				job.WorkflowID = accepted.WorkflowID
+				var accepted struct {
+					WorkflowID string `json:"workflow_id"`
+				}
+				if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&accepted) != nil || accepted.WorkflowID == "" {
+					job.Status = jobStartFailed
+					job.Error = "orchestrator response omitted workflow_id"
+				} else {
+					job.Status = jobRunning
+					job.WorkflowID = accepted.WorkflowID
+				}
 			}
 		}
 	}
 	job.UpdatedAt = time.Now().UTC()
-	jobRevision, _ = s.writeObject(r.Context(), jobPrefix+"/"+job.ID+".json", job, jobRevision)
+	jobRevision, writeErr := s.writeObject(r.Context(), jobPrefix+"/"+job.ID+".json", job, jobRevision)
+	if writeErr != nil {
+		s.dependencyFailure(w, writeErr)
+		return
+	}
 	job.Revision = jobRevision
 	if job.Status == jobStartFailed {
 		writeJSON(w, 503, recalculationResponse(&job))
@@ -283,7 +296,11 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 			failures++
 			continue
 		}
-		raw, _ := json.Marshal(cost)
+		raw, marshalErr := json.Marshal(cost)
+		if marshalErr != nil {
+			failures++
+			continue
+		}
 		condition := "*"
 		if current, readErr := s.readObject(r.Context(), costPrefix+"/"+id+".json"); readErr == nil {
 			var old CurrentCost
@@ -319,7 +336,12 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if failures == 0 && end == len(ids) {
-		projectionsComplete, _ = s.recalculationProjectionComplete(r.Context(), hours, job.Generation)
+		var compErr error
+		projectionsComplete, compErr = s.recalculationProjectionComplete(r.Context(), hours, job.Generation)
+		if compErr != nil {
+			s.dependencyFailure(w, compErr)
+			return
+		}
 	}
 	switch {
 	case failures > 0:

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -55,17 +56,31 @@ func run() error {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
 		}
 	}()
+	var blobURL, registryURL, policyRegistryURL, skillRegistryURL, llmURL, evaluationURL, toolGatewayURL, mcpGatewayURL, chatAddr string
+	if loadErr := loadRequiredEnv([]envBinding{
+		{&blobURL, "BLOB_URL"},
+		{&registryURL, "AGENT_REGISTRY_URL"},
+		{&policyRegistryURL, "POLICY_REGISTRY_URL"},
+		{&skillRegistryURL, "SKILL_REGISTRY_URL"},
+		{&llmURL, "LLM_URL"},
+		{&evaluationURL, "EVALUATION_URL"},
+		{&toolGatewayURL, "TOOL_GATEWAY_URL"},
+		{&mcpGatewayURL, "MCP_GATEWAY_URL"},
+		{&chatAddr, "CHAT_ADDR"},
+	}); loadErr != nil {
+		return loadErr
+	}
 	tracedHTTP := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	svc := &Service{
 		Settings:          settings,
-		Store:             HTTPStore{BaseURL: env("BLOB_URL", "http://blobstore:8080/blobs"), Client: tracedHTTP},
-		RegistryURL:       env("AGENT_REGISTRY_URL", "http://agent-registry:8080"),
-		PolicyRegistryURL: env("POLICY_REGISTRY_URL", "http://policy-registry:8080"),
-		SkillRegistryURL:  env("SKILL_REGISTRY_URL", "http://skill-registry:8080"),
-		LLMURL:            env("LLM_URL", "http://llm-gateway:8080/v1"),
-		EvaluationURL:     env("EVALUATION_URL", "http://evaluation:8080"),
-		ToolGatewayURL:    env("TOOL_GATEWAY_URL", "http://tool-gateway:8080"),
-		MCPGatewayURL:     env("MCP_GATEWAY_URL", "http://mcp-gateway:8080"),
+		Store:             HTTPStore{BaseURL: blobURL, Client: tracedHTTP},
+		RegistryURL:       registryURL,
+		PolicyRegistryURL: policyRegistryURL,
+		SkillRegistryURL:  skillRegistryURL,
+		LLMURL:            llmURL,
+		EvaluationURL:     evaluationURL,
+		ToolGatewayURL:    toolGatewayURL,
+		MCPGatewayURL:     mcpGatewayURL,
 		HTTP:              tracedHTTP,
 		Logger:            logger,
 	}
@@ -84,7 +99,7 @@ func run() error {
 	replayCancel()
 	go svc.replayExtractionLoop(serviceCtx)
 	// The chat API serves interactive sessions next to the worker and stops with it.
-	chatServer := &http.Server{Addr: env("CHAT_ADDR", ":8080"), Handler: otelhttp.NewHandler(svc.routes(), "agent.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	chatServer := &http.Server{Addr: chatAddr, Handler: otelhttp.NewHandler(svc.routes(), "agent.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	stop := make(chan interface{}, 2)
 	chatFailed := make(chan error, 1)
 	go func() {
@@ -124,13 +139,21 @@ func run() error {
 
 // dial connects to Temporal, retrying for up to two minutes while it starts.
 func dial() (client.Client, error) {
+	hostPort, err := requiredEnv("TEMPORAL_ADDRESS")
+	if err != nil {
+		return nil, err
+	}
+	namespace, err := requiredEnv("TEMPORAL_NAMESPACE")
+	if err != nil {
+		return nil, err
+	}
 	tracing, err := temporalotel.NewTracingInterceptor(temporalotel.TracerOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("creating tracing interceptor: %w", err)
 	}
 	opts := client.Options{
-		HostPort:     env("TEMPORAL_ADDRESS", "temporal:7233"),
-		Namespace:    env("TEMPORAL_NAMESPACE", "default"),
+		HostPort:     hostPort,
+		Namespace:    namespace,
 		Interceptors: []interceptor.ClientInterceptor{tracing},
 	}
 	deadline := time.Now().Add(2 * time.Minute)
@@ -143,9 +166,25 @@ func dial() (client.Client, error) {
 	}
 }
 
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+type envBinding struct {
+	target *string
+	key    string
+}
+
+func loadRequiredEnv(bindings []envBinding) error {
+	for _, b := range bindings {
+		v, err := requiredEnv(b.key)
+		if err != nil {
+			return err
+		}
+		*b.target = v
 	}
-	return fallback
+	return nil
+}
+
+func requiredEnv(key string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v, nil
+	}
+	return "", fmt.Errorf("%s is required", key)
 }

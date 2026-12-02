@@ -724,13 +724,13 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		prompt, policies, err = s.compilePrompt(compileCtx, prompt)
 		if err != nil {
 			record.Events[len(record.Events)-1] = finishEventSpan(&compileEvent, compileSpan, statusFailed, categorizedError{"policy_registry", err.Error()})
-			_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
+			checkpointErr := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
 			log.Error("policy compilation failed", "error", err)
 			var required requiredPolicyError
 			if errors.As(err, &required) {
-				return StepResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidAgent", nil)
+				return StepResult{}, errors.Join(temporal.NewNonRetryableApplicationError(err.Error(), "InvalidAgent", nil), checkpointErr)
 			}
-			return StepResult{}, err
+			return StepResult{}, errors.Join(err, checkpointErr)
 		}
 		provenance := make([]string, 0, len(policies))
 		for _, policy := range policies {
@@ -738,8 +738,8 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 			if putErr := s.Store.Put(compileCtx, snapshot, []byte(policy.Content), meta); putErr != nil {
 				evidenceErr := fmt.Errorf("writing policy evidence %q: %w", policy.ID, putErr)
 				record.Events[len(record.Events)-1] = finishEventSpan(&compileEvent, compileSpan, statusFailed, evidenceErr)
-				_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
-				return StepResult{}, evidenceErr
+				checkpointErr := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
+				return StepResult{}, errors.Join(evidenceErr, checkpointErr)
 			}
 			record.PromptEvidence.Policies = append(record.PromptEvidence.Policies, PolicyEvidence{
 				ID: policy.ID, Version: policy.Version,
@@ -794,11 +794,11 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		if tools, routes, err = s.discoverTools(eventCtx, selected); err != nil {
 			err = translateAgentTimeout(ctx, err)
 			record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))
-			_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
+			checkpointErr := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
 			if errorCategory(err) == categoryTimeout {
-				return StepResult{}, err
+				return StepResult{}, errors.Join(err, checkpointErr)
 			}
-			return StepResult{}, fmt.Errorf("agent %s cannot start: %w", req.Agent, err)
+			return StepResult{}, errors.Join(fmt.Errorf("agent %s cannot start: %w", req.Agent, err), checkpointErr)
 		}
 		record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusCompleted, nil)
 		if err := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log); err != nil {
@@ -842,8 +842,8 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 			log.Warn("model call completed", "model", def.Models[0], "turn", calls, "status", statusFailed,
 				"estimated_input_tokens", inputEstimate, "estimation_method", estimationMethod,
 				"processing_time_ms", record.Events[len(record.Events)-1].DurationMS, "error_category", errorCategory(err))
-			_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
-			return StepResult{}, err
+			checkpointErr := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
+			return StepResult{}, errors.Join(err, checkpointErr)
 		}
 		record.Events[len(record.Events)-1] = finishEventSpan(&event, eventTrace, statusCompleted, nil)
 		record.Events[len(record.Events)-1].MeasurementID = c.MeasurementID
@@ -891,10 +891,10 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 				log.Warn("tool output completed", "tool", tc.Function.Name, "turn", calls, "status", statusFailed,
 					"estimated_input_tokens", toolInputEstimate, "estimation_method", estimationMethod,
 					"processing_time_ms", finished.DurationMS, "error_category", finished.Category)
-				_ = s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
+				checkpointErr := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log)
 				log.Warn("tool call completed", "tool", tc.Function.Name, "turn", calls, "outcome", statusFailed,
 					"duration_ms", finished.DurationMS, "error_category", finished.Category)
-				return StepResult{}, err
+				return StepResult{}, errors.Join(err, checkpointErr)
 			}
 			status := statusCompleted
 			var toolErr error
@@ -964,7 +964,11 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	}
 	if def.OutputContract != nil {
 		record.OutputValidation = validateOutput(answer, *def.OutputContract)
-		record.ExtractionObligation = makeExtractionIntent(req, ref, *def.OutputContract, record.OutputValidation)
+		intent, err := makeExtractionIntent(req, ref, *def.OutputContract, record.OutputValidation)
+		if err != nil {
+			return StepResult{}, err
+		}
+		record.ExtractionObligation = intent
 		if record.ExtractionObligation == nil {
 			log.Warn("judge extraction not submitted", "reason", "target identity missing")
 		} else {
@@ -997,7 +1001,9 @@ func (s *Service) resumeCompletedExtraction(ctx context.Context, req *StepReques
 	}
 	log.Info("resuming durable extraction without rerunning agent", "artifact", req.OutputArtifact)
 	s.deliverExtraction(ctx, previous.ExtractionObligation, req.TraceID, log)
-	_ = s.persistRunRecord(&previous, req.OutputArtifact, Meta{Creator: "agent:" + previous.Agent, TraceID: req.TraceID})
+	if err := s.persistRunRecord(&previous, req.OutputArtifact, Meta{Creator: "agent:" + previous.Agent, TraceID: req.TraceID}); err != nil {
+		log.Error("persisting resumed extraction obligation in run record failed", "error", err)
+	}
 	return StepResult{Artifact: req.OutputArtifact}, true
 }
 
@@ -1225,7 +1231,7 @@ func modelToolName(ref string, used map[string]string) string {
 	return alias + "_" + sum
 }
 
-func (s *Service) toolGatewayNamespaces(ctx context.Context) (map[string]bool, error) {
+func (s *Service) toolGatewayNamespaces(ctx context.Context) (namespaces map[string]bool, err error) {
 	base := strings.TrimRight(strings.TrimSpace(s.ToolGatewayURL), "/")
 	if base == "" {
 		return nil, nil
@@ -1242,9 +1248,12 @@ func (s *Service) toolGatewayNamespaces(ctx context.Context) (map[string]bool, e
 	if err != nil {
 		return nil, fmt.Errorf("listing tool gateway namespaces: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if readErr != nil {
+			return nil, fmt.Errorf("listing tool gateway namespaces: HTTP %d (reading body: %w)", resp.StatusCode, readErr)
+		}
 		return nil, fmt.Errorf("listing tool gateway namespaces: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var payload struct {
@@ -1253,7 +1262,7 @@ func (s *Service) toolGatewayNamespaces(ctx context.Context) (map[string]bool, e
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("decoding tool gateway namespaces: %w", err)
 	}
-	namespaces := make(map[string]bool, len(payload.Namespaces))
+	namespaces = make(map[string]bool, len(payload.Namespaces))
 	for _, ns := range payload.Namespaces {
 		if ns != "" {
 			namespaces[ns] = true
@@ -1288,10 +1297,14 @@ func (s *Service) discoverTools(ctx context.Context, selected []string) (tools [
 	routes = map[string]toolRoute{}
 	aliases := map[string]string{}
 	clients := []*mcpClient{}
-	closeClients := func() {
+	closeClients := func() error {
+		var closeErrs []error
 		for _, client := range clients {
-			_ = client.close()
+			if closeErr := client.close(); closeErr != nil {
+				closeErrs = append(closeErrs, closeErr)
+			}
 		}
+		return errors.Join(closeErrs...)
 	}
 	toolBase := strings.TrimRight(s.ToolGatewayURL, "/")
 	mcpBase := strings.TrimRight(s.MCPGatewayURL, "/")
@@ -1309,13 +1322,11 @@ func (s *Service) discoverTools(ctx context.Context, selected []string) (tools [
 		}
 		clients = append(clients, client)
 		if connectErr := client.connect(ctx); connectErr != nil {
-			closeClients()
-			return nil, nil, fmt.Errorf("discovering MCP service %q: %w", server, connectErr)
+			return nil, nil, errors.Join(fmt.Errorf("discovering MCP service %q: %w", server, connectErr), closeClients())
 		}
 		offered, listErr := client.listTools(ctx)
 		if listErr != nil {
-			closeClients()
-			return nil, nil, fmt.Errorf("listing MCP service %q: %w", server, listErr)
+			return nil, nil, errors.Join(fmt.Errorf("listing MCP service %q: %w", server, listErr), closeClients())
 		}
 		available := map[string]mcpTool{}
 		for _, tool := range offered {
@@ -1326,8 +1337,7 @@ func (s *Service) discoverTools(ctx context.Context, selected []string) (tools [
 		for _, selection := range byServer[server] {
 			tool, ok := available[selection.name]
 			if !ok {
-				closeClients()
-				return nil, nil, fmt.Errorf("configured tool %q is not offered by %s", selection.ref, gatewayLabel)
+				return nil, nil, errors.Join(fmt.Errorf("configured tool %q is not offered by %s", selection.ref, gatewayLabel), closeClients())
 			}
 			alias := modelToolName(selection.ref, aliases)
 			aliases[alias] = selection.ref

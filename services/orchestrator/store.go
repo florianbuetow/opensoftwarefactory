@@ -102,7 +102,10 @@ func (s *workflowStore) walk(ctx context.Context, path string) error {
 		if path == "" {
 			return fmt.Errorf("%s/%s: a version directory needs a workflow name", workflowPrefix, dir)
 		}
-		version, _ := strconv.Atoi(match[1])
+		version, err := strconv.Atoi(match[1])
+		if err != nil {
+			return fmt.Errorf("parsing version %s: %w", dir, err)
+		}
 		id := workflowID(path, version)
 		data, err := s.blobs.Get(ctx, id)
 		if err != nil {

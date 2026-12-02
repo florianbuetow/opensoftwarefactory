@@ -13,6 +13,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dir = await mkdtemp(path.join(tmpdir(), "factory-scheduler-"));
 const children = [];
 let provider;
+let telemetryCollector;
+let telemetryEndpoint = "";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function freePort() {
@@ -37,7 +39,7 @@ async function api(base, method, route, body, expected = 200, headers = {}) {
 
 function launch(name, binary, args, env = {}) {
   const child = spawn(binary, args, {
-    env: { ...process.env, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "", ...env },
+    env: { ...process.env, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: telemetryEndpoint, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.output = "";
@@ -81,6 +83,9 @@ async function until(fn, description) {
 }
 
 try {
+  telemetryCollector = http.createServer((req, res) => { req.resume(); res.on("end", () => { res.writeHead(200); res.end(); }); });
+  await new Promise((resolve, reject) => { telemetryCollector.once("error", reject); telemetryCollector.listen(0, "127.0.0.1", resolve); });
+  telemetryEndpoint = `http://127.0.0.1:${telemetryCollector.address().port}/v1/traces`;
   const nats = process.env.NATS_SERVER_BIN || path.join(root, "scratch/measurements/bin/nats-server");
   await access(nats);
   let temporal = process.env.TEMPORAL_BIN;
@@ -143,8 +148,11 @@ try {
     SQLDB_URL: url("sqldb"), SQLDB_PATH: path.join(dir, "factory.db"),
     EVALUATION_URL: url("evaluation"), ORCHESTRATOR_URL: url("orchestrator"),
     AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
+    SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: "http://127.0.0.1:1",
+    CONNECTORS_URL: "http://127.0.0.1:1", AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: "http://127.0.0.1:1", TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`,
     TEMPORAL_NAMESPACE: "default", NATS_URL: `nats://127.0.0.1:${ports.nats}`,
+    NATS_STREAM: "FACTORY_WORKFLOW_EVENTS",
     NATS_USER: "fixture-publisher", NATS_PASSWORD: "fixture-publisher",
   };
 
@@ -161,12 +169,13 @@ try {
   ], {
     ...shared, EVALUATION_ADDR: `127.0.0.1:${ports.evaluation}`,
     EVALUATION_LOCK_PATH: path.join(dir, "state/writer.lock"),
+    EVALUATION_PROJECTION_STREAM: "factory_measurements",
     OPENOBSERVE_CONFIG: path.join(dir, "absent.env"), OPENOBSERVE_URL: "http://127.0.0.1:1",
   }), url("evaluation") + "/healthz");
   await ready(launch("registry", path.join(dir, "registry"), [
     "-config", path.join(root, "infra/kubernetes/base/registries/config.yaml"),
     "-addr", `127.0.0.1:${ports.registry}`,
-  ], shared), url("registry") + "/healthz");
+  ], { ...shared, OTEL_SERVICE_NAME: "agent-registry" }), url("registry") + "/healthz");
 
   const gatewayCfg = {
     telemetry: { queue_size: 512, batch_size: 128 },
@@ -291,5 +300,6 @@ try {
 } finally {
   for (const c of children.reverse()) await stopChild(c);
   if (provider) await new Promise((r) => provider.close(r));
+  if (telemetryCollector) await new Promise((r) => telemetryCollector.close(r));
   await rm(dir, { recursive: true, force: true });
 }

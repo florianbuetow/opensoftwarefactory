@@ -133,28 +133,41 @@ func run() (err error) {
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = shutdown(ctx)
+		if shutdownErr := shutdown(ctx); shutdownErr != nil {
+			log.Warn("telemetry shutdown failed", "error", shutdownErr)
+		}
 	}()
 	client := &http.Client{Timeout: 15 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	openObserveUser, openObservePassword, err := openObserveCredentials(env("OPENOBSERVE_CONFIG", "/openobserve/config/openobserve.env"))
+	var openObserveConfig, lockPath, projectionStreamName, blobstoreURL, orchestratorURL, openObserveURL, listenAddr string
+	if loadErr := loadRequiredEnv([]envBinding{
+		{&openObserveConfig, "OPENOBSERVE_CONFIG"},
+		{&lockPath, "EVALUATION_LOCK_PATH"},
+		{&projectionStreamName, "EVALUATION_PROJECTION_STREAM"},
+		{&blobstoreURL, "BLOBSTORE_URL"},
+		{&orchestratorURL, "ORCHESTRATOR_URL"},
+		{&openObserveURL, "OPENOBSERVE_URL"},
+		{&listenAddr, "EVALUATION_ADDR"},
+	}); loadErr != nil {
+		return loadErr
+	}
+	if !validProjectionStream(projectionStreamName) {
+		return fmt.Errorf("EVALUATION_PROJECTION_STREAM must match ^[a-z][a-z0-9_]{0,95}$")
+	}
+	openObserveUser, openObservePassword, err := openObserveCredentials(openObserveConfig)
 	if err != nil {
 		log.Warn("OpenObserve projection and evidence are unavailable", "error", err)
 		openObserveUser, openObservePassword = "", ""
 	}
-	lock, err := acquireWriterLock(env("EVALUATION_LOCK_PATH", "/state/writer.lock"))
+	lock, err := acquireWriterLock(lockPath)
 	if err != nil {
 		return err
 	}
 	defer func() { err = closeAfter(err, lock) }()
-	projectionStreamName := env("EVALUATION_PROJECTION_STREAM", projectionStream)
-	if !validProjectionStream(projectionStreamName) {
-		return fmt.Errorf("EVALUATION_PROJECTION_STREAM must match ^[a-z][a-z0-9_]{0,95}$")
-	}
 	s := &service{
-		blobs:           strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"),
-		orchestrator:    strings.TrimRight(env("ORCHESTRATOR_URL", "http://orchestrator:8080"), "/"),
-		sqldb:           strings.TrimRight(env("SQLDB_URL", ""), "/"),
-		openobserve:     strings.TrimRight(env("OPENOBSERVE_URL", "http://openobserve:5080"), "/"),
+		blobs:           strings.TrimRight(blobstoreURL, "/"),
+		orchestrator:    strings.TrimRight(orchestratorURL, "/"),
+		sqldb:           strings.TrimRight(strings.TrimSpace(os.Getenv("SQLDB_URL")), "/"),
+		openobserve:     strings.TrimRight(openObserveURL, "/"),
 		openobserveUser: openObserveUser, openobservePassword: openObservePassword,
 		projectionStream: projectionStreamName,
 		http:             client, log: log, settings: settings,
@@ -165,7 +178,7 @@ func run() (err error) {
 	if migrateErr := s.migrateLegacyConversions(context.Background()); migrateErr != nil {
 		return migrateErr
 	}
-	server := &http.Server{Addr: env("EVALUATION_ADDR", ":8080"), Handler: otelhttp.NewHandler(s.routes(), "evaluation"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "evaluation"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go s.projectorLoop(ctx)
@@ -184,11 +197,27 @@ func run() (err error) {
 	return nil
 }
 
-func env(k, d string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
+type envBinding struct {
+	target *string
+	key    string
+}
+
+func loadRequiredEnv(bindings []envBinding) error {
+	for _, b := range bindings {
+		v, err := requiredEnv(b.key)
+		if err != nil {
+			return err
+		}
+		*b.target = v
 	}
-	return d
+	return nil
+}
+
+func requiredEnv(key string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v, nil
+	}
+	return "", fmt.Errorf("%s is required", key)
 }
 
 func (s *service) routes() http.Handler {
@@ -729,7 +758,9 @@ func (s *service) fail(w http.ResponseWriter, status int, err error) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Warn("writing JSON response failed", "status", status, "error", err)
+	}
 }
 
 func optionalTime(v string) (*time.Time, error) {

@@ -8,7 +8,8 @@ rules:
     pattern-regex: '(?m)^//go:build\s+ignore\b'
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"

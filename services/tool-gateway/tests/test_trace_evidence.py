@@ -15,7 +15,7 @@ def test_read_only_scoped_request_and_unknown_evidence() -> None:
         return httpx.Response(200, json={"spans": [], "source_status": "unknown", "query_complete": True, "next_cursor": "page2"})
 
     client = TraceEvidence("http://evaluation", httpx.MockTransport(handle))
-    result = client.read(TRACE, "child-execution", limit=50)
+    result = client.read(TRACE, "child-execution", "", 50)
     assert seen[0].method == "GET"
     assert seen[0].url.path == "/api/evidence"
     assert seen[0].url.params["trace_id"] == TRACE
@@ -27,10 +27,10 @@ def test_read_only_scoped_request_and_unknown_evidence() -> None:
 @pytest.mark.parametrize(
     "args",
     [
-        dict(trace_id="bad", execution_id="x"),
-        dict(trace_id="12345678-1234-1234-1234-123456789abc", execution_id="x"),
-        dict(trace_id=TRACE, execution_id=""),
-        dict(trace_id=TRACE, execution_id="x", limit=501),
+        dict(trace_id="bad", execution_id="x", cursor="", limit=100),
+        dict(trace_id="12345678-1234-1234-1234-123456789abc", execution_id="x", cursor="", limit=100),
+        dict(trace_id=TRACE, execution_id="", cursor="", limit=100),
+        dict(trace_id=TRACE, execution_id="x", cursor="", limit=501),
     ],
 )
 def test_invalid_scope_never_reaches_backend(args: dict[str, Any]) -> None:

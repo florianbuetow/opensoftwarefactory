@@ -15,7 +15,6 @@ type fakeJS struct {
 	stream *fakeStream
 }
 
-//nolint:gocritic // hugeParam: signature dictated by jetstream.JetStream interface.
 func (f *fakeJS) CreateOrUpdateStream(_ context.Context, _ jetstream.StreamConfig) (jetstream.Stream, error) {
 	return f.stream, nil
 }
@@ -38,7 +37,6 @@ type fakeStream struct {
 	nextSeq   uint64
 }
 
-//nolint:gocritic // hugeParam: signature dictated by jetstream.Stream interface.
 func (s *fakeStream) CreateOrUpdateConsumer(_ context.Context, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	c, ok := s.consumers[cfg.Durable]
 	if !ok {

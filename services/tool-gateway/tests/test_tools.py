@@ -267,7 +267,7 @@ def test_session_tools_reject_invalid_file_name(tools: ModuleType, monkeypatch: 
 
 def test_search_session_files_stops_a_runaway_pattern(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tools, "blobstore", fake_session_store({"a.txt": "a" * 60 + "b\n"}))
-    monkeypatch.setattr(tools, "SEARCH_SECONDS", 0.5)
+    monkeypatch.setattr(tools, "_search_seconds", lambda: 0.5)
     with pytest.raises(ValueError, match="took too long"):
         tools.search_session_files(SESSION, "(a+)+$")
     # A normal search still works afterwards.

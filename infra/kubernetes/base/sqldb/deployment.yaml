@@ -30,6 +30,8 @@ spec:
           env:
             - name: SQLDB_PATH
               value: /state/factory.db
+            - name: SQLDB_ADDR
+              value: ":8080"
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
           volumeMounts:

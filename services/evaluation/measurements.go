@@ -311,7 +311,11 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.Revision = ""
-	data, _ := json.Marshal(m)
+	data, err := json.Marshal(m)
+	if err != nil {
+		s.dependencyFailure(w, err)
+		return
+	}
 	generation, err := s.allocateGeneration(r.Context())
 	if err != nil {
 		s.dependencyFailure(w, err)
@@ -343,7 +347,10 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		op.Phase = opProjectionPending
 	}
 	op.UpdatedAt = time.Now().UTC()
-	_, _ = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision)
+	if _, err = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision); err != nil {
+		s.dependencyFailure(w, err)
+		return
+	}
 	m.Revision = revision
 	w.Header().Set("ETag", quoteETag(revision))
 	writeJSON(w, http.StatusOK, m)
@@ -478,7 +485,11 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	next := ""
 	if len(out) > limit {
 		last := out[limit-1]
-		b, _ := json.Marshal(measurementCursor{last.OccurredAt, last.ID})
+		b, marshalErr := json.Marshal(measurementCursor{last.OccurredAt, last.ID})
+		if marshalErr != nil {
+			s.dependencyFailure(w, marshalErr)
+			return
+		}
 		next = base64.RawURLEncoding.EncodeToString(b)
 		out = out[:limit]
 	}
@@ -543,7 +554,15 @@ func decimalString(r *big.Rat) string {
 	}
 	return strings.TrimRight(strings.TrimRight(value, "0"), ".")
 }
-func modesKey(m map[string]string) string { b, _ := json.Marshal(m); return string(b) }
+
+func modesKey(m map[string]string) string {
+	b, err := json.Marshal(m)
+	if err != nil {
+		panic(fmt.Errorf("marshaling modes map: %w", err))
+	}
+	return string(b)
+}
+
 func intervalsOverlap(aFrom time.Time, aTo *time.Time, bFrom time.Time, bTo *time.Time) bool {
 	return (bTo == nil || aFrom.Before(*bTo)) && (aTo == nil || bFrom.Before(*aTo))
 }
@@ -604,9 +623,18 @@ func calculateCostWith(m *Measurement, display string, generation int64, prices 
 	if len(cost.Missing) > 0 {
 		return cost, nil
 	}
-	u, _ := decimal(p.InputUncached, false)
-	c, _ := decimal(p.InputCached, false)
-	o, _ := decimal(p.Output, false)
+	u, err := decimal(p.InputUncached, false)
+	if err != nil {
+		return CurrentCost{}, err
+	}
+	c, err := decimal(p.InputCached, false)
+	if err != nil {
+		return CurrentCost{}, err
+	}
+	o, err := decimal(p.Output, false)
+	if err != nil {
+		return CurrentCost{}, err
+	}
 	amount := new(big.Rat).Add(new(big.Rat).Mul(new(big.Rat).SetInt64(*uncached), u), new(big.Rat).Mul(new(big.Rat).SetInt64(*m.CachedInputTokens), c))
 	amount.Add(amount, new(big.Rat).Mul(new(big.Rat).SetInt64(*m.OutputTokens), o))
 	amount.Quo(amount, new(big.Rat).SetInt64(p.UnitTokens))
@@ -624,7 +652,10 @@ func calculateCostWith(m *Measurement, display string, generation int64, prices 
 			cost.Missing = []string{"conversion/no unique configured rate"}
 			return cost, nil
 		}
-		rate, _ := decimal(found[0].Rate, true)
+		rate, err := decimal(found[0].Rate, true)
+		if err != nil {
+			return CurrentCost{}, err
+		}
 		converted.Mul(converted, rate)
 		convKey := found[0].Key()
 		cost.Conversion, cost.ConversionRevision = &convKey, found[0].Revision

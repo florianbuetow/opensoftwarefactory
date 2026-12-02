@@ -420,7 +420,9 @@ func (s *service) pollGitHubRepo(ctx context.Context, repo *repository, lookback
 	token, err := s.githubApp.installationToken(ctx, *repo.GitHubInstallationID)
 	if err != nil {
 		st.LastError = err.Error()
-		_ = s.saveGitHubSyncState(ctx, &st)
+		if saveErr := s.saveGitHubSyncState(ctx, &st); saveErr != nil {
+			return st, errors.Join(err, saveErr)
+		}
 		return st, err
 	}
 
@@ -566,7 +568,9 @@ func (s *service) pollGitHubRepo(ctx context.Context, repo *repository, lookback
 	for i := range events {
 		if err := s.publishGitHubEvent(ctx, &events[i]); err != nil {
 			st.LastError = err.Error()
-			_ = s.saveGitHubSyncState(ctx, &st)
+			if saveErr := s.saveGitHubSyncState(ctx, &st); saveErr != nil {
+				return st, errors.Join(err, saveErr)
+			}
 			return st, err
 		}
 		published++
@@ -590,12 +594,14 @@ func (s *service) failGitHubPoll(ctx context.Context, st *githubRepoSyncState, s
 	st.LastHTTPStatus = status
 	st.LastError = err.Error()
 	st.RateLimitResetAt = retryAt
-	_ = s.saveGitHubSyncState(ctx, st)
+	if saveErr := s.saveGitHubSyncState(ctx, st); saveErr != nil {
+		return *st, errors.Join(err, saveErr)
+	}
 	return *st, err
 }
 
-func (s *service) githubPollEndpoint(ctx context.Context, token, path string, st *githubRepoSyncState, key string, bypassETag bool, out any) (int, *time.Time, error) {
-	// #nosec G704 -- permitted: URL built from operator-configured GITHUB_API_URL
+func (s *service) githubPollEndpoint(ctx context.Context, token, path string, st *githubRepoSyncState, key string, bypassETag bool, out any) (status int, retryAt *time.Time, err error) {
+	// Target URL is built from operator-configured GITHUB_API_URL.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.githubAPI+path, http.NoBody)
 	if err != nil {
 		return 0, nil, err
@@ -614,12 +620,11 @@ func (s *service) githubPollEndpoint(ctx context.Context, token, path string, st
 		clone.Timeout = s.cfg.githubAPITimeout
 		client = &clone
 	}
-	// #nosec G704 -- permitted: URL built from operator-configured GITHUB_API_URL
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, errors.New("GitHub is not reachable")
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { err = closeAfter(err, resp.Body) }()
 	if etag := resp.Header.Get("ETag"); etag != "" {
 		st.ETags[key] = etag
 	}
@@ -996,7 +1001,10 @@ func issueNumberFromURL(raw string) int {
 		return 0
 	}
 	parts := strings.Split(strings.TrimRight(raw, "/"), "/")
-	n, _ := strconv.Atoi(parts[len(parts)-1])
+	n, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		return 0
+	}
 	return n
 }
 

@@ -154,10 +154,16 @@ func newHandler(root string, logger *slog.Logger, limits blobLimits) (http.Handl
 	// nothing to scan and is marked at once.
 	if _, err := os.Stat(filepath.Join(s.traces, traceIndexMarker)); err == nil {
 		s.indexed.Store(true)
-	} else if stored, _ := os.ReadDir(s.meta); len(stored) == 0 {
-		s.buildTraceIndex()
 	} else {
-		go s.buildTraceIndex()
+		stored, err := os.ReadDir(s.meta)
+		if err != nil {
+			return nil, fmt.Errorf("reading metadata directory: %w", err)
+		}
+		if len(stored) == 0 {
+			s.buildTraceIndex()
+		} else {
+			go s.buildTraceIndex()
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -365,15 +371,22 @@ func (s *store) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 // pruneEmpty removes dir and its parents while they are empty, stopping at root.
-func pruneEmpty(dir, root string) {
+func pruneEmpty(dir, root string) error {
 	for dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)) {
-		if os.Remove(dir) != nil { // not empty, or already gone
-			return
+		err := os.Remove(dir)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 		parent := filepath.Dir(dir)
-		_ = syncDir(parent)
+		if err := syncDir(parent); err != nil {
+			return err
+		}
 		dir = parent
 	}
+	return nil
 }
 
 func (s *store) getMeta(w http.ResponseWriter, r *http.Request) {
@@ -398,7 +411,7 @@ func (s *store) getMeta(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, s.readMeta(id, info))
+	s.writeJSON(w, s.readMeta(id, info))
 }
 
 // readMeta loads an object's metadata, falling back to the file's own attributes.
@@ -467,7 +480,7 @@ func (s *store) list(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(out.Directories)
 	sort.Slice(out.Objects, func(i, j int) bool { return out.Objects[i].ID < out.Objects[j].ID })
-	writeJSON(w, out)
+	s.writeJSON(w, out)
 }
 
 // isUnpublishedStage identifies legacy upload files created beside an object before
@@ -513,7 +526,7 @@ func (s *store) trace(w http.ResponseWriter, r *http.Request) {
 		}
 		return objects[i].ID < objects[j].ID
 	})
-	writeJSON(w, map[string]any{"trace_id": trace, "objects": objects})
+	s.writeJSON(w, map[string]any{"trace_id": trace, "objects": objects})
 }
 
 // indexedTrace reads the index entries of one trace and the metadata they point to.
@@ -734,9 +747,13 @@ func (s *store) dropTraceEntry(trace, id string) {
 		return
 	}
 	dir := filepath.Dir(entry)
-	_ = syncNearestDir(dir, s.traces)
+	if err := syncNearestDir(dir, s.traces); err != nil {
+		s.logger.Warn("syncing trace index directory failed", "error", err)
+	}
 	if os.Remove(dir) == nil { // fails while other entries remain
-		_ = syncDir(s.traces)
+		if err := syncDir(s.traces); err != nil {
+			s.logger.Warn("syncing trace index root failed", "error", err)
+		}
 	}
 }
 
@@ -745,9 +762,11 @@ func (s *store) fail(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+func (s *store) writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		s.logger.Error("writing JSON response failed", "error", err)
+	}
 }
 
 // writeJSONAtomic writes v to path through a temporary file and a rename.

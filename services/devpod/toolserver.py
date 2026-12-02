@@ -10,30 +10,28 @@ import os
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 from collections.abc import Callable
 from typing import IO, cast
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from podhttp import JsonObject, RefusalError, required_env, serve, take_token, text_list  # noqa: E402
+from podhttp import JsonObject, RefusalError, required_env, required_int_env, serve, take_token, text_list
 
 WORKSPACE = os.path.realpath(required_env("DEVPOD_WORKSPACE"))
-OUTPUT_LIMIT = 20000
-DEFAULT_TIMEOUT = 120
-MAX_TIMEOUT = 600
-MAX_MATCHES = 100
-MAX_ENTRIES = 1000
-READ_LIMIT = 100000
-MATCH_TEXT_LIMIT = 500
-SEARCH_TIMEOUT = 30
+OUTPUT_LIMIT = required_int_env("DEVPOD_OUTPUT_LIMIT")
+DEFAULT_TIMEOUT = required_int_env("DEVPOD_DEFAULT_TIMEOUT_SECONDS")
+MAX_TIMEOUT = required_int_env("DEVPOD_MAX_TIMEOUT_SECONDS")
+MAX_MATCHES = required_int_env("DEVPOD_MAX_MATCHES")
+MAX_ENTRIES = required_int_env("DEVPOD_MAX_ENTRIES")
+READ_LIMIT = required_int_env("DEVPOD_READ_LIMIT")
+MATCH_TEXT_LIMIT = required_int_env("DEVPOD_MATCH_TEXT_LIMIT")
+SEARCH_TIMEOUT = required_int_env("DEVPOD_SEARCH_TIMEOUT_SECONDS")
 
 
 # ---------------------------------------------------------------- paths
 
 
-def resolve(path: object, must_exist: bool = False) -> str:
+def resolve(path: object, must_exist: bool) -> str:
     """Return the real absolute path of `path` inside the workspace, or refuse."""
     if not isinstance(path, str) or path == "":
         raise RefusalError("A path is required. Give a path relative to /workspace, for example src/panel.py.")
@@ -130,7 +128,7 @@ def read_file(args: JsonObject) -> JsonObject:
     total = len(lines)
     start = int_arg(args, "start_line")
     end = int_arg(args, "end_line")
-    first = 1 if start is None else start
+    first = start if start is not None else 1
     last = total if end is None else min(end, total)
     if first < 1:
         raise RefusalError("start_line must be 1 or more. Lines are counted from 1.")
@@ -168,7 +166,7 @@ def store(real: str, content: str) -> None:
 
 def write_file(args: JsonObject) -> JsonObject:
     """Write a whole file, creating it and its folders when needed."""
-    real = resolve(text_arg(args, "path"))
+    real = resolve(text_arg(args, "path"), must_exist=False)
     content = text_arg(args, "content")
     if real == WORKSPACE:
         raise RefusalError("The path must name a file inside /workspace.")
@@ -235,9 +233,18 @@ def _ripgrep(pattern: str, real: str) -> bytes:
         process.communicate()
         raise RefusalError(f"The search took longer than {SEARCH_TIMEOUT} seconds. Search a smaller folder with path.") from error
     if process.returncode not in (0, 1):
-        reason = err.decode("utf-8", errors="replace").strip() or f"ripgrep ended with code {process.returncode}"
+        stderr_text = err.decode("utf-8", errors="replace").strip()
+        reason = stderr_text if stderr_text else f"ripgrep ended with code {process.returncode}"
         raise RefusalError(f"The search failed: {reason[:1000]}")
     return out
+
+
+def _rg_text(data: JsonObject, field: str) -> str:
+    section = data.get(field)
+    if not isinstance(section, dict):
+        return ""
+    value = section.get("text")
+    return value if isinstance(value, str) else ""
 
 
 def search(args: JsonObject) -> JsonObject:
@@ -259,8 +266,8 @@ def search(args: JsonObject) -> JsonObject:
         if len(matches) >= MAX_MATCHES:
             continue
         data = event["data"]
-        text = (data.get("lines", {}).get("text") or "").rstrip("\n")
-        path = data.get("path", {}).get("text") or ""
+        text = _rg_text(data, "lines").rstrip("\n")
+        path = _rg_text(data, "path")
         matches.append(
             {"path": path[2:] if path.startswith("./") else path, "line": data.get("line_number"), "text": text[:MATCH_TEXT_LIMIT]}
         )
@@ -303,9 +310,8 @@ def run_command(args: JsonObject) -> JsonObject:
     command = text_arg(args, "command")
     if command.strip() == "":
         raise RefusalError("command is empty. Give the command to run.")
-    timeout = int_arg(args, "timeout_seconds")
-    if timeout is None:
-        timeout = DEFAULT_TIMEOUT
+    raw_timeout = int_arg(args, "timeout_seconds")
+    timeout = raw_timeout if raw_timeout is not None else DEFAULT_TIMEOUT
     if timeout < 1:
         raise RefusalError(f"timeout_seconds must be between 1 and {MAX_TIMEOUT}.")
     timeout = min(timeout, MAX_TIMEOUT)
@@ -455,7 +461,8 @@ def run_skill_script(args: JsonObject) -> JsonObject:
         raise RefusalError("max_lines must be a positive whole number.")
     if max_bytes is None or max_bytes < 1:
         raise RefusalError("max_bytes must be a positive whole number.")
-    arguments = text_list(args.get("args", []))
+    raw_args = args.get("args")
+    arguments = text_list([] if raw_args is None else raw_args)
     if arguments is None:
         raise RefusalError("args must be a list of text arguments.")
 
@@ -507,9 +514,8 @@ OPS: dict[str, Callable[[JsonObject], JsonObject]] = {
 def handle_op(body: JsonObject) -> JsonObject:
     """Run the op that the body names with its args."""
     name = body.get("op")
-    args = body.get("args")
-    if args is None:
-        args = {}
+    raw_args = body.get("args")
+    args = raw_args if raw_args is not None else {}
     if name not in OPS:
         raise RefusalError("Unknown op {!r}. The ops are: {}.".format(name, ", ".join(sorted(OPS))))
     if not isinstance(args, dict):
@@ -532,6 +538,7 @@ def main() -> None:
         int(required_env("PORT")),
         token,
         {"/op": handle_op, "/skill-script": handle_skill_script},
+        required_env("BIND_HOST"),
         unbounded_paths=("/skill-script",),
     )
     server.serve_forever()

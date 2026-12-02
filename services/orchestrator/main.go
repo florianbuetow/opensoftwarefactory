@@ -69,7 +69,10 @@ func run() error {
 		return fmt.Errorf("loading pipeline settings: %w", err)
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	blobs := pipeline.NewHTTPStoreFromEnv()
+	blobs, err := pipeline.NewHTTPStoreFromEnv()
+	if err != nil {
+		return err
+	}
 	blobs.Client = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	workflows, err := openWorkflowStoreWithRetry(context.Background(), blobs, &limits, logger, time.Minute)
 	if err != nil {
@@ -111,10 +114,32 @@ func run() error {
 	w.RegisterWorkflowWithOptions(pipeline.Pipeline, workflow.RegisterOptions{Name: pipeline.WorkflowName})
 	w.RegisterWorkflowWithOptions(pipeline.Team, workflow.RegisterOptions{Name: pipeline.TeamWorkflowName})
 	w.RegisterWorkflowWithOptions(pipeline.Recalculation, workflow.RegisterOptions{Name: pipeline.RecalculationWorkflowName})
-	agents := newAgentRegistry(blobs.Client)
+	agents, err := newAgentRegistry(blobs.Client)
+	if err != nil {
+		return err
+	}
+	connectorsClient, err := pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.MaxBodyBytes)
+	if err != nil {
+		return err
+	}
+	var evaluationURL, agentURL, temporalNamespace string
+	for _, b := range []struct {
+		target *string
+		key    string
+	}{
+		{&evaluationURL, "EVALUATION_URL"},
+		{&agentURL, "AGENT_URL"},
+		{&temporalNamespace, "TEMPORAL_NAMESPACE"},
+	} {
+		v, envErr := requiredEnv(b.key)
+		if envErr != nil {
+			return envErr
+		}
+		*b.target = v
+	}
 	comms := newJetStreamComms(js, blobs, settings.TeamComms)
-	sqldbURL := strings.TrimRight(envString("SQLDB_URL", ""), "/")
-	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, Comms: comms, EvaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), SQLDBURL: sqldbURL, HTTPClient: blobs.Client, MaxBodyBytes: settings.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
+	sqldbURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SQLDB_URL")), "/")
+	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, Comms: comms, EvaluationURL: evaluationURL, SQLDBURL: sqldbURL, HTTPClient: blobs.Client, MaxBodyBytes: settings.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
 		cfg, snapshotErr := workflows.snapshot()
 		return cfg.Workflows, snapshotErr
 	}, DescribeAgent: agentDescriber(agents, logger), LoadAgentSettings: func(ctx context.Context, ref string) (pipeline.AgentExecutionSettings, error) {
@@ -135,7 +160,7 @@ func run() error {
 			SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 			PingPrompt:                settings.PingPrompt, PingIntervalSeconds: settings.PingIntervalSeconds, PingMode: settings.PingMode,
 		}, nil
-	}, Connectors: pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.MaxBodyBytes)})
+	}, Connectors: connectorsClient})
 	err = w.Start()
 	if err != nil {
 		return err
@@ -143,15 +168,15 @@ func run() error {
 	defer w.Stop()
 
 	s := &server{
-		workflows: workflows, blobs: blobs, runner: temporalRunner{c}, comms: comms, agents: agents.settings, logger: logger,
-		agentURL: strings.TrimRight(envString("AGENT_URL", "http://agent:8080"), "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
+		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace}, comms: comms, agents: agents.settings, logger: logger,
+		agentURL: strings.TrimRight(agentURL, "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
 		maxBodyBytes: settings.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
 		recalculationBatchSize: settings.RecalculationBatchSize, limits: limits, commsConfig: settings.TeamComms,
 	}
 	httpServer := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(s.routes(), "orchestrator.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), maxBodyBytes: settings.MaxBodyBytes}
+	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: evaluationURL, maxBodyBytes: settings.MaxBodyBytes}
 	s.events = events
 	s.scheduler = newSchedulerService(s, blobs, settings.Scheduler)
 	go events.run(ctx)
@@ -174,7 +199,10 @@ func run() error {
 	return nil
 }
 
-type temporalRunner struct{ c client.Client }
+type temporalRunner struct {
+	c         client.Client
+	namespace string
+}
 
 // Start uses the trace ID as the Temporal workflow ID, so each run is
 // addressable by its trace ID in the API and the Temporal UI.
@@ -214,6 +242,17 @@ func (r temporalRunner) StartExecution(ctx context.Context, in *pipeline.Input) 
 	return run.GetRunID(), nil
 }
 
+func decodeMemoField[T any](fields map[string]*commonpb.Payload, key string, dst *T) error {
+	p := fields[key]
+	if p == nil {
+		return nil
+	}
+	if err := converter.GetDefaultDataConverter().FromPayload(p, dst); err != nil {
+		return fmt.Errorf("decoding memo %q: %w", key, err)
+	}
+	return nil
+}
+
 func (r temporalRunner) Status(ctx context.Context, traceID string) (RunStatus, error) {
 	d, err := r.c.DescribeWorkflowExecution(ctx, traceID, "")
 	var notFound *serviceerror.NotFound
@@ -225,14 +264,18 @@ func (r temporalRunner) Status(ctx context.Context, traceID string) (RunStatus, 
 	}
 	info := d.GetWorkflowExecutionInfo()
 	st := RunStatus{TraceID: traceID, Status: info.GetStatus().String(), Started: info.GetStartTime().AsTime()}
-	if p := info.GetMemo().GetFields()["workflow"]; p != nil {
-		_ = converter.GetDefaultDataConverter().FromPayload(p, &st.Workflow)
+	if memoErr := decodeMemoField(info.GetMemo().GetFields(), "workflow", &st.Workflow); memoErr != nil {
+		return RunStatus{}, memoErr
 	}
 	// The state of the merge and batch steps is also answered for a run that has ended.
 	if value, queryErr := r.c.QueryWorkflow(ctx, traceID, "", pipeline.NodesQuery); queryErr == nil {
 		var nodes map[string]json.RawMessage
 		if value.Get(&nodes) == nil && len(nodes) > 0 {
-			st.Nodes, _ = json.Marshal(nodes)
+			encoded, marshalErr := json.Marshal(nodes)
+			if marshalErr != nil {
+				return RunStatus{}, fmt.Errorf("marshaling node states: %w", marshalErr)
+			}
+			st.Nodes = encoded
 		}
 	}
 	// How often the steps that ran again after a rejection have run.
@@ -305,12 +348,8 @@ func (r temporalRunner) Pending(ctx context.Context) ([]PendingDecision, error) 
 
 // Remove deletes a run's history; Temporal terminates a running run first.
 func (r temporalRunner) Remove(ctx context.Context, traceID string) error {
-	namespace := os.Getenv("TEMPORAL_NAMESPACE")
-	if namespace == "" {
-		namespace = "default"
-	}
 	_, err := r.c.WorkflowService().DeleteWorkflowExecution(ctx, &workflowservice.DeleteWorkflowExecutionRequest{
-		Namespace:         namespace,
+		Namespace:         r.namespace,
 		WorkflowExecution: &commonpb.WorkflowExecution{WorkflowId: traceID},
 	})
 	var notFound *serviceerror.NotFound

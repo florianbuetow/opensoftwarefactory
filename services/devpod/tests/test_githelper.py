@@ -19,8 +19,14 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ["DEVPOD_WORKSPACE"] = "/workspace"
 os.environ["DEVPOD_CREDENTIAL_FILE"] = "/credential/token"
+os.environ["DEVPOD_MAX_BODY_BYTES"] = "33554432"
 os.environ["GITHELPER_STATE_DIR"] = "/var/lib/githelper"
 os.environ["GITHELPER_HOME"] = "/var/lib/githelper/home"
+os.environ["GITHELPER_WORK_UID"] = "1000"
+os.environ["GITHELPER_GUARD_UID"] = "2000"
+os.environ["GITHELPER_WORK_GID"] = "1000"
+os.environ["GITHELPER_GIT_TIMEOUT_SECONDS"] = "300"
+os.environ["GITHELPER_VIEW_LIMIT"] = "400000"
 import githelper  # noqa: E402
 import podhttp  # noqa: E402
 from podhttp import JsonObject, RefusalError  # noqa: E402
@@ -287,13 +293,13 @@ class CloneSourceCommitTest(HelperCase):
 
 class CredentialTest(HelperCase):
     def test_credential_is_scoped_to_the_host_and_absent_without_a_file(self):
-        self.assertEqual(githelper.auth("https://github.com/acme/claims.git"), ([], []))
+        self.assertEqual(githelper.auth("https://github.com/acme/claims.git", ""), ([], []))
         token = self.set_credential()
-        config, secrets = githelper.auth("https://github.com/acme/claims.git")
+        config, secrets = githelper.auth("https://github.com/acme/claims.git", "")
         expected = base64.b64encode(("x-access-token:" + token).encode()).decode()
         self.assertEqual(config, [("http.https://github.com/.extraHeader", "Authorization: Basic " + expected)])
         self.assertEqual(secrets, [token, expected])
-        self.assertEqual(githelper.auth(self.origin), ([], []))
+        self.assertEqual(githelper.auth(self.origin, ""), ([], []))
         self.assertEqual(githelper.scrub(f"a {token} b {expected}", secrets), "a *** b ***")
 
     def test_credential_is_sent_as_a_header_and_never_stored(self):
@@ -537,8 +543,8 @@ class ProtectTest(HelperCase):
         os.chmod(root, 0o755)
         owned: dict[str, tuple[int, int]] = {}
         folders, files, holders, _ = githelper.plan_protection(root, ["tests/**", "verify.sh", "docs/**/rules.md"])
-        githelper.apply_protection(
-            root, folders, files, holders, chown=lambda path, uid, gid: owned.__setitem__(os.path.relpath(path, root), (uid, gid))
+        githelper.apply_protection_with_chown(
+            root, folders, files, holders, lambda path, uid, gid: owned.__setitem__(os.path.relpath(path, root), (uid, gid))
         )
 
         def mode(relative: str) -> int:
@@ -602,7 +608,7 @@ class ProtectTest(HelperCase):
 
 class HttpTest(HelperCase):
     def test_token_is_checked_and_routes_answer(self):
-        server = podhttp.serve(0, "secret-token", githelper.ROUTES, host="127.0.0.1")
+        server = podhttp.serve(0, "secret-token", githelper.ROUTES, host="127.0.0.1", unbounded_paths=())
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

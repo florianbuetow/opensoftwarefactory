@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -110,18 +111,26 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 		return nil
 	}
 	finishedAt := time.Now().UTC().Format(time.RFC3339)
-	fields["finished"], _ = json.Marshal(finishedAt)
-	fields["status"], _ = json.Marshal(req.Status)
+	if fields["finished"], err = json.Marshal(finishedAt); err != nil {
+		return err
+	}
+	if fields["status"], err = json.Marshal(req.Status); err != nil {
+		return err
+	}
 	delete(fields, "error")
 	if req.Error != "" {
-		fields["error"], _ = json.Marshal(req.Error)
+		if fields["error"], err = json.Marshal(req.Error); err != nil {
+			return err
+		}
 	}
 	for key, value := range map[string]string{
 		"failed_step": req.FailedStep, "failed_agent": req.FailedAgent, "failed_team_member": req.FailedTeamMember,
 	} {
 		delete(fields, key)
 		if value != "" {
-			fields[key], _ = json.Marshal(value)
+			if fields[key], err = json.Marshal(value); err != nil {
+				return err
+			}
 		}
 	}
 	if data, err = json.MarshalIndent(fields, "", "  "); err != nil {
@@ -132,19 +141,26 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 	}
 	if a.SQLDBURL != "" && a.HTTPClient != nil {
 		if baseURL, parseErr := url.Parse(a.SQLDBURL); parseErr == nil {
-			payload, _ := json.Marshal(map[string]any{
+			payload, marshalErr := json.Marshal(map[string]any{
 				"trace_id": req.TraceID,
 				"status":   req.Status,
 				"finished": finishedAt,
 				"error":    req.Error,
 			})
+			if marshalErr != nil {
+				return marshalErr
+			}
 			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if httpReq, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPut, baseURL.String(), bytes.NewReader(payload)); reqErr == nil {
 				httpReq.URL.Path = strings.TrimRight(baseURL.Path, "/") + "/api/runs/" + url.PathEscape(req.TraceID)
 				httpReq.Header.Set("Content-Type", "application/json")
 				if resp, doErr := a.HTTPClient.Do(httpReq); doErr == nil {
-					_ = resp.Body.Close()
+					if closeErr := resp.Body.Close(); closeErr != nil {
+						slog.Warn("closing sqldb response body failed", "trace_id", req.TraceID, "error", closeErr)
+					}
+				} else {
+					slog.Warn("syncing finished run to sqldb failed", "trace_id", req.TraceID, "error", doErr)
 				}
 			}
 		}
@@ -286,7 +302,11 @@ func (a *Activities) InitializeIntake(ctx context.Context, req *InitializeIntake
 			receipt.TakenOverFrom = existing.ExecutionID
 			receipt.CreatedAt = existing.CreatedAt
 		}
-		revision, err = a.Conditional.PutIfMatch(ctx, receiptID, dataForReceipt(&receipt), Meta{Creator: sessionCreator}, currentRevision)
+		receiptBytes, marshalErr := dataForReceipt(&receipt)
+		if marshalErr != nil {
+			return InitializeIntakeResult{}, marshalErr
+		}
+		revision, err = a.Conditional.PutIfMatch(ctx, receiptID, receiptBytes, Meta{Creator: sessionCreator}, currentRevision)
 		if errors.Is(err, ErrPreconditionFailed) {
 			return InitializeIntakeResult{}, errors.New("intake receipt changed during takeover")
 		}
@@ -319,7 +339,10 @@ func (a *Activities) InitializeIntake(ctx context.Context, req *InitializeIntake
 		WorkflowVersion: DefinitionVersion(&req.Definition), Started: time.Now().UTC(), StartedBy: sessionCreator,
 		InputArtifact: ArtifactID(prefix, InputSource), Source: "factory-event:" + req.Intake.EventID,
 	}
-	runData, _ := json.MarshalIndent(runRecord, "", "  ")
+	runData, err := json.MarshalIndent(runRecord, "", "  ")
+	if err != nil {
+		return InitializeIntakeResult{}, err
+	}
 	if err = a.Store.Put(ctx, ArtifactID(prefix, "run.json"), runData, Meta{Creator: sessionCreator, TraceID: req.TraceID}); err != nil {
 		return InitializeIntakeResult{}, fmt.Errorf("persisting intake run record: %w", err)
 	}
@@ -339,22 +362,28 @@ func (a *Activities) InitializeIntake(ctx context.Context, req *InitializeIntake
 		Workflows: []any{}, Started: runRecord.Started.Format(time.RFC3339), StartedBy: sessionCreator,
 		InputArtifact: ArtifactID(prefix, InputSource), Agents: map[string]any{},
 	}
-	metadataData, _ := json.MarshalIndent(metadata, "", "  ")
+	metadataData, err := json.MarshalIndent(metadata, "", "  ")
+	if err != nil {
+		return InitializeIntakeResult{}, err
+	}
 	if err = a.Store.Put(ctx, ArtifactID(prefix, MetadataFile), metadataData, Meta{Creator: sessionCreator, TraceID: req.TraceID}); err != nil {
 		return InitializeIntakeResult{}, fmt.Errorf("persisting intake metadata: %w", err)
 	}
 	now := time.Now().UTC()
 	receipt.Phase = intakePhaseInitialized
 	receipt.InitializedAt = &now
-	if _, err = a.Conditional.PutIfMatch(ctx, receiptID, dataForReceipt(&receipt), Meta{Creator: sessionCreator}, revision); err != nil {
+	receiptBytes, err := dataForReceipt(&receipt)
+	if err != nil {
+		return InitializeIntakeResult{}, err
+	}
+	if _, err = a.Conditional.PutIfMatch(ctx, receiptID, receiptBytes, Meta{Creator: sessionCreator}, revision); err != nil {
 		return InitializeIntakeResult{}, fmt.Errorf("committing intake receipt initialization: %w", err)
 	}
 	return InitializeIntakeResult{Proceed: true}, nil
 }
 
-func dataForReceipt(receipt *IntakeReceipt) []byte {
-	data, _ := json.MarshalIndent(receipt, "", "  ")
-	return data
+func dataForReceipt(receipt *IntakeReceipt) ([]byte, error) {
+	return json.MarshalIndent(receipt, "", "  ")
 }
 
 // DecisionRecord is stored as the artifact of a gate step.

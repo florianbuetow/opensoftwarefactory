@@ -38,22 +38,42 @@ spec:
           env:
             - name: NATS_URL
               value: nats://jetstream:4222
+            - name: NATS_STREAM
+              value: FACTORY_WORKFLOW_EVENTS
+            - name: GITHUB_NATS_STREAM
+              value: GITHUB_EVENTS
             - name: CONNECTOR_SEED_FILE
               value: /seed-root/current/connectors/repositories.json
+            - name: CONNECTORS_ADDR
+              value: ":8080"
+            - name: KUBERNETES_API_URL
+              value: https://kubernetes.default.svc
+            - name: KUBERNETES_TOKEN_FILE
+              value: /var/run/secrets/kubernetes.io/serviceaccount/token
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
+            - name: ORCHESTRATOR_URL
+              value: http://orchestrator:8080
             - name: GIT_HOST_URL
               value: http://git-host:8080
+            - name: GITHUB_API_URL
+              value: https://api.github.com
+            - name: GITHUB_WEB_URL
+              value: https://github.com
             - name: GITHUB_MCP_URL
               value: http://github-mcp:8082/mcp
             - name: AGENT_REGISTRY_URL
               value: http://agent-registry:8080
             - name: SKILL_REGISTRY_URL
               value: http://skill-registry:8080
+            - name: FACTORY_NAMESPACE
+              value: opensoftwarefactory
             - name: DEVPOD_NAMESPACE
               value: opensoftwarefactory-devpods
             - name: DEVPOD_IMAGE
               value: opensoftwarefactory-devpod:local
+            - name: DEVPOD_IMAGE_PULL_POLICY
+              value: Never
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: http://telemetry-collector:4318/v1/traces
           volumeMounts:

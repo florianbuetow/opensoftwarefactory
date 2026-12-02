@@ -6,8 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -76,25 +78,25 @@ func TestOpenObserveCredentialsParsing(t *testing.T) {
 
 func TestInitTelemetryAndEnv(t *testing.T) {
 	t.Setenv("EVALUATION_TEST_ENV", "")
-	if got := env("EVALUATION_TEST_ENV", "fallback"); got != "fallback" {
-		t.Fatalf("env default = %q", got)
+	if _, err := requiredEnv("EVALUATION_TEST_ENV"); err == nil {
+		t.Fatal("expected error for unset requiredEnv")
 	}
 	t.Setenv("EVALUATION_TEST_ENV", "custom")
-	if got := env("EVALUATION_TEST_ENV", "fallback"); got != "custom" {
-		t.Fatalf("env set = %q", got)
+	var bound string
+	if err := loadRequiredEnv([]envBinding{{&bound, "EVALUATION_TEST_ENV"}}); err != nil || bound != "custom" {
+		t.Fatalf("loadRequiredEnv = (%q, %v)", bound, err)
+	}
+	if err := loadRequiredEnv([]envBinding{{&bound, "EVALUATION_TEST_MISSING"}}); err == nil {
+		t.Fatal("expected error for missing envBinding")
 	}
 
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	shutdown, err := initTelemetry(t.Context())
-	if err != nil {
-		t.Fatalf("noop telemetry: %v", err)
-	}
-	if err = shutdown(t.Context()); err != nil {
-		t.Fatalf("noop shutdown: %v", err)
+	if _, err := initTelemetry(t.Context()); err == nil {
+		t.Fatal("expected error for empty OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	}
 
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
-	shutdown, err = initTelemetry(t.Context())
+	shutdown, err := initTelemetry(t.Context())
 	if err != nil {
 		t.Fatalf("http telemetry: %v", err)
 	}
@@ -133,9 +135,31 @@ func TestProjectPendingBoundsDirtyHoursAndRespectsCancel(t *testing.T) {
 		f.objects[operationPrefix+"/"+op.ID+".json"], _ = json.Marshal(op)
 	}
 	f.mu.Unlock()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	unconfigured := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
+	if err := unconfigured.projectPending(t.Context()); err == nil {
+		t.Fatal("projectPending without OpenObserve succeeded")
+	}
+
+	openobserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/schema") {
+			http.NotFound(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer openobserve.Close()
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	if err := s.projectPending(t.Context()); err != nil {
 		t.Fatalf("projectPending with current hour: %v", err)
+	}
+	if _, err := s.readObject(t.Context(), projectionObject(hours[0])); err != nil {
+		t.Fatalf("earliest dirty hour was not projected: %v", err)
+	}
+	if _, err := s.readObject(t.Context(), projectionObject(hours[2])); err != nil {
+		t.Fatalf("current dirty hour was not projected: %v", err)
+	}
+	if _, err := s.readObject(t.Context(), projectionObject(hours[1])); !errors.Is(err, errNotFound) {
+		t.Fatalf("middle dirty hour should be deferred by bound, got err=%v", err)
 	}
 
 	// Without current hour, selects earliest and latest.
@@ -147,10 +171,37 @@ func TestProjectPendingBoundsDirtyHoursAndRespectsCancel(t *testing.T) {
 	if err := s.projectPending(t.Context()); err != nil {
 		t.Fatalf("projectPending without current hour: %v", err)
 	}
+	if _, err := s.readObject(t.Context(), projectionObject(op.AffectedHour)); err != nil {
+		t.Fatalf("latest dirty hour without current hour was not projected: %v", err)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := s.projectPending(ctx); err == nil {
 		t.Fatal("cancelled context succeeded")
+	}
+}
+
+func TestCalculateCostWithRejectsInvalidDecimals(t *testing.T) {
+	zero := int64(0)
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	m := Measurement{
+		ID: "u1", Kind: kindUsage, OccurredAt: now, Vendor: "v", Model: "m", Effort: "none", Modes: &map[string]string{},
+		InputTokens: &zero, CachedInputTokens: &zero, UncachedInputTokens: &zero, OutputTokens: &zero,
+	}
+	badPrice := []Price{{
+		Vendor: "v", Model: "m", Effort: "none", Modes: map[string]string{}, From: now.Add(-time.Hour),
+		Currency: currencyEUR, UnitTokens: 1000, InputUncached: "not-a-decimal", InputCached: "0", Output: "0",
+	}}
+	if _, err := calculateCostWith(&m, currencyEUR, 1, badPrice, nil); err == nil {
+		t.Fatal("expected error for invalid price decimal")
+	}
+	validPrice := []Price{{
+		Vendor: "v", Model: "m", Effort: "none", Modes: map[string]string{}, From: now.Add(-time.Hour),
+		Currency: currencyEUR, UnitTokens: 1000, InputUncached: "1", InputCached: "0", Output: "0",
+	}}
+	badConv := []Conversion{{FromCurrency: currencyEUR, ToCurrency: currencyUSD, Rate: "0"}}
+	if _, err := calculateCostWith(&m, currencyUSD, 1, validPrice, badConv); err == nil {
+		t.Fatal("expected error for invalid conversion rate")
 	}
 }

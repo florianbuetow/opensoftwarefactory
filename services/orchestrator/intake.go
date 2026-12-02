@@ -14,7 +14,6 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/converter"
 )
 
 import "opensoftwarefactory/orchestrator/pipeline"
@@ -63,17 +62,23 @@ type intakeStarter interface {
 }
 
 // intakeClaimID names the claim of one binding and event.
-func intakeClaimID(bindingID, eventID string) string {
-	b, _ := json.Marshal([]string{bindingID, eventID})
+func intakeClaimID(bindingID, eventID string) (string, error) {
+	b, err := json.Marshal([]string{bindingID, eventID})
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(b)
-	return intakeClaimPrefix + "/" + hex.EncodeToString(sum[:]) + ".json"
+	return intakeClaimPrefix + "/" + hex.EncodeToString(sum[:]) + ".json", nil
 }
 
 // claimIntakeRun returns the run ID of the binding and event of req. The first request
 // claims a new run ID; every later one reads the ID claimed then, and existing reports
 // that. A claim made for another payload is errIntakeConflict.
 func (s *server) claimIntakeRun(ctx context.Context, store intakeClaimStore, req *intakeRunRequest, hash string) (runID string, existing bool, err error) {
-	id := intakeClaimID(req.BindingID, req.EventID)
+	id, err := intakeClaimID(req.BindingID, req.EventID)
+	if err != nil {
+		return "", false, err
+	}
 	// A second pass reads the claim another request created between this one's read and write.
 	for pass := 0; pass < 2; pass++ {
 		data, readErr := s.blobs.Get(ctx, id)
@@ -94,7 +99,10 @@ func (s *server) claimIntakeRun(ctx context.Context, store intakeClaimStore, req
 		if err != nil {
 			return "", false, err
 		}
-		data, _ = json.MarshalIndent(intakeClaim{SchemaVersion: 1, TraceID: runID, BindingID: req.BindingID, EventID: req.EventID, AcceptanceHash: hash, ClaimedAt: time.Now().UTC()}, "", "  ")
+		data, err = json.MarshalIndent(intakeClaim{SchemaVersion: 1, TraceID: runID, BindingID: req.BindingID, EventID: req.EventID, AcceptanceHash: hash, ClaimedAt: time.Now().UTC()}, "", "  ")
+		if err != nil {
+			return "", false, err
+		}
 		_, err = store.PutIfAbsent(ctx, id, data, pipeline.Meta{Creator: "orchestrator"})
 		if err == nil {
 			return runID, false, nil
@@ -253,9 +261,13 @@ func (r temporalRunner) StartIntake(ctx context.Context, in *pipeline.Input, has
 	}
 	fields := desc.GetWorkflowExecutionInfo().GetMemo().GetFields()
 	var storedHash, bindingID, eventID string
-	_ = converter.GetDefaultDataConverter().FromPayload(fields["intake_hash"], &storedHash)
-	_ = converter.GetDefaultDataConverter().FromPayload(fields["intake_binding_id"], &bindingID)
-	_ = converter.GetDefaultDataConverter().FromPayload(fields["intake_event_id"], &eventID)
+	if memoErr := errors.Join(
+		decodeMemoField(fields, "intake_hash", &storedHash),
+		decodeMemoField(fields, "intake_binding_id", &bindingID),
+		decodeMemoField(fields, "intake_event_id", &eventID),
+	); memoErr != nil {
+		return "", false, memoErr
+	}
 	if storedHash != hash || bindingID != in.Intake.BindingID || eventID != in.Intake.EventID {
 		return "", false, errIntakeConflict
 	}

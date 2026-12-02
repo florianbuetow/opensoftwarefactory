@@ -146,7 +146,11 @@ func validate(d *Definition, limits *OperationalLimits) error {
 				return fmt.Errorf("workflow %q: command step %q needs the command it runs", d.Name, s.ID)
 			}
 			if limits != nil {
-				if timeout, _ := s.StartToCloseWithLimits(limits); timeout > limits.MaxCommandTimeout {
+				timeout, err := s.StartToCloseWithLimits(limits)
+				if err != nil {
+					return err
+				}
+				if timeout > limits.MaxCommandTimeout {
 					return fmt.Errorf("workflow %q: command step %q timeout must not be longer than %s", d.Name, s.ID, limits.MaxCommandTimeout)
 				}
 			}

@@ -302,6 +302,19 @@ func (s *server) currentTime() time.Time {
 	return time.Now().UTC()
 }
 
+func (s *server) deleteObligation(ctx context.Context, obligationID string) error {
+	remover, ok := s.blobs.(interface {
+		Delete(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	if err := remover.Delete(ctx, obligationID); err != nil && !errors.Is(err, pipeline.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
 func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.Definition, traceID string, body []byte, startedBy, source, triggerKind string, scheduledDueAt *time.Time) (RunRecord, error) {
 	runCtx, span := startRunSpan(ctx, "orchestrator.start_run", traceID, def.Name)
 	defer span.End()
@@ -315,36 +328,39 @@ func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.
 		TraceID: traceID, Workflow: def.Name, WorkflowVersion: def.Version, Started: s.currentTime(), StartedBy: startedBy,
 		InputArtifact: input, Source: source, TriggerKind: triggerKind, ScheduledDueAt: scheduledDueAt,
 	}
-	record, _ := json.MarshalIndent(run, "", "  ")
-	if err := s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+	record, err := json.MarshalIndent(run, "", "  ")
+	if err != nil {
 		return RunRecord{}, err
+	}
+	if putErr := s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); putErr != nil {
+		return RunRecord{}, putErr
 	}
 	// The metadata records what produces the run, so the run can be evaluated later.
 	runMeta := s.runMetadata(runCtx, c, def, &run)
-	metadata, _ := json.MarshalIndent(runMeta, "", "  ")
-	if err := s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+	metadata, err := json.MarshalIndent(runMeta, "", "  ")
+	if err != nil {
 		return RunRecord{}, err
+	}
+	if metaErr := s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); metaErr != nil {
+		return RunRecord{}, metaErr
 	}
 	runInputs := []pipeline.Item{{Source: pipeline.InputSource, Artifact: input, Round: 1}}
 	obligationID := runStartObligationPrefix + "/" + traceID + ".json"
-	obligationData, _ := json.MarshalIndent(runStartObligation{Run: run, Metadata: runMeta}, "", "  ")
-	if err := s.blobs.Put(runCtx, obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
+	obligationData, err := json.MarshalIndent(runStartObligation{Run: run, Metadata: runMeta}, "", "  ")
+	if err != nil {
+		return RunRecord{}, err
+	}
+	if err = s.blobs.Put(runCtx, obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
 		return RunRecord{}, fmt.Errorf("persisting run acceptance obligation: %w", err)
 	}
 	runInput := &pipeline.Input{TraceID: traceID, Definition: *def, Inputs: runInputs, Prefix: prefix, Limits: s.limits}
-	var err error
 	if starter, ok := s.runner.(executionStarter); ok {
 		run.ExecutionID, err = starter.StartExecution(runCtx, runInput)
 	} else {
 		err = s.runner.Start(runCtx, runInput)
 	}
 	if err != nil {
-		if remover, ok := s.blobs.(interface {
-			Delete(context.Context, string) error
-		}); ok {
-			_ = remover.Delete(runCtx, obligationID)
-		}
-		return RunRecord{}, err
+		return RunRecord{}, errors.Join(err, s.deleteObligation(runCtx, obligationID))
 	}
 	s.syncRunStart(runCtx, &run)
 	if run.ExecutionID != "" {
@@ -352,34 +368,44 @@ func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.
 		eventObligated := s.events == nil
 		if s.events != nil {
 			if eventErr := s.events.acceptExecution(runCtx, &knownOpenExecution{WorkflowID: traceID, ExecutionID: run.ExecutionID, TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(def), AcceptedAt: run.Started}); eventErr != nil {
-				s.logger.Warn("persisting workflow event obligation failed", "trace_id", traceID, "execution_id", run.ExecutionID, "error", eventErr)
+				if s.logger != nil {
+					s.logger.Warn("persisting workflow event obligation failed", "trace_id", traceID, "execution_id", run.ExecutionID, "error", eventErr)
+				}
 			} else {
 				eventObligated = true
 			}
 		}
-		record, _ = json.MarshalIndent(run, "", "  ")
-		if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
-			s.logger.Warn("accepted run metadata deferred to recovery", "trace_id", traceID, "execution_id", run.ExecutionID, "error", err)
+		if record, marshalErr := json.MarshalIndent(run, "", "  "); marshalErr != nil {
+			if s.logger != nil {
+				s.logger.Warn("marshaling accepted run record failed", "trace_id", traceID, "execution_id", run.ExecutionID, "error", marshalErr)
+			}
+			finalized = false
+		} else if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, "run.json"), record, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("accepted run metadata deferred to recovery", "trace_id", traceID, "execution_id", run.ExecutionID, "error", err)
+			}
 			finalized = false
 		}
 		runMeta.ExecutionID = run.ExecutionID
-		metadata, _ = json.MarshalIndent(runMeta, "", "  ")
-		if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
-			s.logger.Warn("accepted run metadata deferred to recovery", "trace_id", traceID, "execution_id", run.ExecutionID, "error", err)
+		if metadata, marshalErr := json.MarshalIndent(runMeta, "", "  "); marshalErr != nil {
+			if s.logger != nil {
+				s.logger.Warn("marshaling accepted run metadata failed", "trace_id", traceID, "execution_id", run.ExecutionID, "error", marshalErr)
+			}
+			finalized = false
+		} else if err = s.blobs.Put(runCtx, pipeline.ArtifactID(prefix, pipeline.MetadataFile), metadata, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("accepted run metadata deferred to recovery", "trace_id", traceID, "execution_id", run.ExecutionID, "error", err)
+			}
 			finalized = false
 		}
 		if finalized && eventObligated {
-			if remover, ok := s.blobs.(interface {
-				Delete(context.Context, string) error
-			}); ok {
-				_ = remover.Delete(runCtx, obligationID)
+			if delErr := s.deleteObligation(runCtx, obligationID); delErr != nil && s.logger != nil {
+				s.logger.Warn("removing run start obligation failed", "trace_id", traceID, "obligation_id", obligationID, "error", delErr)
 			}
 		}
 	} else {
-		if remover, ok := s.blobs.(interface {
-			Delete(context.Context, string) error
-		}); ok {
-			_ = remover.Delete(runCtx, obligationID)
+		if delErr := s.deleteObligation(runCtx, obligationID); delErr != nil && s.logger != nil {
+			s.logger.Warn("removing run start obligation failed", "trace_id", traceID, "obligation_id", obligationID, "error", delErr)
 		}
 	}
 	return run, nil
@@ -486,7 +512,9 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = io.Copy(w, bytes.NewReader(data))
+	if _, copyErr := io.Copy(w, bytes.NewReader(data)); copyErr != nil && s.logger != nil {
+		s.logger.Warn("writing artifact response failed", "artifact", id, "error", copyErr)
+	}
 }
 
 // getDecisions lists the gate steps of running workflows that wait for a person.
@@ -631,7 +659,11 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 		Agent: req.Agent, Message: req.Message, CreatedBy: req.CreatedBy, DevPod: waiting.DevPod,
 		Skills: settings.Skills, TimeoutSeconds: settings.TimeoutSeconds, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 	}
-	body, _ := json.Marshal(out)
+	body, err := json.Marshal(out)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, err)
+		return
+	}
 	agentURL := strings.TrimRight(s.agentURL, "/")
 	if agentURL == "" {
 		s.fail(w, http.StatusServiceUnavailable, errors.New("the agent service is not configured"))
@@ -676,7 +708,9 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.WriteHeader(response.StatusCode)
-	_, _ = w.Write(responseBody)
+	if _, writeErr := w.Write(responseBody); writeErr != nil && s.logger != nil {
+		s.logger.Warn("writing chat response failed", "trace_id", waiting.TraceID, "step", waiting.Step, "error", writeErr)
+	}
 }
 
 // getTeams lists the team steps of running workflows.
@@ -767,5 +801,7 @@ func closeAfter(err error, c io.Closer) error {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("writing JSON response failed", "status", status, "error", err)
+	}
 }

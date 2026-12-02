@@ -5,15 +5,32 @@ rules:
       Bare return in a function with named error return hides what error value is being returned.
       Use explicit return values for clarity: return result, err
     severity: WARNING
-    pattern: |
-      func $FUNC(...) (..., err error) {
-          ...
-          return
-          ...
-      }
+    patterns:
+      - pattern-inside: |
+          func $FUNC(...) (..., err error) {
+              ...
+          }
+      - pattern: return
+      - pattern-not-inside: |
+          defer func(...) {
+              ...
+          }(...)
+      - pattern-not-inside: |
+          $CALL(..., func(...) {
+              ...
+          })
+      - pattern-not-inside: |
+          $FN := func(...) {
+              ...
+          }
+      - pattern-not-inside: |
+          $FN = func(...) {
+              ...
+          }
     paths:
       include:
+        - services/
         - cmd/
         - internal/
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"

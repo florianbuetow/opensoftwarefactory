@@ -126,9 +126,9 @@ const (
 	extractionPendingPrefix = "judge-extractions-pending"
 )
 
-func makeExtractionIntent(req *StepRequest, agentRef string, contract OutputContract, validation string) *extractionIntent {
+func makeExtractionIntent(req *StepRequest, agentRef string, contract OutputContract, validation string) (*extractionIntent, error) {
 	if req.TargetTraceID == "" || req.TargetExecutionID == "" {
-		return nil
+		return nil, nil
 	}
 	producer := req.ProducerTraceID
 	if producer == "" {
@@ -138,11 +138,14 @@ func makeExtractionIntent(req *StepRequest, agentRef string, contract OutputCont
 		ProducerTraceID: producer, TargetTraceID: req.TargetTraceID, TargetExecutionID: req.TargetExecutionID,
 		ArtifactID: req.OutputArtifact, AgentRef: agentRef, MappingVersion: agentRef, Mappings: contract.Mappings,
 	}
-	payloadData, _ := json.Marshal(payload)
+	payloadData, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling extraction payload: %w", err)
+	}
 	sum := sha256.Sum256(payloadData)
 	id := fmt.Sprintf("%x", sum[:])
 	now := time.Now().UTC()
-	return &extractionIntent{ID: id, Request: payload, Validation: validation, CreatedAt: now, UpdatedAt: now, Status: intentPending}
+	return &extractionIntent{ID: id, Request: payload, Validation: validation, CreatedAt: now, UpdatedAt: now, Status: intentPending}, nil
 }
 
 func (s *Service) deliverExtraction(ctx context.Context, intent *extractionIntent, traceID string, log *slog.Logger) {
@@ -159,16 +162,22 @@ func (s *Service) deliverExtraction(ctx context.Context, intent *extractionInten
 		intent.Status = intentFailed
 		intent.LastError = err.Error()
 		intent.UpdatedAt = time.Now().UTC()
-		_ = s.persistExtractionIntent(durableCtx, intent, traceID, false)
+		if persistErr := s.persistExtractionIntent(durableCtx, intent, traceID, false); persistErr != nil {
+			log.Error("persisting failed extraction intent failed", "artifact", intent.Request.ArtifactID, "error", persistErr)
+		}
 		log.Error("judge extraction delivery failed", "artifact", intent.Request.ArtifactID, "error", err)
 		return
 	}
 	intent.Status = intentDelivered
 	intent.LastError = ""
 	intent.UpdatedAt = time.Now().UTC()
-	_ = s.persistExtractionIntent(durableCtx, intent, traceID, false)
+	if err := s.persistExtractionIntent(durableCtx, intent, traceID, false); err != nil {
+		log.Error("persisting delivered extraction intent failed", "artifact", intent.Request.ArtifactID, "error", err)
+	}
 	if store, ok := s.Store.(PrefixStore); ok {
-		_ = store.Delete(durableCtx, extractionPendingPrefix+"/"+intent.ID+".json")
+		if err := store.Delete(durableCtx, extractionPendingPrefix+"/"+intent.ID+".json"); err != nil {
+			log.Warn("deleting pending extraction marker failed", "artifact", intent.Request.ArtifactID, "error", err)
+		}
 	}
 	log.Info("judge extraction submitted", "artifact", intent.Request.ArtifactID, "target_trace_id", intent.Request.TargetTraceID, "validation", intent.Validation)
 }
@@ -183,7 +192,10 @@ func (s *Service) persistExtractionIntent(ctx context.Context, intent *extractio
 		return err
 	}
 	if createPending {
-		marker, _ := json.Marshal(extractionPending{IntentID: extractionIntentPrefix + "/" + intent.ID + ".json"})
+		marker, err := json.Marshal(extractionPending{IntentID: extractionIntentPrefix + "/" + intent.ID + ".json"})
+		if err != nil {
+			return err
+		}
 		return s.Store.Put(ctx, extractionPendingPrefix+"/"+intent.ID+".json", marker, Meta{Creator: "agent:" + intent.Request.AgentRef, TraceID: traceID})
 	}
 	return nil
@@ -207,7 +219,10 @@ func (s *Service) submitExtraction(ctx context.Context, payload *extractionReque
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if readErr != nil {
+		return fmt.Errorf("reading evaluation extraction response (%s): %w", resp.Status, readErr)
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("evaluation extraction: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
@@ -246,24 +261,28 @@ func (s *Service) replayExtractionIntents(ctx context.Context) error {
 			continue
 		}
 		if intent.Status == intentDelivered {
-			_ = store.Delete(ctx, id)
-			continue
-		}
-		if intent.Status == intentDelivered {
+			if err := store.Delete(ctx, id); err != nil {
+				failures = append(failures, err.Error())
+			}
 			continue
 		}
 		if err := s.submitExtraction(ctx, &intent.Request); err != nil {
 			intent.Status = intentFailed
 			intent.LastError = err.Error()
 			intent.UpdatedAt = time.Now().UTC()
-			_ = s.persistExtractionIntent(ctx, &intent, "", false)
+			if persistErr := s.persistExtractionIntent(ctx, &intent, "", false); persistErr != nil {
+				failures = append(failures, persistErr.Error())
+			}
 			failures = append(failures, err.Error())
 			continue
 		}
 		intent.Status = intentDelivered
 		intent.LastError = ""
 		intent.UpdatedAt = time.Now().UTC()
-		_ = s.persistExtractionIntent(ctx, &intent, "", false)
+		if err := s.persistExtractionIntent(ctx, &intent, "", false); err != nil {
+			failures = append(failures, err.Error())
+			continue
+		}
 		if err := store.Delete(ctx, extractionPendingPrefix+"/"+intent.ID+".json"); err != nil {
 			failures = append(failures, err.Error())
 		}
@@ -304,7 +323,10 @@ func (s *Service) reconcileExtractionIntents(ctx context.Context, limit int) err
 		if intent.Status == intentDelivered {
 			continue
 		}
-		marker, _ := json.Marshal(extractionPending{IntentID: id})
+		marker, err := json.Marshal(extractionPending{IntentID: id})
+		if err != nil {
+			return err
+		}
 		if err := s.Store.Put(ctx, extractionPendingPrefix+"/"+intent.ID+".json", marker, Meta{Creator: "agent:" + intent.Request.AgentRef}); err != nil {
 			return err
 		}

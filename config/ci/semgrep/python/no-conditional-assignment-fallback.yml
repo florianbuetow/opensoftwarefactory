@@ -26,9 +26,13 @@ rules:
           $VAR = $DEFAULT
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-conditional-not-assignment
     languages: [python]
@@ -57,9 +61,13 @@ rules:
           $VAR = $DEFAULT
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-conditional-equality-assignment
     languages: [python]
@@ -88,9 +96,13 @@ rules:
           $VAR = $DEFAULT
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-inline-conditional-none-assignment
     languages: [python]
@@ -113,9 +125,13 @@ rules:
     pattern: "if $VAR is None: $VAR = $DEFAULT"
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-inline-conditional-not-assignment
     languages: [python]
@@ -130,6 +146,10 @@ rules:
     pattern: "if not $VAR: $VAR = $DEFAULT"
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"

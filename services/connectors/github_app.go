@@ -109,9 +109,12 @@ func noRedirectClient(base *http.Client) *http.Client {
 }
 
 func parseRSAPrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
-	block, _ := pem.Decode(pemBytes)
+	block, rest := pem.Decode(pemBytes)
 	if block == nil {
 		return nil, errors.New("no PEM block found")
+	}
+	if len(bytes.TrimSpace(rest)) > 0 {
+		return nil, errors.New("unexpected trailing data after PEM block")
 	}
 	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
 		return key, nil
@@ -177,7 +180,7 @@ func (a *githubApp) doAPI(ctx context.Context, bearer, method, path string, in, 
 		}
 		body = bytes.NewReader(encoded)
 	}
-	// #nosec G704 -- permitted: target is operator-configured GitHub API base
+	// Target is operator-configured GitHub API base.
 	req, err := http.NewRequestWithContext(ctx, method, a.apiBase+path, body)
 	if err != nil {
 		return 0, err
@@ -190,7 +193,6 @@ func (a *githubApp) doAPI(ctx context.Context, bearer, method, path string, in, 
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	// #nosec G704 -- permitted: target is operator-configured GitHub API base
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return 0, errors.New("GitHub is not reachable")
@@ -204,8 +206,12 @@ func (a *githubApp) doAPI(ctx context.Context, bearer, method, path string, in, 
 		var failure struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(data, &failure)
-		msg := scrubSecret(failure.Message, bearer)
+		var msg string
+		if unmarshalErr := json.Unmarshal(data, &failure); unmarshalErr == nil {
+			msg = scrubSecret(failure.Message, bearer)
+		} else {
+			msg = scrubSecret(strings.TrimSpace(string(data)), bearer)
+		}
 		if msg == "" {
 			msg = resp.Status
 		}
@@ -279,7 +285,9 @@ func (a *githubApp) verifyWebhookSignature(payload []byte, header string) bool {
 		return false
 	}
 	mac := hmac.New(sha256.New, []byte(a.webhookSecret))
-	_, _ = mac.Write(payload)
+	if _, err := mac.Write(payload); err != nil {
+		return false
+	}
 	want := mac.Sum(nil)
 	return hmac.Equal(got, want)
 }

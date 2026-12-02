@@ -72,7 +72,11 @@ func TestInitializeIntakeRetriesSameExecutionAndStopsAnother(t *testing.T) {
 	var receipt IntakeReceipt
 	_ = json.Unmarshal(store.data["intake-receipts/run.json"], &receipt)
 	receipt.Phase, receipt.InitializedAt = "claimed", nil
-	store.data["intake-receipts/run.json"] = dataForReceipt(&receipt)
+	receiptBytes, err := dataForReceipt(&receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.data["intake-receipts/run.json"] = receiptBytes
 	retry, err := a.InitializeIntake(context.Background(), &req)
 	if err != nil || !retry.Proceed {
 		t.Fatalf("retry = %+v, %v", retry, err)
@@ -113,7 +117,11 @@ func TestInitializeIntakeTakesOverOnlyClaimedMatchingReceipt(t *testing.T) {
 	_ = json.Unmarshal(store.data["intake-receipts/run.json"], &receipt)
 	receipt.Phase = "claimed"
 	receipt.InitializedAt = nil
-	store.data["intake-receipts/run.json"] = dataForReceipt(&receipt)
+	receiptBytes, err := dataForReceipt(&receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.data["intake-receipts/run.json"] = receiptBytes
 	req.ExecutionID = "replacement"
 	out, err := a.InitializeIntake(context.Background(), &req)
 	if err != nil || !out.Proceed {

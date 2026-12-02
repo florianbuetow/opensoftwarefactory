@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 func integrationBuild(t *testing.T, dir, target string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "fixture")
-	cmd := exec.Command("go", "build", "-o", out, target) //nolint:gosec // permitted: the test builds its fixture into its own temp folder
+	cmd := exec.Command("go", "build", "-o", out, target)
 	cmd.Dir = dir
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v: %s", target, err, data)
@@ -119,13 +120,19 @@ func integrationToolCall(name, arguments string) toolCall {
 }
 
 func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
+	telemetryCollector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(telemetryCollector.Close)
+	otelEnv := []string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=" + telemetryCollector.URL + "/v1/traces"}
+
 	blobBinary := integrationBuild(t, "../blobstore", ".")
 	gatewayBinary := integrationBuild(t, "../mcp-gateway", ".")
 	mockBinary := integrationBuild(t, "../mcp-gateway", "./testdata/mock")
 
 	blobAddress := integrationAddr(t)
 	blobURL := "http://" + blobAddress
-	integrationLaunch(t, nil, blobBinary, "-addr", blobAddress, "-data", t.TempDir(), "-config", "../../infra/kubernetes/base/blobstore/config.yaml")
+	integrationLaunch(t, otelEnv, blobBinary, "-addr", blobAddress, "-data", t.TempDir(), "-config", "../../infra/kubernetes/base/blobstore/config.yaml")
 	integrationWaitHTTP(t, blobURL+"/healthz")
 
 	mockAddress := integrationAddr(t)
@@ -135,7 +142,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 
 	gatewayAddress := integrationAddr(t)
 	gatewayURL := "http://" + gatewayAddress
-	integrationLaunch(t, []string{"BLOBSTORE_URL=" + blobURL}, gatewayBinary, "-addr", gatewayAddress, "-config", "../../infra/kubernetes/base/mcp-gateway/config.yaml")
+	integrationLaunch(t, append(otelEnv, "BLOBSTORE_URL="+blobURL), gatewayBinary, "-addr", gatewayAddress, "-config", "../../infra/kubernetes/base/mcp-gateway/config.yaml")
 	integrationWaitHTTP(t, gatewayURL+"/healthz")
 
 	policy := map[string]any{"allowlist": []string{"echo", "blocked"}, "denylist": []string{"blocked"}}

@@ -879,22 +879,23 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			}
 			return
 		}
+		forwardShutdown := func(wfID string, signalChild ShutdownRequest) {
+			workflow.Go(ctx, func(ctx workflow.Context) {
+				if err := workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil); err != nil {
+					logger.Warn("forwarding shutdown signal failed", "workflow_id", wfID, "error", err)
+				}
+			})
+		}
 		if sd.Step != "" {
 			coopStopped[sd.Step] = true
 			if w := persistentWake[sd.Step]; w != nil {
 				w.SendAsync(struct{}{})
 			}
 			if wfID := teamWorkflowIDs[sd.Step]; wfID != "" {
-				signalChild := sd
-				workflow.Go(ctx, func(ctx workflow.Context) {
-					_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
-				})
+				forwardShutdown(wfID, sd)
 			}
 			if wfID := childWorkflowIDs[sd.Step]; wfID != "" {
-				signalChild := ShutdownRequest{Mode: mode, RequestedBy: sd.RequestedBy, Reason: sd.Reason}
-				workflow.Go(ctx, func(ctx workflow.Context) {
-					_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
-				})
+				forwardShutdown(wfID, ShutdownRequest{Mode: mode, RequestedBy: sd.RequestedBy, Reason: sd.Reason})
 			}
 			return
 		}
@@ -909,16 +910,10 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			}
 		}
 		for _, wfID := range teamWorkflowIDs {
-			signalChild := sd
-			workflow.Go(ctx, func(ctx workflow.Context) {
-				_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
-			})
+			forwardShutdown(wfID, sd)
 		}
 		for _, wfID := range childWorkflowIDs {
-			signalChild := sd
-			workflow.Go(ctx, func(ctx workflow.Context) {
-				_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
-			})
+			forwardShutdown(wfID, sd)
 		}
 	})
 
@@ -1242,7 +1237,14 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					Artifact: output, Metadata: ArtifactID(RunPrefix(in.TraceID), MetadataFile),
 				}
 				// The answer comes once the clone and the setup command are done.
-				timeout, _ := s.StartToCloseWithLimits(&limits)
+				timeout, timeoutErr := s.StartToCloseWithLimits(&limits)
+				if timeoutErr != nil {
+					pending--
+					if failure == nil {
+						failure = fmt.Errorf("step %q failed: %w", s.ID, timeoutErr)
+					}
+					continue
+				}
 				createCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 					TaskQueue:           TaskQueue,
 					StartToCloseTimeout: timeout,
@@ -1482,10 +1484,21 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					TraceID     string `json:"trace_id"`
 					ExecutionID string `json:"execution_id"`
 				}
-				_ = json.Unmarshal(in.Intake.Event, &target)
+				if strings.TrimSpace(string(in.Intake.Event)) != "" {
+					if unmarshalErr := json.Unmarshal(in.Intake.Event, &target); unmarshalErr != nil {
+						logger.Warn("decoding intake event target fields failed", "step", s.ID, "error", unmarshalErr)
+					}
+				}
 				req.ProducerTraceID, req.TargetTraceID, req.TargetExecutionID, req.BindingRevision = in.TraceID, target.TraceID, target.ExecutionID, in.Intake.BindingRevision
 			}
-			timeout, _ := s.StartToCloseWithLimits(&limits)
+			timeout, timeoutErr := s.StartToCloseWithLimits(&limits)
+			if timeoutErr != nil {
+				pending--
+				if failure == nil {
+					failure = fmt.Errorf("step %q failed: %w", s.ID, timeoutErr)
+				}
+				continue
+			}
 			if s.Service == AgentService {
 				if settings.TimeoutSeconds <= 0 {
 					pending--

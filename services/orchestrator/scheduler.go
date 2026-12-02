@@ -201,10 +201,13 @@ func scheduleStateObject(id string) string {
 	return scheduleStatePrefix + "/" + id + ".json"
 }
 
-func scheduleClaimID(scheduleID string, dueAt time.Time) string {
-	b, _ := json.Marshal([]string{scheduleID, dueAt.UTC().Format(time.RFC3339)})
+func scheduleClaimID(scheduleID string, dueAt time.Time) (string, error) {
+	b, err := json.Marshal([]string{scheduleID, dueAt.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(b)
-	return scheduleClaimPrefix + "/" + hex.EncodeToString(sum[:]) + ".json"
+	return scheduleClaimPrefix + "/" + hex.EncodeToString(sum[:]) + ".json", nil
 }
 
 func (s *schedulerService) run(ctx context.Context) {
@@ -562,7 +565,10 @@ func (s *schedulerService) evaluateOne(ctx context.Context, sched *Schedule) err
 	}
 
 	// If this exact (schedule_id, due_at) slot was already claimed before a crash, advance cursor without double-firing.
-	claimID := scheduleClaimID(sched.ID, dueAt)
+	claimID, err := scheduleClaimID(sched.ID, dueAt)
+	if err != nil {
+		return err
+	}
 	if claimBytes, readErr := s.store.Get(ctx, claimID); readErr == nil {
 		var claim scheduleClaim
 		if json.Unmarshal(claimBytes, &claim) == nil && claim.TraceID != "" {
@@ -640,8 +646,7 @@ func (s *schedulerService) triggerSlot(ctx context.Context, sched *Schedule, st 
 		st.LastDecision = decisionError
 		st.LastError = msg
 		s.prependTick(st, &ScheduleTick{EvaluatedAt: now, DueAt: dueAt, Kind: kind, Decision: decisionError, Reason: msg})
-		_ = s.saveState(ctx, st, stRev, stExists)
-		return errors.New(msg)
+		return errors.Join(errors.New(msg), s.saveState(ctx, st, stRev, stExists))
 	}
 	body, err := s.resolveInput(ctx, &sched.Input)
 	if err != nil {
@@ -649,18 +654,23 @@ func (s *schedulerService) triggerSlot(ctx context.Context, sched *Schedule, st 
 		st.LastDecision = decisionError
 		st.LastError = err.Error()
 		s.prependTick(st, &ScheduleTick{EvaluatedAt: now, DueAt: dueAt, Kind: kind, Decision: decisionError, Reason: err.Error()})
-		_ = s.saveState(ctx, st, stRev, stExists)
-		return err
+		return errors.Join(err, s.saveState(ctx, st, stRev, stExists))
 	}
 
 	traceID, err := newRunID()
 	if err != nil {
 		return err
 	}
-	claimID := scheduleClaimID(sched.ID, dueAt)
-	claimBytes, _ := json.MarshalIndent(scheduleClaim{
+	claimID, err := scheduleClaimID(sched.ID, dueAt)
+	if err != nil {
+		return err
+	}
+	claimBytes, err := json.MarshalIndent(scheduleClaim{
 		SchemaVersion: 1, ScheduleID: sched.ID, DueAt: dueAt, TraceID: traceID, Kind: kind, ClaimedAt: now,
 	}, "", "  ")
+	if err != nil {
+		return err
+	}
 	if _, err = s.store.PutIfAbsent(ctx, claimID, claimBytes, pipeline.Meta{Creator: scheduleCreator, TraceID: traceID}); err != nil {
 		if errors.Is(err, pipeline.ErrPreconditionFailed) {
 			st.LastCheckedAt = now
@@ -671,14 +681,18 @@ func (s *schedulerService) triggerSlot(ctx context.Context, sched *Schedule, st 
 
 	runRec, err := s.server.launchWorkflowRun(ctx, cfg, &def, traceID, body, scheduleCreator, sourcePrefix+sched.ID, kind, &dueAt)
 	if err != nil {
-		_ = s.store.Delete(ctx, claimID)
+		var stateErr error
+		deleteErr := s.store.Delete(ctx, claimID)
+		if errors.Is(deleteErr, pipeline.ErrNotFound) {
+			deleteErr = nil
+		}
 		if st.LastError != err.Error() || st.LastDueAt != dueAt {
 			st.LastDecision = decisionError
 			st.LastError = err.Error()
 			s.prependTick(st, &ScheduleTick{EvaluatedAt: now, DueAt: dueAt, Kind: kind, Decision: decisionError, Reason: err.Error()})
-			_ = s.saveState(ctx, st, stRev, stExists)
+			stateErr = s.saveState(ctx, st, stRev, stExists)
 		}
-		return err
+		return errors.Join(err, deleteErr, stateErr)
 	}
 
 	st.LastCheckedAt = now
@@ -702,7 +716,7 @@ func isFailureStatus(status string) bool {
 	}
 }
 
-func (s *schedulerService) fetchRuns(ctx context.Context, filter url.Values) ([]sqldbRunRow, error) {
+func (s *schedulerService) fetchRuns(ctx context.Context, filter url.Values) (runs []sqldbRunRow, err error) {
 	if s.server.sqldbURL == "" || s.server.httpClient == nil {
 		return nil, nil
 	}
@@ -717,7 +731,7 @@ func (s *schedulerService) fetchRuns(ctx context.Context, filter url.Values) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("sqldb GET /api/runs: %s", resp.Status)
 	}
@@ -915,6 +929,7 @@ func (s *schedulerService) renameWorkflow(ctx context.Context, oldName, newName 
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for i := range schedules {
 		sched := &schedules[i]
 		if sched.Workflow != oldName {
@@ -923,18 +938,35 @@ func (s *schedulerService) renameWorkflow(ctx context.Context, oldName, newName 
 		mu := s.lockFor(sched.ID)
 		mu.Lock()
 		data, rev, getErr := s.store.GetWithRevision(ctx, scheduleObject(sched.ID))
-		if getErr == nil {
-			var current Schedule
-			if json.Unmarshal(data, &current) == nil && current.Workflow == oldName {
-				current.Workflow = newName
-				current.Revision = ""
-				encoded, _ := json.MarshalIndent(current, "", "  ")
-				_, _ = s.store.PutIfMatch(ctx, scheduleObject(sched.ID), append(encoded, '\n'), pipeline.Meta{Creator: scheduleCreator}, rev)
+		if getErr != nil {
+			if !errors.Is(getErr, pipeline.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("reading schedule %s: %w", sched.ID, getErr))
+			}
+			mu.Unlock()
+			continue
+		}
+		var current Schedule
+		if unmarshalErr := json.Unmarshal(data, &current); unmarshalErr != nil {
+			errs = append(errs, fmt.Errorf("decoding schedule %s: %w", sched.ID, unmarshalErr))
+			mu.Unlock()
+			continue
+		}
+		if current.Workflow == oldName {
+			current.Workflow = newName
+			current.Revision = ""
+			encoded, marshalErr := json.MarshalIndent(current, "", "  ")
+			if marshalErr != nil {
+				errs = append(errs, fmt.Errorf("encoding schedule %s: %w", sched.ID, marshalErr))
+				mu.Unlock()
+				continue
+			}
+			if _, putErr := s.store.PutIfMatch(ctx, scheduleObject(sched.ID), append(encoded, '\n'), pipeline.Meta{Creator: scheduleCreator}, rev); putErr != nil {
+				errs = append(errs, fmt.Errorf("updating schedule %s: %w", sched.ID, putErr))
 			}
 		}
 		mu.Unlock()
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ---- HTTP Handlers ----
@@ -1023,7 +1055,10 @@ func (s *schedulerService) postScheduleHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	st := ScheduleState{SchemaVersion: 1, ScheduleID: sched.ID, LastCheckedAt: s.now().UTC()}
-	_ = s.saveState(r.Context(), &st, "", false)
+	if stateErr := s.saveState(r.Context(), &st, "", false); stateErr != nil {
+		s.server.fail(w, http.StatusServiceUnavailable, stateErr)
+		return
+	}
 	sched.Revision = rev
 	writeJSON(w, http.StatusCreated, s.buildView(r.Context(), &sched))
 }
@@ -1066,7 +1101,10 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var prev Schedule
-	_ = json.Unmarshal(curData, &prev)
+	if unmarshalErr := json.Unmarshal(curData, &prev); unmarshalErr != nil {
+		s.server.fail(w, http.StatusInternalServerError, fmt.Errorf("stored schedule is invalid: %w", unmarshalErr))
+		return
+	}
 
 	sched.ID = id
 	sched.Revision = ""
@@ -1094,10 +1132,15 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 	}
 	if !prev.Enabled && sched.Enabled {
 		st, stRev, stExists, stErr := s.loadState(r.Context(), id)
-		if stErr == nil {
-			st.LastCheckedAt = s.now().UTC()
-			st.LastError = ""
-			_ = s.saveState(r.Context(), &st, stRev, stExists)
+		if stErr != nil {
+			s.server.fail(w, http.StatusServiceUnavailable, stErr)
+			return
+		}
+		st.LastCheckedAt = s.now().UTC()
+		st.LastError = ""
+		if saveErr := s.saveState(r.Context(), &st, stRev, stExists); saveErr != nil {
+			s.server.fail(w, http.StatusServiceUnavailable, saveErr)
+			return
 		}
 	}
 	sched.Revision = newRev
@@ -1124,7 +1167,10 @@ func (s *schedulerService) deleteScheduleHandler(w http.ResponseWriter, r *http.
 		s.server.fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	_ = s.store.Delete(r.Context(), scheduleStateObject(id))
+	if err := s.store.Delete(r.Context(), scheduleStateObject(id)); err != nil && !errors.Is(err, pipeline.ErrNotFound) {
+		s.server.fail(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1183,7 +1229,11 @@ func (s *schedulerService) runScheduleNowHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	st, stRev, stExists, stErr := s.loadState(r.Context(), sched.ID)
-	if stErr == nil {
+	if stErr != nil {
+		if s.server.logger != nil {
+			s.server.logger.Warn("loading schedule state after manual trigger failed", "schedule_id", sched.ID, "error", stErr)
+		}
+	} else {
 		st.LastRunAt = runRec.Started
 		st.LastRunTrace = traceID
 		st.LastDecision = decisionManual
@@ -1191,7 +1241,9 @@ func (s *schedulerService) runScheduleNowHandler(w http.ResponseWriter, r *http.
 		s.prependTick(&st, &ScheduleTick{
 			EvaluatedAt: now, Kind: triggerManual, Decision: decisionManual, TraceID: traceID,
 		})
-		_ = s.saveState(r.Context(), &st, stRev, stExists)
+		if saveErr := s.saveState(r.Context(), &st, stRev, stExists); saveErr != nil && s.server.logger != nil {
+			s.server.logger.Warn("saving schedule state after manual trigger failed", "schedule_id", sched.ID, "error", saveErr)
+		}
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"trace_id": traceID, "execution_id": runRec.ExecutionID, "workflow": def.Name, "workflow_version": def.Version,

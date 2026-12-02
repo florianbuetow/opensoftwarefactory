@@ -17,12 +17,12 @@ func (c failingCloser) Close() error { return c.err }
 
 func TestEnvHelper(t *testing.T) {
 	t.Setenv("REGISTRY_TEST_ENV_KEY", "")
-	if got := env("REGISTRY_TEST_ENV_KEY", "fallback"); got != "fallback" {
-		t.Fatalf("env unset = %q, want fallback", got)
+	if _, err := requiredEnv("REGISTRY_TEST_ENV_KEY"); err == nil {
+		t.Fatal("expected error for unset requiredEnv")
 	}
 	t.Setenv("REGISTRY_TEST_ENV_KEY", "configured")
-	if got := env("REGISTRY_TEST_ENV_KEY", "fallback"); got != "configured" {
-		t.Fatalf("env set = %q, want configured", got)
+	if got, err := requiredEnv("REGISTRY_TEST_ENV_KEY"); err != nil || got != "configured" {
+		t.Fatalf("requiredEnv set = (%q, %v), want (configured, nil)", got, err)
 	}
 }
 

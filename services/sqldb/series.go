@@ -99,12 +99,12 @@ func pickGroup(kind, groupBy, model, workflow, agent, traceID, targetTraceID str
 	}
 }
 
-func (s *service) loadConversionRates(r *http.Request, targetCurrency string) (map[string]*big.Rat, error) {
+func (s *service) loadConversionRates(r *http.Request, targetCurrency string) (_ map[string]*big.Rat, err error) {
 	rows, err := s.db.QueryContext(r.Context(), `SELECT from_currency, rate FROM conversions WHERE to_currency = ?`, targetCurrency)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer func() { err = closeAfter(err, rows) }()
 	rates := map[string]*big.Rat{}
 	for rows.Next() {
 		var from, rateStr string
@@ -147,7 +147,7 @@ func (s *service) getCostSeries(w http.ResponseWriter, r *http.Request, groupBy 
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	defer func() { _ = rows.Close() }()
+	defer closeLogged(s.log, "closing cost series rows", rows)
 
 	type bucketKey struct {
 		Hour  time.Time
@@ -260,7 +260,7 @@ func (s *service) getNumericSeries(w http.ResponseWriter, r *http.Request, metri
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	defer func() { _ = rows.Close() }()
+	defer closeLogged(s.log, "closing metric series rows", rows)
 
 	type bucketKey struct {
 		Hour  time.Time

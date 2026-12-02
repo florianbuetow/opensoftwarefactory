@@ -39,12 +39,7 @@ def run_skill_script(
     The exit code and the retained ends of standard output and error are returned.
     Example: run_skill_script(skill="git", script="release/scripts/tag.sh", args=["1.4.0"]).
     """
-    if args is None:
-        args = []
+    resolved_args = args if args is not None else []
+    payload = {"script": script, "args": resolved_args, "timeout_seconds": timeout_seconds}
     # The connector service answers run_skill_script with a JSON object.
-    return cast(
-        JsonObject,
-        connectors.skill(
-            pod, agent, run, version, skill, "run_skill_script", {"script": script, "args": args, "timeout_seconds": timeout_seconds}
-        ),
-    )
+    return cast(JsonObject, connectors.skill(pod, agent, run, version, skill, "run_skill_script", payload))

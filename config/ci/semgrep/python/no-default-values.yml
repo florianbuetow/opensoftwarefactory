@@ -14,9 +14,15 @@ rules:
               ...
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
+        # FastMCP derives optional JSON-schema parameters for LLM tools from Python function defaults.
+        - /services/tool-gateway/tools/*.py
 
   - id: xrag.no-dict-get-with-default
     languages: [python]
@@ -27,9 +33,13 @@ rules:
     pattern: $DICT.get($KEY, $DEFAULT)
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"
 
   - id: xrag.no-pydantic-field-default
     languages: [python]
@@ -41,6 +51,10 @@ rules:
     pattern: $FIELD = Field(..., default=..., ...)
     paths:
       include:
+        - services/
+        - scripts/
         - src/
       exclude:
-        - tests/
+        - "**/tests/**"
+        - "**/test_*.py"
+        - "**/*_test.py"

@@ -151,23 +151,23 @@ func TestNatsOptionsFromEnvAndEnvString(t *testing.T) {
 	}
 
 	t.Setenv("ORCH_TEST_ENV", "  val  ")
-	if got := envString("ORCH_TEST_ENV", "def"); got != "val" {
-		t.Fatalf("envString = %q, want val", got)
+	if got, err := requiredEnv("ORCH_TEST_ENV"); err != nil || got != "val" {
+		t.Fatalf("requiredEnv = (%q, %v), want (val, nil)", got, err)
 	}
 	t.Setenv("ORCH_TEST_ENV", "   ")
-	if got := envString("ORCH_TEST_ENV", "def"); got != "def" {
-		t.Fatalf("envString fallback = %q, want def", got)
+	if _, err := requiredEnv("ORCH_TEST_ENV"); err == nil {
+		t.Fatal("expected error for blank requiredEnv")
 	}
 }
 
-func TestInitTelemetryNoopAndEndpoint(t *testing.T) {
+func TestInitTelemetryEndpointRequired(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	shutdown, err := initTelemetry(context.Background(), "orchestrator-test")
-	if err != nil {
-		t.Fatalf("noop initTelemetry: %v", err)
+	if _, err := initTelemetry(context.Background(), "orchestrator-test"); err == nil {
+		t.Fatal("expected error for empty OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	}
-	if err = shutdown(context.Background()); err != nil {
-		t.Fatalf("noop shutdown: %v", err)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "ftp://bad.example/traces")
+	if _, err := initTelemetry(context.Background(), "orchestrator-test"); err == nil {
+		t.Fatal("expected error for invalid OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	}
 
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
@@ -178,6 +178,28 @@ func TestInitTelemetryNoopAndEndpoint(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = shutdown2(ctx)
+
+	t.Setenv("AGENT_REGISTRY_URL", "")
+	if _, err := newAgentRegistry(http.DefaultClient); err == nil {
+		t.Fatal("expected error for unset AGENT_REGISTRY_URL")
+	}
+	t.Setenv("AGENT_REGISTRY_URL", "http://agent-registry:8080")
+	t.Setenv("SKILL_REGISTRY_URL", "")
+	if _, err := newAgentRegistry(http.DefaultClient); err == nil {
+		t.Fatal("expected error for unset SKILL_REGISTRY_URL")
+	}
+
+	t.Setenv("NATS_USER", "")
+	t.Setenv("NATS_PASSWORD", "")
+	t.Setenv("NATS_URL", "")
+	if _, _, err := connectNATS(); err == nil {
+		t.Fatal("expected error for unset NATS_URL")
+	}
+	t.Setenv("NATS_URL", "nats://127.0.0.1:4222")
+	t.Setenv("NATS_STREAM", "")
+	if _, _, err := connectNATS(); err == nil {
+		t.Fatal("expected error for unset NATS_STREAM")
+	}
 }
 
 func TestEventServiceRunRecoverAndAccept(t *testing.T) {

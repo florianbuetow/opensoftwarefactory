@@ -16,6 +16,15 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ["DEVPOD_WORKSPACE"] = "/workspace"
+os.environ["DEVPOD_MAX_BODY_BYTES"] = "33554432"
+os.environ["DEVPOD_OUTPUT_LIMIT"] = "20000"
+os.environ["DEVPOD_DEFAULT_TIMEOUT_SECONDS"] = "120"
+os.environ["DEVPOD_MAX_TIMEOUT_SECONDS"] = "600"
+os.environ["DEVPOD_MAX_MATCHES"] = "100"
+os.environ["DEVPOD_MAX_ENTRIES"] = "1000"
+os.environ["DEVPOD_READ_LIMIT"] = "100000"
+os.environ["DEVPOD_MATCH_TEXT_LIMIT"] = "500"
+os.environ["DEVPOD_SEARCH_TIMEOUT_SECONDS"] = "30"
 import podhttp  # noqa: E402
 import toolserver  # noqa: E402
 from podhttp import JsonObject, RefusalError  # noqa: E402
@@ -405,7 +414,7 @@ class HttpTest(WorkspaceCase):
             self.assertIn("X-Pod-Token", answer["error"])
 
     def test_an_empty_configured_token_refuses_everything(self):
-        server = podhttp.serve(0, "", {"/op": toolserver.handle_op}, host="127.0.0.1")
+        server = podhttp.serve(0, "", {"/op": toolserver.handle_op}, host="127.0.0.1", unbounded_paths=())
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

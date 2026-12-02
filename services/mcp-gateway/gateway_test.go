@@ -151,7 +151,10 @@ func requestJSON(t *testing.T, method, url string, value any, status int) []byte
 
 func mcpRequest(t *testing.T, url, method, name, cursor string, status int) []byte {
 	t.Helper()
-	init := initializeRequest("test-init")
+	init, err := initializeRequest("test-init")
+	if err != nil {
+		t.Fatal(err)
+	}
 	initReq := newRequest(t, "POST", url, bytes.NewReader(init))
 	initReq.Header = protocolHeaders(true)
 	initRes, err := http.DefaultClient.Do(initReq)
@@ -167,7 +170,11 @@ func mcpRequest(t *testing.T, url, method, name, cursor string, status int) []by
 		t.Fatalf("initialize: %d", initRes.StatusCode)
 	}
 	session := initRes.Header.Get("Mcp-Session-Id")
-	notify := newRequest(t, "POST", url, bytes.NewReader(initializedNotification()))
+	initNotif, err := initializedNotification()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify := newRequest(t, "POST", url, bytes.NewReader(initNotif))
 	notify.Header = protocolHeaders(false)
 	if session != "" {
 		notify.Header.Set("Mcp-Session-Id", session)
@@ -210,7 +217,7 @@ func mcpRequest(t *testing.T, url, method, name, cursor string, status int) []by
 func buildFixture(t *testing.T, dir, target string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "server")
-	cmd := exec.Command("go", "build", "-o", out, target) //nolint:gosec // permitted: the test builds its fixture into its own temp folder
+	cmd := exec.Command("go", "build", "-o", out, target)
 	cmd.Dir = dir
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v %s", err, b)
@@ -232,8 +239,15 @@ func freeAddr(t *testing.T) string {
 }
 
 func launch(t *testing.T, bin string, args ...string) {
+	launchWithEnv(t, nil, bin, args...)
+}
+
+func launchWithEnv(t *testing.T, env []string, bin string, args ...string) {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	if err := cmd.Start(); err != nil {
@@ -256,9 +270,14 @@ func waitHTTP(t *testing.T, url string) {
 }
 
 func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
+	telemetryCollector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(telemetryCollector.Close)
+
 	blobBin := buildFixture(t, "../blobstore", ".")
 	blobAddr := freeAddr(t)
-	launch(t, blobBin, "-config", "../../infra/kubernetes/base/blobstore/config.yaml", "-addr", blobAddr, "-data", t.TempDir())
+	launchWithEnv(t, []string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=" + telemetryCollector.URL + "/v1/traces"}, blobBin, "-config", "../../infra/kubernetes/base/blobstore/config.yaml", "-addr", blobAddr, "-data", t.TempDir())
 	blobURL := "http://" + blobAddr
 	waitHTTP(t, blobURL+"/healthz")
 	mockBin := buildFixture(t, ".", "./testdata/mock")
@@ -513,7 +532,10 @@ func TestHTTPGatewayForwardsAndClosesSession(t *testing.T) {
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
 	defer srv.Close()
-	init := initializeRequest("test-init")
+	init, err := initializeRequest("test-init")
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := newRequest(t, http.MethodPost, srv.URL+"/mcp/remote", bytes.NewReader(init))
 	req.Header = protocolHeaders(true)
 	res, err := http.DefaultClient.Do(req)
@@ -856,16 +878,12 @@ func TestParseRequestFilterAndRPCEdgeCases(t *testing.T) {
 
 func TestInitTelemetry(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	shutdown, err := initTelemetry(context.Background(), "mcp-gateway-test")
-	if err != nil {
-		t.Fatalf("noop telemetry: %v", err)
-	}
-	if err = shutdown(context.Background()); err != nil {
-		t.Fatalf("noop shutdown: %v", err)
+	if _, err := initTelemetry(context.Background(), "mcp-gateway-test"); err == nil {
+		t.Fatal("expected error for empty OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	}
 
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
-	shutdown, err = initTelemetry(context.Background(), "mcp-gateway-test")
+	shutdown, err := initTelemetry(context.Background(), "mcp-gateway-test")
 	if err != nil {
 		t.Fatalf("configured telemetry: %v", err)
 	}

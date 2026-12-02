@@ -12,7 +12,6 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // TelemetryConfig is where the gateway sends its traces.
@@ -57,8 +56,7 @@ func initTelemetry(ctx context.Context, config TelemetryConfig) (func(context.Co
 
 	endpoint := strings.TrimSpace(config.Endpoint)
 	if endpoint == "" {
-		otel.SetTracerProvider(noop.NewTracerProvider())
-		return func(context.Context) error { return nil }, nil
+		return nil, errors.New("telemetry endpoint is required")
 	}
 	err = validateTelemetryEndpoint(endpoint)
 	if err != nil {

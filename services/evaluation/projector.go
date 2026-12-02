@@ -170,7 +170,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 			}
 			if !quiescent {
 				m.Error = "waiting for OpenObserve WAL to persist the complete owned hour"
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, writeErr
+				}
 				return false, nil
 			}
 			if absent {
@@ -192,7 +194,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 				} else {
 					m.Phase = phaseDeleteNeeded
 				}
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, errors.Join(err, writeErr)
+				}
 				return false, nil
 			}
 			switch job {
@@ -214,7 +218,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 			}
 		case phaseDeleteSubmitting:
 			m.Phase, m.Error = phaseDeleteAmbiguous, "delete submission was interrupted before its remote identity was persisted"
-			_ = write()
+			if err := write(); err != nil {
+				return false, err
+			}
 			return false, nil
 		case phaseDeleteRequested:
 			complete, ambiguous, err := s.deleteStatus(ctx, m.DeleteJobID)
@@ -223,7 +229,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 				if ambiguous {
 					m.Phase = phaseDeleteAmbiguous
 				}
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, errors.Join(err, writeErr)
+				}
 				return false, nil
 			}
 			if !complete {
@@ -295,7 +303,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 				default:
 					m.Phase = phaseReplayReady
 				}
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, errors.Join(err, writeErr)
+				}
 				return false, nil
 			}
 			m.ExpectedIDs = append(m.ExpectedIDs, m.PendingIDs...)
@@ -321,20 +331,26 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 			}
 			if partial {
 				m.Error = "OpenObserve verification query was partial"
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, writeErr
+				}
 				return false, nil
 			}
 			for _, row := range actual {
 				if row.Generation != m.Generation {
 					m.Error = "projection generation mismatch"
-					_ = write()
+					if writeErr := write(); writeErr != nil {
+						return false, writeErr
+					}
 					return false, nil
 				}
 				m.ActualIDs = append(m.ActualIDs, row.ID)
 			}
 			m.VerifyCursor += len(actual)
 			if m.VerifyCursor < total {
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, writeErr
+				}
 				return false, nil
 			}
 			want, got := append([]string(nil), m.ExpectedIDs...), append([]string(nil), m.ActualIDs...)
@@ -342,7 +358,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 			sort.Strings(got)
 			if len(want) != len(got) || strings.Join(want, "\x00") != strings.Join(got, "\x00") {
 				m.Error = "projection identity verification mismatch"
-				_ = write()
+				if writeErr := write(); writeErr != nil {
+					return false, writeErr
+				}
 				return false, nil
 			}
 			m.Phase, m.Error = phaseComplete, ""
@@ -359,7 +377,9 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 			return m.Generation >= generation, nil
 		case phaseIngestionSubmitting:
 			m.Phase, m.Error = phaseIngestionAmbiguous, "ingestion was interrupted before its acknowledgement was persisted"
-			_ = write()
+			if writeErr := write(); writeErr != nil {
+				return false, writeErr
+			}
 			return false, nil
 		case phaseDeleteAmbiguous, phaseIngestionAmbiguous:
 			return false, nil
@@ -474,7 +494,10 @@ func (s *service) projectionQuiescent(ctx context.Context, hour time.Time) (quie
 	if !ok {
 		return false, false, errors.New("OpenObserve visible-count response omitted numeric record_count")
 	}
-	body, _ := json.Marshal(map[string]any{"sql": "SELECT projection_id FROM \"" + stream + "\" ORDER BY _timestamp", "start_time": hour.UnixMicro(), "end_time": hour.Add(time.Hour).UnixMicro()})
+	body, err := json.Marshal(map[string]any{"sql": "SELECT projection_id FROM \"" + stream + "\" ORDER BY _timestamp", "start_time": hour.UnixMicro(), "end_time": hour.Add(time.Hour).UnixMicro()})
+	if err != nil {
+		return false, false, err
+	}
 	status, response, err := s.openObserveRequest(ctx, http.MethodPost, "/api/default/_search_partition?type=logs", body)
 	if err != nil {
 		return false, false, err
@@ -517,7 +540,10 @@ func requiredInt64Value(v any) (int64, bool) {
 }
 
 func (s *service) ingestProjection(ctx context.Context, records []map[string]any) (bool, error) {
-	data, _ := json.Marshal(records)
+	data, err := json.Marshal(records)
+	if err != nil {
+		return true, err
+	}
 	status, response, err := s.openObserveRequest(ctx, http.MethodPost, "/api/default/"+s.projectionStreamName()+"/_json", data)
 	if err != nil {
 		return false, err
@@ -574,10 +600,16 @@ func int64Value(v any) int64 {
 	case float64:
 		return int64(x)
 	case json.Number:
-		n, _ := x.Int64()
+		n, err := x.Int64()
+		if err != nil {
+			return 0
+		}
 		return n
 	case string:
-		n, _ := strconv.ParseInt(x, 10, 64)
+		n, err := strconv.ParseInt(x, 10, 64)
+		if err != nil {
+			return 0
+		}
 		return n
 	}
 	return 0
@@ -662,11 +694,16 @@ func (s *service) snapshotRecord(ctx context.Context, kind, objectID string, hou
 	if measurement.OccurredAt.Before(hour) || !measurement.OccurredAt.Before(hour.Add(time.Hour)) {
 		return projectionSnapshotRecord{}, false, nil
 	}
-	raw, _ := json.Marshal(measurement)
+	raw, err := json.Marshal(measurement)
+	if err != nil {
+		return projectionSnapshotRecord{}, false, err
+	}
 	var record map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	_ = decoder.Decode(&record)
+	if err := decoder.Decode(&record); err != nil {
+		return projectionSnapshotRecord{}, false, err
+	}
 	projectionID := kind + "/" + measurement.ID
 	record["projection_id"], record["generation"], record["_timestamp"] = projectionID, generation, measurement.OccurredAt.UnixMicro()
 	revision := object.Revision

@@ -19,6 +19,8 @@ assert spec.loader is not None
 server = importlib.util.module_from_spec(spec)
 os.environ["GIT_HOST_DATA"] = "/data"
 os.environ["SEED_DIR"] = "/seed"
+os.environ["GIT_HOST_MAX_BODY_BYTES"] = "268435456"
+os.environ["GIT_HOST_MAX_PREVIEW_BYTES"] = "524288"
 spec.loader.exec_module(server)
 
 
@@ -46,17 +48,17 @@ class BrowserTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(source), *args], check=True)
 
     def test_browse_files_commits_and_branches(self):
-        files = server.repository_page(str(self.repo), "demo", {})
+        files = server.repository_page(str(self.repo), "demo", {}, "")
         self.assertIn("README.md", files)
         self.assertIn("src/", files)
         self.assertIn("feature", files)
         self.assertIn("?view=file&amp;ref=main&amp;path=README.md", files)
 
-        directory = server.repository_page(str(self.repo), "demo", {"path": ["src"]})
+        directory = server.repository_page(str(self.repo), "demo", {"path": ["src"]}, "")
         self.assertIn("app.py", directory)
-        file_page = server.repository_page(str(self.repo), "demo", {"view": ["file"], "path": ["README.md"]})
+        file_page = server.repository_page(str(self.repo), "demo", {"view": ["file"], "path": ["README.md"]}, "")
         self.assertIn("Hello &lt;world&gt;", file_page)
-        history = server.repository_page(str(self.repo), "demo", {"view": ["commits"]})
+        history = server.repository_page(str(self.repo), "demo", {"view": ["commits"]}, "")
         self.assertIn("Initial &lt;commit&gt;", history)
         self.assertIn("Tester", history)
         self.assertRegex(history, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
@@ -66,7 +68,7 @@ class BrowserTest(unittest.TestCase):
         self.assertIn("Branch main created", files)
         self.assertIn("Pull requests (0)", files)
         commit = server.git(str(self.repo), "rev-parse", "HEAD").decode().strip()
-        detail = server.repository_page(str(self.repo), "demo", {"view": ["commit"], "commit": [commit]})
+        detail = server.repository_page(str(self.repo), "demo", {"view": ["commit"], "commit": [commit]}, "")
         self.assertIn("+Hello &lt;world&gt;", detail)
 
     def test_pull_requests_create_comment_and_merge(self):
@@ -84,12 +86,12 @@ class BrowserTest(unittest.TestCase):
         pr = server.create_pr(str(self.repo), "Update greeting", "Makes README friendlier", "feature", "main", "course/builder@v1")
         self.assertEqual(pr["number"], 1)
         self.assertEqual(pr["state"], "open")
-        pulls_html = server.repository_page(str(self.repo), "demo", {"view": ["pulls"]})
+        pulls_html = server.repository_page(str(self.repo), "demo", {"view": ["pulls"]}, "")
         self.assertIn("Update greeting", pulls_html)
         self.assertIn("Pull requests (1)", pulls_html)
 
         server.comment_pr(str(self.repo), 1, "Looks good", "reviewer")
-        pull_html = server.repository_page(str(self.repo), "demo", {"view": ["pull"], "pr": ["1"]})
+        pull_html = server.repository_page(str(self.repo), "demo", {"view": ["pull"], "pr": ["1"]}, "")
         self.assertIn("Makes README friendlier", pull_html)
         self.assertIn("Update README", pull_html)
         self.assertIn("+Hello updated", pull_html)
@@ -104,9 +106,9 @@ class BrowserTest(unittest.TestCase):
 
     def test_rejects_unknown_branches_and_invalid_paths(self):
         with self.assertRaises(ValueError):
-            server.repository_page(str(self.repo), "demo", {"ref": ["missing"]})
+            server.repository_page(str(self.repo), "demo", {"ref": ["missing"]}, "")
         with self.assertRaises(ValueError):
-            server.repository_page(str(self.repo), "demo", {"view": ["file"], "path": ["../secret"]})
+            server.repository_page(str(self.repo), "demo", {"view": ["file"], "path": ["../secret"]}, "")
 
     def test_external_seed_script_is_optional(self):
         root = Path(self.work.name)
@@ -130,13 +132,13 @@ class BrowserTest(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 1)
 
         with self.assertRaises(ValueError):
-            server.repository_page(str(self.repo), "demo", {"view": ["unknown"]})
+            server.repository_page(str(self.repo), "demo", {"view": ["unknown"]}, "")
         with self.assertRaises(ValueError):
-            server.repository_page(str(self.repo), "demo", {"view": ["commit"], "commit": ["deadbeef"]})
+            server.repository_page(str(self.repo), "demo", {"view": ["commit"], "commit": ["deadbeef"]}, "")
         with self.assertRaises(ValueError):
-            server.repository_page(str(self.repo), "demo", {"view": ["files"], "path": ["../bad"]})
+            server.repository_page(str(self.repo), "demo", {"view": ["files"], "path": ["../bad"]}, "")
         with self.assertRaises(ValueError):
-            server.repository_page(str(self.repo), "demo", {"view": ["file"], "path": ["src"]})
+            server.repository_page(str(self.repo), "demo", {"view": ["file"], "path": ["src"]}, "")
 
         commit = server.git(str(self.repo), "rev-parse", "HEAD").decode().strip()
         with mock.patch.object(server, "MAX_PREVIEW", 4):

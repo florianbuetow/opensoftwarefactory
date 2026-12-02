@@ -61,8 +61,18 @@ func (s *service) readObject(ctx context.Context, id string) (object storedObjec
 		return storedObject{}, fmt.Errorf("reading blob %s: %s", id, resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	created, _ := time.Parse(time.RFC3339Nano, resp.Header.Get("X-Created"))
-	return storedObject{Data: data, Revision: trimETag(resp.Header.Get("ETag")), Created: created}, err
+	if err != nil {
+		return storedObject{}, err
+	}
+	var created time.Time
+	if rawCreated := resp.Header.Get("X-Created"); rawCreated != "" {
+		var parseErr error
+		created, parseErr = time.Parse(time.RFC3339Nano, rawCreated)
+		if parseErr != nil {
+			return storedObject{}, fmt.Errorf("parsing X-Created header for blob %s: %w", id, parseErr)
+		}
+	}
+	return storedObject{Data: data, Revision: trimETag(resp.Header.Get("ETag")), Created: created}, nil
 }
 
 func (s *service) readObjectLimited(ctx context.Context, id string, limit int64) (object storedObject, size int64, err error) {
@@ -82,12 +92,29 @@ func (s *service) readObjectLimited(ctx context.Context, id string, limit int64)
 		return storedObject{}, 0, fmt.Errorf("reading blob %s: %s", id, resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	total, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	if err != nil {
+		return storedObject{}, 0, err
+	}
+	var total int64
+	if rawLen := resp.Header.Get("Content-Length"); rawLen != "" {
+		var parseErr error
+		total, parseErr = strconv.ParseInt(rawLen, 10, 64)
+		if parseErr != nil {
+			return storedObject{}, 0, fmt.Errorf("parsing Content-Length header for blob %s: %w", id, parseErr)
+		}
+	}
 	if total <= 0 {
 		total = int64(len(data))
 	}
-	created, _ := time.Parse(time.RFC3339Nano, resp.Header.Get("X-Created"))
-	return storedObject{Data: data, Revision: trimETag(resp.Header.Get("ETag")), Created: created}, total, err
+	var created time.Time
+	if rawCreated := resp.Header.Get("X-Created"); rawCreated != "" {
+		var parseErr error
+		created, parseErr = time.Parse(time.RFC3339Nano, rawCreated)
+		if parseErr != nil {
+			return storedObject{}, 0, fmt.Errorf("parsing X-Created header for blob %s: %w", id, parseErr)
+		}
+	}
+	return storedObject{Data: data, Revision: trimETag(resp.Header.Get("ETag")), Created: created}, total, nil
 }
 
 func (s *service) writeObject(ctx context.Context, id string, value any, condition string) (revision string, err error) {
@@ -115,7 +142,10 @@ func (s *service) writeObject(ctx context.Context, id string, value any, conditi
 		return "", errPrecondition
 	}
 	if resp.StatusCode == http.StatusBadRequest {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if readErr != nil {
+			return "", fmt.Errorf("invalid conditional blob write (reading error body failed: %w)", readErr)
+		}
 		return "", fmt.Errorf("invalid conditional blob write: %s", strings.TrimSpace(string(body)))
 	}
 	if resp.StatusCode/100 != 2 {

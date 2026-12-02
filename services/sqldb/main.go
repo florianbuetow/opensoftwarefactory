@@ -95,7 +95,7 @@ func main() {
 	}
 }
 
-func run() error {
+func run() (err error) {
 	configPath := flag.String("config", "/config/config.yaml", "configuration file")
 	flag.Parse()
 	rawConfig, err := loadConfig(*configPath)
@@ -107,16 +107,27 @@ func run() error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	dbPath := env("SQLDB_PATH", "/state/factory.db")
+	dbPath, err := requiredEnv("SQLDB_PATH")
+	if err != nil {
+		return err
+	}
+	blobstoreURL, err := requiredEnv("BLOBSTORE_URL")
+	if err != nil {
+		return err
+	}
+	listenAddr, err := requiredEnv("SQLDB_ADDR")
+	if err != nil {
+		return err
+	}
 	db, err := openDB(dbPath)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { err = closeAfter(err, db) }()
 
 	s := &service{
 		db:     db,
-		blobs:  strings.TrimRight(env("BLOBSTORE_URL", "http://blobstore:8080"), "/"),
+		blobs:  strings.TrimRight(blobstoreURL, "/"),
 		http:   &http.Client{Timeout: 30 * time.Second},
 		log:    log,
 		config: c,
@@ -130,7 +141,7 @@ func run() error {
 	}
 
 	srv := &http.Server{
-		Addr:              env("SQLDB_ADDR", ":8080"),
+		Addr:              listenAddr,
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -267,7 +278,7 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	defer func() { _ = rows.Close() }()
+	defer closeLogged(s.log, "closing runs rows", rows)
 	out := []RunRow{}
 	for rows.Next() {
 		var r RunRow
@@ -404,7 +415,7 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	defer func() { _ = rows.Close() }()
+	defer closeLogged(s.log, "closing measurement rows", rows)
 	items := []MeasurementRow{}
 	for rows.Next() {
 		var m MeasurementRow
@@ -423,7 +434,12 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 			v := boolVal.Int64 != 0
 			m.BoolValue = &v
 		}
-		_ = json.Unmarshal([]byte(missingJSON), &m.Missing)
+		if missingJSON != "" {
+			if err := json.Unmarshal([]byte(missingJSON), &m.Missing); err != nil {
+				s.fail(w, http.StatusInternalServerError, fmt.Errorf("decoding missing fields for measurement %s: %w", m.ID, err))
+				return
+			}
+		}
 		items = append(items, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -524,24 +540,44 @@ func normalizeRFC3339(raw string) string {
 	return raw
 }
 
-func decodeJSON(r *http.Request, dst any) error {
-	defer func() { _ = r.Body.Close() }()
+func decodeJSON(r *http.Request, dst any) (err error) {
+	defer func() { err = closeAfter(err, r.Body) }()
 	return json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(dst)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		slog.Error("writing JSON response", "error", err)
+	}
+}
+
+// closeAfter closes c and joins any close error with err.
+func closeAfter(err error, c io.Closer) error {
+	if closeErr := c.Close(); closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return err
+}
+
+// closeLogged closes c and logs any error when the caller cannot return it.
+func closeLogged(log *slog.Logger, msg string, c io.Closer) {
+	if err := c.Close(); err != nil {
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Error(msg, "error", err)
+	}
 }
 
 func (s *service) fail(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-func env(key, fallback string) string {
+func requiredEnv(key string) (string, error) {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
+		return v, nil
 	}
-	return fallback
+	return "", fmt.Errorf("%s is required", key)
 }

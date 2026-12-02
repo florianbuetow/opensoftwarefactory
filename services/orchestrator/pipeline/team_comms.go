@@ -80,8 +80,6 @@ func (c *ChannelSpec) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON encodes legacy pairwise unnamed channels as string arrays and structured channels as objects.
-//
-//nolint:gocritic // hugeParam: value receiver required for encoding/json value marshaling of Step.Channels elements.
 func (c ChannelSpec) MarshalJSON() ([]byte, error) {
 	if c.isLegacyTuple() {
 		if len(c.Senders) == 1 {
@@ -121,8 +119,6 @@ func (c *ChannelSpec) UnmarshalYAML(value *yaml.Node) error {
 }
 
 // MarshalYAML encodes legacy pairwise unnamed channels as YAML sequences and structured channels as mappings.
-//
-//nolint:gocritic // hugeParam: value receiver required for yaml.v3 value marshaling of Step.Channels elements.
 func (c ChannelSpec) MarshalYAML() (any, error) {
 	if c.isLegacyTuple() {
 		if len(c.Senders) == 1 {

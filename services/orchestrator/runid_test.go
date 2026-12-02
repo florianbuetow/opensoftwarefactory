@@ -251,8 +251,12 @@ func TestIntakeClaimWithoutARunIsStartedUnderTheClaimedID(t *testing.T) {
 	if len(runner.started) != 0 || claims(store) != 1 {
 		t.Fatalf("started=%d claims=%d", len(runner.started), claims(store))
 	}
+	claimID, err := intakeClaimID("b1", "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var claim intakeClaim
-	if err := json.Unmarshal(store.data[intakeClaimID("b1", "e1")], &claim); err != nil || !isVersion7(claim.TraceID) {
+	if err := json.Unmarshal(store.data[claimID], &claim); err != nil || !isVersion7(claim.TraceID) {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
 	runner.startErr = nil
@@ -286,7 +290,11 @@ func TestIntakeNeedsACreateOnlyStore(t *testing.T) {
 
 func TestInvalidIntakeClaimFailsTheStart(t *testing.T) {
 	srv, runner, store := newIntakeTestServer(t, true)
-	store.data[intakeClaimID("b1", "e1")] = []byte(`{"schema_version":1,"trace_id":"not-a-uuid","binding_id":"b1","event_id":"e1","acceptance_hash":"x"}`)
+	claimID, err := intakeClaimID("b1", "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.data[claimID] = []byte(`{"schema_version":1,"trace_id":"not-a-uuid","binding_id":"b1","event_id":"e1","acceptance_hash":"x"}`)
 	if status, _ := startIntake(t, srv, intakeBody("e1", `{"a":1}`)); status != http.StatusServiceUnavailable || len(runner.started) != 0 {
 		t.Fatalf("invalid claim = %d, started=%d", status, len(runner.started))
 	}

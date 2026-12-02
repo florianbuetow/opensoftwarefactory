@@ -4,10 +4,43 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
 )
+
+func (s *service) sendSQLDB(ctx context.Context, method, path string, query url.Values, body []byte, action string, attrs ...any) {
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var reader io.Reader = http.NoBody
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := s.newRequest(reqCtx, s.sqldb, method, path, reader)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn(action+" request build failed", append(attrs, "error", err)...)
+		}
+		return
+	}
+	if query != nil {
+		req.URL.RawQuery = query.Encode()
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn(action+" failed", append(attrs, "error", err)...)
+		}
+		return
+	}
+	if closeErr := resp.Body.Close(); closeErr != nil && s.log != nil {
+		s.log.Warn(action+" response close failed", append(attrs, "error", closeErr)...)
+	}
+}
 
 func (s *service) syncMeasurementToSQLDB(ctx context.Context, raw json.RawMessage) {
 	if s.sqldb == "" || s.http == nil || len(raw) == 0 {
@@ -19,21 +52,7 @@ func (s *service) syncMeasurementToSQLDB(ctx context.Context, raw json.RawMessag
 	if json.Unmarshal(raw, &meta) != nil || meta.ID == "" {
 		return
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := s.newRequest(reqCtx, s.sqldb, http.MethodPut, "/api/measurements/"+url.PathEscape(meta.ID), bytes.NewReader(raw))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.http.Do(req)
-	if err != nil {
-		if s.log != nil {
-			s.log.Warn("syncing measurement to sqldb failed", "id", meta.ID, "error", err)
-		}
-		return
-	}
-	_ = resp.Body.Close()
+	s.sendSQLDB(ctx, http.MethodPut, "/api/measurements/"+url.PathEscape(meta.ID), nil, raw, "syncing measurement to sqldb", "id", meta.ID)
 }
 
 func (s *service) syncCostToSQLDB(ctx context.Context, cost *CurrentCost) {
@@ -42,23 +61,12 @@ func (s *service) syncCostToSQLDB(ctx context.Context, cost *CurrentCost) {
 	}
 	raw, err := json.Marshal(cost)
 	if err != nil {
-		return
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := s.newRequest(reqCtx, s.sqldb, http.MethodPut, "/api/costs/"+url.PathEscape(cost.UsageID), bytes.NewReader(raw))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.http.Do(req)
-	if err != nil {
 		if s.log != nil {
-			s.log.Warn("syncing cost to sqldb failed", "usage_id", cost.UsageID, "error", err)
+			s.log.Warn("marshaling cost for sqldb failed", "usage_id", cost.UsageID, "error", err)
 		}
 		return
 	}
-	_ = resp.Body.Close()
+	s.sendSQLDB(ctx, http.MethodPut, "/api/costs/"+url.PathEscape(cost.UsageID), nil, raw, "syncing cost to sqldb", "usage_id", cost.UsageID)
 }
 
 func (s *service) syncConversionToSQLDB(ctx context.Context, c *Conversion) {
@@ -67,42 +75,18 @@ func (s *service) syncConversionToSQLDB(ctx context.Context, c *Conversion) {
 	}
 	raw, err := json.Marshal(c)
 	if err != nil {
-		return
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := s.newRequest(reqCtx, s.sqldb, http.MethodPut, "/api/conversions", bytes.NewReader(raw))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.http.Do(req)
-	if err != nil {
 		if s.log != nil {
-			s.log.Warn("syncing conversion to sqldb failed", "from", c.FromCurrency, "to", c.ToCurrency, "error", err)
+			s.log.Warn("marshaling conversion for sqldb failed", "from", c.FromCurrency, "to", c.ToCurrency, "error", err)
 		}
 		return
 	}
-	_ = resp.Body.Close()
+	s.sendSQLDB(ctx, http.MethodPut, "/api/conversions", nil, raw, "syncing conversion to sqldb", "from", c.FromCurrency, "to", c.ToCurrency)
 }
 
 func (s *service) deleteConversionFromSQLDB(ctx context.Context, key ConversionKey) {
 	if s.sqldb == "" || s.http == nil {
 		return
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := s.newRequest(reqCtx, s.sqldb, http.MethodDelete, "/api/conversions", http.NoBody)
-	if err != nil {
-		return
-	}
-	req.URL.RawQuery = url.Values{"from_currency": {key.FromCurrency}, "to_currency": {key.ToCurrency}}.Encode()
-	resp, err := s.http.Do(req)
-	if err != nil {
-		if s.log != nil {
-			s.log.Warn("deleting conversion from sqldb failed", "from", key.FromCurrency, "to", key.ToCurrency, "error", err)
-		}
-		return
-	}
-	_ = resp.Body.Close()
+	query := url.Values{"from_currency": {key.FromCurrency}, "to_currency": {key.ToCurrency}}
+	s.sendSQLDB(ctx, http.MethodDelete, "/api/conversions", query, nil, "deleting conversion from sqldb", "from", key.FromCurrency, "to", key.ToCurrency)
 }

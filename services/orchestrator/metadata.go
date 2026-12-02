@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -115,17 +114,17 @@ type agentRegistry struct {
 	skillBase string
 }
 
-// newAgentRegistry uses the registry at AGENT_REGISTRY_URL.
-func newAgentRegistry(client *http.Client) agentRegistry {
-	base := os.Getenv("AGENT_REGISTRY_URL")
-	if base == "" {
-		base = "http://agent-registry:8080"
+// newAgentRegistry uses the registries at AGENT_REGISTRY_URL and SKILL_REGISTRY_URL.
+func newAgentRegistry(client *http.Client) (agentRegistry, error) {
+	base, err := requiredEnv("AGENT_REGISTRY_URL")
+	if err != nil {
+		return agentRegistry{}, err
 	}
-	skillBase := os.Getenv("SKILL_REGISTRY_URL")
-	if skillBase == "" {
-		skillBase = "http://skill-registry:8080"
+	skillBase, err := requiredEnv("SKILL_REGISTRY_URL")
+	if err != nil {
+		return agentRegistry{}, err
 	}
-	return agentRegistry{base: strings.TrimRight(base, "/"), skillBase: strings.TrimRight(skillBase, "/"), client: client}
+	return agentRegistry{base: strings.TrimRight(base, "/"), skillBase: strings.TrimRight(skillBase, "/"), client: client}, nil
 }
 
 // definition reads the agent.json of a pinned agent such as demo/coder@v1.

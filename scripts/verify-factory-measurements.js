@@ -4,12 +4,15 @@ import {spawn, execFileSync} from 'node:child_process';
 import {mkdtemp, rm, mkdir, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import net from 'node:net';
+import http from 'node:http';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory=await mkdtemp(path.join(tmpdir(),'factory-measurements-'));
 const children=[];
+let telemetryCollector;
+let telemetryEndpoint='';
 const abort=new AbortController();
 process.once('SIGTERM',()=>abort.abort());
 const realObserve=process.env.VERIFY_REAL_OPENOBSERVE==='1';
@@ -34,12 +37,15 @@ async function eventually(fn, label, attempts=100, interval=100) {
  throw new Error(label+': '+(last?.message||'timed out'));
 }
 async function start(binary,args,environment,base){
- const c=spawn(binary,args,{env:{...process.env,OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:'',...environment},stdio:['ignore','pipe','pipe']});let output='';
+ const c=spawn(binary,args,{env:{...process.env,OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:telemetryEndpoint,...environment},stdio:['ignore','pipe','pipe']});let output='';
  for(const stream of [c.stdout,c.stderr])stream.on('data',b=>{output=(output+b).slice(-8000);});children.push(c);
  for(let i=0;i<100;i++){if(c.exitCode!==null)throw new Error(`Service exited: ${output}`);try{if((await fetch(base+'/healthz',{signal:AbortSignal.timeout(500)})).ok)return;}catch{}await delay(100);}
  throw new Error(`Service did not start: ${output}`);
 }
 try{
+ telemetryCollector=http.createServer((req,res)=>{req.resume();req.on('end',()=>{res.writeHead(200);res.end();});});
+ await new Promise((resolve,reject)=>{telemetryCollector.once('error',reject);telemetryCollector.listen(0,'127.0.0.1',resolve);});
+ telemetryEndpoint=`http://127.0.0.1:${telemetryCollector.address().port}/v1/traces`;
  for(const service of ['blobstore','evaluation'])execFileSync('go',['build','-o',path.join(directory,service),'.'],{cwd:path.join(root,'services',service),stdio:'inherit'});
  const bp=await port(),ep=await port(),blobs=`http://127.0.0.1:${bp}`,evaluation=`http://127.0.0.1:${ep}`;
  await mkdir(path.join(directory,'state'));
@@ -82,6 +88,7 @@ try{
  console.log(realObserve?'PASS: actual OpenObserve initial projection, physical replacement, and EUR/USD graph conversion. Browser rendering not verified.':'NOT VERIFIED here: live broker/Temporal/OpenObserve, browser rendering, or cluster deployment.');
 }finally{
  for(const c of children.reverse()){if(c.exitCode!==null)continue;c.kill('SIGTERM');await Promise.race([new Promise(r=>c.once('exit',r)),delay(5000)]);if(c.exitCode===null){c.kill('SIGKILL');await new Promise(r=>c.once('exit',r));}}
+ if(telemetryCollector)await new Promise(r=>telemetryCollector.close(r));
  if(realObserve){try{await request(observeURL,'DELETE',`/api/default/streams/${testStream}?type=logs&delete_all=true`,undefined,observeHeaders);console.log('Disposable projection stream deletion requested.');}catch(e){console.error('Test stream cleanup pending: '+e.message);}}
  await rm(directory,{recursive:true,force:true});
 }

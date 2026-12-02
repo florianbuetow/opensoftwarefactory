@@ -438,7 +438,11 @@ func TestSchedulerOverlapSkipAndClaimDedup(t *testing.T) {
 	claimBytes, _ := json.Marshal(scheduleClaim{
 		SchemaVersion: 1, ScheduleID: sched.ID, DueAt: due1002, TraceID: "already-claimed-trace", Kind: triggerScheduled, ClaimedAt: due1002,
 	})
-	_, _ = store.PutIfAbsent(t.Context(), scheduleClaimID(sched.ID, due1002), claimBytes, pipeline.Meta{Creator: scheduleCreator})
+	claimID, err := scheduleClaimID(sched.ID, due1002)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store.PutIfAbsent(t.Context(), claimID, claimBytes, pipeline.Meta{Creator: scheduleCreator})
 	runner.statuses[firstTrace] = RunStatus{TraceID: firstTrace, Status: "Completed", Started: t0}
 	*clock = time.Date(2026, 12, 1, 10, 2, 5, 0, time.UTC)
 	srv.scheduler.tick(t.Context())

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/url"
 	"os"
 	"strings"
 
@@ -11,15 +13,25 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/trace/noop"
 )
+
+func validateTelemetryEndpoint(endpoint string) error {
+	parsed, err := url.ParseRequestURI(endpoint)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must be an absolute HTTP(S) URL without credentials, query, or fragment")
+	}
+	return nil
+}
 
 func initTelemetry(ctx context.Context, service string) (func(context.Context) error, error) {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	endpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
 	if endpoint == "" {
-		otel.SetTracerProvider(noop.NewTracerProvider())
-		return func(context.Context) error { return nil }, nil
+		return nil, errors.New("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is required")
+	}
+	if err := validateTelemetryEndpoint(endpoint); err != nil {
+		return nil, err
 	}
 	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint), otlptracehttp.WithInsecure())
 	if err != nil {
@@ -27,8 +39,7 @@ func initTelemetry(ctx context.Context, service string) (func(context.Context) e
 	}
 	res, err := resource.New(ctx, resource.WithAttributes(attribute.String("service.name", service)))
 	if err != nil {
-		_ = exporter.Shutdown(ctx)
-		return nil, err
+		return nil, errors.Join(err, exporter.Shutdown(ctx))
 	}
 	provider := sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithBatcher(exporter))
 	otel.SetTracerProvider(provider)

@@ -47,7 +47,10 @@ func (s *service) submitBindingEvent(ctx context.Context, binding *IntakeBinding
 		"binding_id": binding.ID, "event_id": eventID, "workflow": binding.Workflow, "workflow_version": binding.WorkflowVersion,
 		"event": json.RawMessage(raw), "binding_revision": binding.Revision, "binding": binding,
 	}
-	body, _ := json.Marshal(request)
+	body, err := json.Marshal(request)
+	if err != nil {
+		return fmt.Errorf("marshaling intake submission: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.orchestratorURL+"/api/intake/runs", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -58,7 +61,10 @@ func (s *service) submitBindingEvent(ctx context.Context, binding *IntakeBinding
 		return fmt.Errorf("orchestrator is unavailable: %w", err)
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	response, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	response, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return fmt.Errorf("reading orchestrator intake response: %w", readErr)
+	}
 	if resp.StatusCode/100 == 2 {
 		return nil
 	}

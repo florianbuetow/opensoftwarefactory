@@ -29,10 +29,12 @@ rules:
         - "*.bash"
         - justfile
         - Justfile
+        - services/
         - scripts/
         - src/
       exclude:
         - tests/
+        - "**/tests/**"
         - "*.py"
         - "*.go"
         - "*.java"

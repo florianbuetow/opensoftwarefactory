@@ -23,6 +23,13 @@ import (
 var testConnectorRuntime = connectorRuntimeConfig{
 	ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20, WorkPort: 8080, HelperPort: 8081,
 	DevPodDefaultTimeoutSeconds: 1800, DevPodDefaultTimeoutMode: timeoutModeSinceLastUsage,
+	DevPodLimits: devPodLimitsConfig{
+		BindHost: "0.0.0.0", MaxBodyBytes: 33554432, WorkUID: 1000, GuardUID: 2000, WorkGID: 1000,
+		GitTimeoutSeconds: 300, GitViewLimit: 400000, OutputLimit: 20000,
+		CommandDefaultTimeoutSeconds: 120, CommandMaxTimeoutSeconds: 600,
+		SearchMaxMatches: 100, ListMaxEntries: 1000, ReadLimit: 100000,
+		MatchTextLimit: 500, SearchTimeoutSeconds: 30,
+	},
 	GitHubPollIntervalSeconds: 60, GitHubAPITimeoutSeconds: 30, GitHubTokenRefreshSkewSeconds: 300,
 	GitHubSyncLookbackSeconds: 300, GitHubIntentTTLSeconds: 600, GitHubMentionHandle: "@factory",
 	GitHubMaxActiveIntents: 1000, GitHubMaxUploadPackProbeBytes: 262144, GitHubMaxMCPBodyBytes: 8388608,
@@ -429,6 +436,7 @@ func (w *world) start(registry string) *service {
 		workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort,
 		defaultTimeoutSeconds:         testConnectorRuntime.DevPodDefaultTimeoutSeconds,
 		defaultTimeoutMode:            testConnectorRuntime.DevPodDefaultTimeoutMode,
+		devPodLimits:                  testConnectorRuntime.DevPodLimits,
 		githubPollInterval:            time.Duration(testConnectorRuntime.GitHubPollIntervalSeconds) * time.Second,
 		githubAPITimeout:              time.Duration(testConnectorRuntime.GitHubAPITimeoutSeconds) * time.Second,
 		githubTokenRefreshSkew:        time.Duration(testConnectorRuntime.GitHubTokenRefreshSkewSeconds) * time.Second,

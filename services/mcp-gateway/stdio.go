@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -164,7 +165,11 @@ func (p *stdioProcess) ensureInitialized(ctx context.Context) ([]byte, error) {
 	if p.init != nil {
 		return append([]byte(nil), p.init...), nil
 	}
-	response, err := p.call(ctx, initializeRequest("gateway-initialize"), json.RawMessage(`"gateway-initialize"`), &p.owner.nextID)
+	initReq, err := initializeRequest("gateway-initialize")
+	if err != nil {
+		return nil, err
+	}
+	response, err := p.call(ctx, initReq, json.RawMessage(`"gateway-initialize"`), &p.owner.nextID)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +185,11 @@ func (p *stdioProcess) ensureInitialized(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = p.write(ctx, initializedNotification())
+	initNotif, err := initializedNotification()
+	if err != nil {
+		return nil, err
+	}
+	err = p.write(ctx, initNotif)
 	if err != nil {
 		return nil, err
 	}
@@ -235,8 +244,9 @@ func (p *stdioProcess) call(ctx context.Context, body, originalID json.RawMessag
 		if pending, ok := p.take(internalID); ok {
 			pending.finish(ctx.Err())
 			cancel, stop := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
-			_ = p.cancel(cancel, internalID)
+			cancelErr := p.cancel(cancel, internalID)
 			stop()
+			return nil, errors.Join(ctx.Err(), cancelErr)
 		}
 		return nil, ctx.Err()
 	}
@@ -271,7 +281,9 @@ func (p *stdioProcess) cancelWhenDone(ctx context.Context, id string, finished <
 		if pending, ok := p.take(id); ok {
 			pending.finish(ctx.Err())
 			cancel, stop := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
-			_ = p.cancel(cancel, id)
+			if err := p.cancel(cancel, id); err != nil {
+				slog.Warn("mcp-gateway stdio cancel request failed", "command", p.cmd.Path, "id", id, "error", err)
+			}
 			stop()
 		}
 	}
@@ -287,8 +299,8 @@ func (u *stdioUpstream) getProcess() (*stdioProcess, error) {
 		return u.process, nil
 	}
 
-	// #nosec G204 G702 -- permitted: running the command named in mcpconfig.json is the stdio transport
-	cmd := exec.Command(u.connection.Command, u.connection.Args...) //nolint:gosec // permitted: running the command named in mcpconfig.json is the stdio transport
+	// Running the command named in mcpconfig.json is the stdio transport.
+	cmd := exec.Command(u.connection.Command, u.connection.Args...)
 	cmd.Env = environment(u.connection.Env)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -373,9 +385,13 @@ func (p *stdioProcess) take(id string) (stdioPending, bool) {
 func (p stdioPending) finish(err error) {
 	if p.stream != nil {
 		if err == nil {
-			_ = p.stream.Close()
+			if closeErr := p.stream.Close(); closeErr != nil {
+				log.Printf("mcp-gateway stdio closing stream failed: %v", closeErr)
+			}
 		} else {
-			_ = p.stream.CloseWithError(err)
+			if closeErr := p.stream.CloseWithError(err); closeErr != nil {
+				log.Printf("mcp-gateway stdio closing stream with error failed: %v", closeErr)
+			}
 		}
 	}
 	close(p.finished)
@@ -492,7 +508,9 @@ func (p *stdioProcess) progress(line []byte, message stdioMessage) {
 	}
 	p.mu.Unlock()
 	if target != nil {
-		_ = writeSSE(target.stream, line)
+		if err := writeSSE(target.stream, line); err != nil {
+			log.Printf("mcp-gateway stdio %s: forwarding progress failed: %v", p.cmd.Path, err)
+		}
 	}
 }
 
@@ -526,9 +544,13 @@ func (p *stdioProcess) wait() {
 }
 
 func (p *stdioProcess) abort(err error) {
-	_ = p.stdin.Close()
+	if closeErr := p.stdin.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+		slog.Warn("mcp-gateway stdio close stdin during abort failed", "command", p.cmd.Path, "error", closeErr)
+	}
 	if p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
+		if killErr := p.cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			slog.Warn("mcp-gateway stdio kill process during abort failed", "command", p.cmd.Path, "error", killErr)
+		}
 	}
 	p.fail(err)
 }

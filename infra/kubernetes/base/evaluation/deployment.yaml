@@ -31,6 +31,10 @@ spec:
           env:
             - name: EVALUATION_LOCK_PATH
               value: /state/writer.lock
+            - name: EVALUATION_PROJECTION_STREAM
+              value: factory_measurements
+            - name: EVALUATION_ADDR
+              value: ":8080"
             - name: OPENOBSERVE_URL
               value: http://openobserve:5080
             - name: OPENOBSERVE_CONFIG

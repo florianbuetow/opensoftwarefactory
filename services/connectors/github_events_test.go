@@ -40,7 +40,7 @@ func newGitHubPublishJS() *githubPublishJS {
 	}
 }
 
-func (g *githubPublishJS) CreateOrUpdateStream(_ context.Context, cfg jetstream.StreamConfig) (jetstream.Stream, error) { //nolint:gocritic // permitted: required by third-party jetstream.JetStream interface
+func (g *githubPublishJS) CreateOrUpdateStream(_ context.Context, cfg jetstream.StreamConfig) (jetstream.Stream, error) {
 	g.fakeJetStream.mu.Lock()
 	defer g.fakeJetStream.mu.Unlock()
 	st := &fakeStream{js: g.fakeJetStream, info: &jetstream.StreamInfo{Config: cfg}}
@@ -420,12 +420,18 @@ func TestGitHubIntakeBindingRoutingAndFiltering(t *testing.T) {
 	if got := githubEventSubject("acme.claims", "issue.opened"); got != "factory.github.acme_claims.issue.opened" {
 		t.Fatalf("subject=%q", got)
 	}
+	if got := issueNumberFromURL("https://api.github.com/repos/acme/claims/issues/not-a-number"); got != 0 {
+		t.Fatalf("issueNumberFromURL(invalid)=%d", got)
+	}
 	_ = nats.DefaultURL
 }
 
 func TestGitHubWebhookEventVariantsAndBranchMatching(t *testing.T) {
 	w := newWorld(t)
 	pemStr, pub := generateTestRSAPEM(t)
+	if _, err := parseRSAPrivateKey([]byte(pemStr + "\nextra trailing bytes")); err == nil {
+		t.Fatal("parseRSAPrivateKey accepted trailing non-whitespace bytes")
+	}
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
 	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, 5*time.Minute)

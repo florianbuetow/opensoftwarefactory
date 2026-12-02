@@ -78,8 +78,7 @@ func (s *service) newBlobRequest(ctx context.Context, path string) (*http.Reques
 	return req, nil
 }
 
-func (s *service) listBlobs(ctx context.Context, prefix string) (blobList, error) {
-	var out blobList
+func (s *service) listBlobs(ctx context.Context, prefix string) (out blobList, err error) {
 	req, err := s.newBlobRequest(ctx, "/list/"+prefix)
 	if err != nil {
 		return out, err
@@ -88,7 +87,7 @@ func (s *service) listBlobs(ctx context.Context, prefix string) (blobList, error
 	if err != nil {
 		return out, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode == http.StatusNotFound {
 		return out, nil
 	}
@@ -110,7 +109,7 @@ func (s *service) readBlob(ctx context.Context, id string) (data []byte, found b
 	if err != nil {
 		return nil, false, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, false, nil
 	}

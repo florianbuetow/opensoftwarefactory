@@ -1,0 +1,14 @@
+rules:
+  - id: go.no-noop-telemetry
+    languages: [go]
+    severity: ERROR
+    message: >
+      No-op OpenTelemetry tracer providers silently drop traces. Require
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT and fail fast instead of importing
+      go.opentelemetry.io/otel/trace/noop or calling noop.NewTracerProvider.
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-either:
+      - pattern: noop.NewTracerProvider(...)
+      - pattern-regex: '(?m)^\s*(?:import\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s+)?"go\.opentelemetry\.io/otel/trace/noop"'

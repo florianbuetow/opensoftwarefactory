@@ -92,7 +92,7 @@ func (s *fakeStream) Info(_ context.Context, _ ...jetstream.StreamInfoOpt) (*jet
 	return s.info, nil
 }
 
-func (s *fakeStream) CreateConsumer(_ context.Context, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) { //nolint:gocritic // permitted: required by third-party jetstream.Stream interface
+func (s *fakeStream) CreateConsumer(_ context.Context, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	if s.createErr != nil {
 		return nil, s.createErr
 	}
@@ -803,10 +803,18 @@ func TestBlobClientAndHelpers(t *testing.T) {
 }
 
 func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
-	// env & positiveInt
+	// requiredEnv, loadRequiredEnv & positiveInt
+	t.Setenv("TEST_CONNECTORS_ENV", "")
+	if _, err := requiredEnv("TEST_CONNECTORS_ENV"); err == nil {
+		t.Fatal("expected error for empty requiredEnv")
+	}
 	t.Setenv("TEST_CONNECTORS_ENV", "custom")
-	if got := env("TEST_CONNECTORS_ENV", "def"); got != "custom" {
-		t.Fatalf("env = %q", got)
+	var bound string
+	if err := loadRequiredEnv([]envBinding{{&bound, "TEST_CONNECTORS_ENV"}}); err != nil || bound != "custom" {
+		t.Fatalf("loadRequiredEnv = (%q, %v)", bound, err)
+	}
+	if err := loadRequiredEnv([]envBinding{{&bound, "TEST_CONNECTORS_MISSING"}}); err == nil {
+		t.Fatal("expected error for missing envBinding")
 	}
 	t.Setenv("TEST_CONNECTORS_INT", "42")
 	if got := positiveInt("TEST_CONNECTORS_INT", 10); got != 42 {
@@ -828,14 +836,17 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 		t.Fatalf("with auth opts=%d err=%v", len(opts), err)
 	}
 
-	// initTelemetry: noop and configured
+	// initTelemetry: unset/invalid fails, configured succeeds
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	shutdown, err := initTelemetry(t.Context())
-	if err != nil || shutdown(t.Context()) != nil {
-		t.Fatalf("noop telemetry err=%v", err)
+	if _, err := initTelemetry(t.Context()); err == nil {
+		t.Fatal("expected error for empty OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "ftp://bad.example/traces")
+	if _, err := initTelemetry(t.Context()); err == nil {
+		t.Fatal("expected error for invalid OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	}
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
-	shutdown, err = initTelemetry(t.Context())
+	shutdown, err := initTelemetry(t.Context())
 	if err != nil {
 		t.Fatalf("otlp telemetry err=%v", err)
 	}

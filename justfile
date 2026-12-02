@@ -303,6 +303,7 @@ help:
     @printf "  %-38s %s\n" "just code-spell" "Check spelling in code and documentation"
     @printf "  %-38s %s\n" "just code-semgrep" "Run the Go and Python Semgrep rules"
     @printf "  %-38s %s\n" "just code-docs" "Find Markdown links to git-ignored paths"
+    @printf "  %-38s %s\n" "just code-binaries" "Check for tracked binaries and missing .dockerignore exclusions"
     @printf "  %-38s %s\n" "just code-audit" "Audit Go and Python dependencies"
     @printf "  %-38s %s\n" "just code-architecture" "Run arch-go and pytestarch"
     @printf "  %-38s %s\n" "just code-stats" "Write a source statistics report with pygount"
@@ -992,6 +993,48 @@ code-docs:
     node scripts/code-docs.js
     printf "\033[0;32m✓ code-docs passed\033[0m\n"
 
+# Reject tracked compiled executables in services/ and verify .dockerignore coverage for COPY . Dockerfiles.
+code-binaries:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'printf "\033[0;31m✗ code-binaries failed\033[0m\n" >&2' ERR
+    failed=0
+    if [ -n "$(git ls-files services/)" ]; then
+        while IFS=$'\t' read -r path kind; do
+            case "$kind" in
+                *Mach-O*|*ELF*)
+                    printf 'Tracked compiled binary in services/: %s (%s)\n' "$path" "$kind" >&2
+                    failed=1
+                    ;;
+            esac
+        done < <(git ls-files -z services/ | xargs -0 file -F $'\t' --)
+    fi
+    for dockerfile in services/*/Dockerfile; do
+        [ -f "$dockerfile" ] || continue
+        grep -Eq '^[[:space:]]*COPY[[:space:]]+\.[[:space:]]+' "$dockerfile" || continue
+        dir=$(dirname "$dockerfile")
+        name=$(basename "$dir")
+        ignore="$dir/.dockerignore"
+        if [ ! -f "$ignore" ]; then
+            printf '%s copies build context without %s\n' "$dockerfile" "$ignore" >&2
+            failed=1
+            continue
+        fi
+        entries=$(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' "$ignore")
+        if ! printf '%s\n' "$entries" | grep -Eq "^/?${name}$"; then
+            printf '%s must exclude %s\n' "$ignore" "$name" >&2
+            failed=1
+        fi
+        if [ -f "$dir/go.mod" ] && ! printf '%s\n' "$entries" | grep -Eq '^(\*\*/)?\*_test\.go$'; then
+            printf '%s must exclude *_test.go\n' "$ignore" >&2
+            failed=1
+        fi
+    done
+    if [ "$failed" -ne 0 ]; then
+        exit 1
+    fi
+    printf "\033[0;32m✓ code-binaries passed\033[0m\n"
+
 # Audit Go and Python dependencies.
 code-audit:
     #!/usr/bin/env bash
@@ -1079,7 +1122,7 @@ test-coverage:
     ./scripts/ci-python.sh coverage
     printf "\033[0;32m✓ test-coverage passed\033[0m\n"
 
-ci-checks := "check init code-format code-style code-typecheck code-security code-deptry code-spell code-semgrep code-docs code-audit test integration code-architecture code-lint code-lspchecks test-coverage"
+ci-checks := "check init code-format code-style code-typecheck code-security code-deptry code-spell code-semgrep code-docs code-binaries code-audit test integration code-architecture code-lint code-lspchecks test-coverage"
 
 # Run the guardrail recipes quietly; show each recipe's own result line and the first failure's output.
 ci:

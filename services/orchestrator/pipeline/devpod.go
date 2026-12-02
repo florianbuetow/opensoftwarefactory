@@ -172,12 +172,16 @@ type HTTPConnectors struct {
 	MaxBodyBytes int64
 }
 
-// NewHTTPConnectorsFromEnv uses CONNECTORS_URL, defaulting to the in-cluster connector service.
-func NewHTTPConnectorsFromEnv(client *http.Client, maxBodyBytes int64) HTTPConnectors {
+// NewHTTPConnectorsFromEnv uses CONNECTORS_URL and fails fast when unset.
+func NewHTTPConnectorsFromEnv(client *http.Client, maxBodyBytes int64) (HTTPConnectors, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return HTTPConnectors{BaseURL: strings.TrimRight(env("CONNECTORS_URL", "http://connectors:8080"), "/"), Client: client, MaxBodyBytes: maxBodyBytes}
+	baseURL, err := requiredEnv("CONNECTORS_URL")
+	if err != nil {
+		return HTTPConnectors{}, err
+	}
+	return HTTPConnectors{BaseURL: strings.TrimRight(baseURL, "/"), Client: client, MaxBodyBytes: maxBodyBytes}, nil
 }
 
 // call sends one request. A body is sent as JSON; a successful answer is decoded into out

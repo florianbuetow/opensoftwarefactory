@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -151,9 +150,41 @@ func (s *service) load(ctx context.Context) error {
 }
 
 func (p *devPod) copy() devPod {
-	var c devPod
-	data, _ := json.Marshal(p)
-	_ = json.Unmarshal(data, &c)
+	c := *p
+	if p.Holds != nil {
+		c.Holds = make(map[string]time.Time, len(p.Holds))
+		for k, v := range p.Holds {
+			c.Holds[k] = v
+		}
+	}
+	if p.PullRequest != nil {
+		pr := *p.PullRequest
+		if p.PullRequest.Comments != nil {
+			pr.Comments = append([]pullRequestComment(nil), p.PullRequest.Comments...)
+		}
+		c.PullRequest = &pr
+	}
+	if p.Protected != nil {
+		c.Protected = append([]string(nil), p.Protected...)
+	}
+	if p.Rules != nil {
+		c.Rules = append([]rule(nil), p.Rules...)
+	}
+	if p.Users != nil {
+		c.Users = append([]string(nil), p.Users...)
+	}
+	if p.Blocked != nil {
+		c.Blocked = append([]blockedReport(nil), p.Blocked...)
+	}
+	if p.PublishRequests != nil {
+		c.PublishRequests = append([]publishRequest(nil), p.PublishRequests...)
+		for i := range c.PublishRequests {
+			if p.PublishRequests[i].Decided != nil {
+				t := *p.PublishRequests[i].Decided
+				c.PublishRequests[i].Decided = &t
+			}
+		}
+	}
 	return c
 }
 
@@ -525,7 +556,10 @@ func (s *service) create(ctx context.Context, repo *repository, in *createInput)
 			s.discard(ctx, p.ID)
 			return createResult{}, fmt.Errorf("the dev pod could not be created: %w", err)
 		}
-		ready, _ := s.pod(p.ID)
+		ready, ok := s.pod(p.ID)
+		if !ok {
+			return createResult{}, fmt.Errorf("the dev pod %s disappeared after creation", p.ID)
+		}
 		return result(&ready, false), nil
 	}
 }
@@ -607,7 +641,10 @@ func contains(list []string, v string) bool {
 // protected paths, and only then the network policy, because the setup command may use the
 // internet.
 func (s *service) build(ctx context.Context, id string, repo *repository) error {
-	p, _ := s.pod(id)
+	p, ok := s.pod(id)
+	if !ok {
+		return statusError(404, "dev pod %s does not exist", id)
+	}
 	tokens := map[string]string{"work-token": randomHex(24), "helper-token": randomHex(24)}
 	labels := map[string]string{"app": "devpod-token", "devpod-id": id}
 	if err := s.kube.ApplySecret(ctx, podName(id), labels, tokens); err != nil {

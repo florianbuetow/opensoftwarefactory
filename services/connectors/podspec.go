@@ -26,6 +26,17 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 		// so that commands can use it and /tmp.
 		"env": append(token("work-token"),
 			map[string]any{"name": "HOME", "value": "/home/dev"},
+			map[string]any{"name": "DEVPOD_WORKSPACE", "value": "/workspace"},
+			map[string]any{"name": "BIND_HOST", "value": s.cfg.devPodLimits.BindHost},
+			map[string]any{"name": "DEVPOD_MAX_BODY_BYTES", "value": strconv.Itoa(s.cfg.devPodLimits.MaxBodyBytes)},
+			map[string]any{"name": "DEVPOD_OUTPUT_LIMIT", "value": strconv.Itoa(s.cfg.devPodLimits.OutputLimit)},
+			map[string]any{"name": "DEVPOD_DEFAULT_TIMEOUT_SECONDS", "value": strconv.Itoa(s.cfg.devPodLimits.CommandDefaultTimeoutSeconds)},
+			map[string]any{"name": "DEVPOD_MAX_TIMEOUT_SECONDS", "value": strconv.Itoa(s.cfg.devPodLimits.CommandMaxTimeoutSeconds)},
+			map[string]any{"name": "DEVPOD_MAX_MATCHES", "value": strconv.Itoa(s.cfg.devPodLimits.SearchMaxMatches)},
+			map[string]any{"name": "DEVPOD_MAX_ENTRIES", "value": strconv.Itoa(s.cfg.devPodLimits.ListMaxEntries)},
+			map[string]any{"name": "DEVPOD_READ_LIMIT", "value": strconv.Itoa(s.cfg.devPodLimits.ReadLimit)},
+			map[string]any{"name": "DEVPOD_MATCH_TEXT_LIMIT", "value": strconv.Itoa(s.cfg.devPodLimits.MatchTextLimit)},
+			map[string]any{"name": "DEVPOD_SEARCH_TIMEOUT_SECONDS", "value": strconv.Itoa(s.cfg.devPodLimits.SearchTimeoutSeconds)},
 			map[string]any{"name": "PORT", "value": strconv.Itoa(s.cfg.workPort)}),
 		"ports": []map[string]any{{"name": "tools", "containerPort": s.cfg.workPort}},
 		"resources": map[string]any{
@@ -53,8 +64,20 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 		"imagePullPolicy": s.cfg.pullPolicy,
 		"command":         []string{"python", "/opt/devpod/githelper.py"},
 		"workingDir":      "/workspace",
-		"env":             append(token("helper-token"), map[string]any{"name": "PORT", "value": strconv.Itoa(s.cfg.helperPort)}),
-		"ports":           []map[string]any{{"name": "git", "containerPort": s.cfg.helperPort}},
+		"env": append(token("helper-token"),
+			map[string]any{"name": "DEVPOD_WORKSPACE", "value": "/workspace"},
+			map[string]any{"name": "DEVPOD_CREDENTIAL_FILE", "value": "/credential/token"},
+			map[string]any{"name": "GITHELPER_STATE_DIR", "value": "/var/lib/githelper"},
+			map[string]any{"name": "GITHELPER_HOME", "value": "/tmp/githelper-home"},
+			map[string]any{"name": "BIND_HOST", "value": s.cfg.devPodLimits.BindHost},
+			map[string]any{"name": "DEVPOD_MAX_BODY_BYTES", "value": strconv.Itoa(s.cfg.devPodLimits.MaxBodyBytes)},
+			map[string]any{"name": "GITHELPER_WORK_UID", "value": strconv.Itoa(s.cfg.devPodLimits.WorkUID)},
+			map[string]any{"name": "GITHELPER_GUARD_UID", "value": strconv.Itoa(s.cfg.devPodLimits.GuardUID)},
+			map[string]any{"name": "GITHELPER_WORK_GID", "value": strconv.Itoa(s.cfg.devPodLimits.WorkGID)},
+			map[string]any{"name": "GITHELPER_GIT_TIMEOUT_SECONDS", "value": strconv.Itoa(s.cfg.devPodLimits.GitTimeoutSeconds)},
+			map[string]any{"name": "GITHELPER_VIEW_LIMIT", "value": strconv.Itoa(s.cfg.devPodLimits.GitViewLimit)},
+			map[string]any{"name": "PORT", "value": strconv.Itoa(s.cfg.helperPort)}),
+		"ports": []map[string]any{{"name": "git", "containerPort": s.cfg.helperPort}},
 		"resources": map[string]any{
 			"requests": map[string]any{"cpu": "25m", "memory": "64Mi"},
 			"limits":   map[string]any{"cpu": "500m", "memory": "512Mi"},
@@ -160,6 +183,10 @@ func (s *service) repositoryEgress(repo *repository) map[string]any {
 		}
 		to = append(to, map[string]any{"ipBlock": map[string]any{"cidr": ip.String() + bits}})
 	}
-	number, _ := strconv.Atoi(port)
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		s.log.Warn("the repository's port is not a number; the dev pod gets no way out to it", "host", host, "port", port, "error", err)
+		return nil
+	}
 	return map[string]any{"to": to, "ports": []map[string]any{{"protocol": "TCP", "port": number}}}
 }

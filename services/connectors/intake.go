@@ -285,14 +285,18 @@ func (s *service) saveIntakeBinding(w http.ResponseWriter, r *http.Request, id s
 	revision, err := s.blobs.putConditionalJSON(r.Context(), bindingObject(id), b, requestedRevision, create)
 	if errors.Is(err, errPrecondition) {
 		if provisioned {
-			_ = s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id))
+			if delErr := s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id)); delErr != nil && !errors.Is(delErr, jetstream.ErrConsumerNotFound) {
+				s.log.Warn("rolling back provisioned intake consumer failed", "binding", id, "error", delErr)
+			}
 		}
 		s.fail(w, 412, errors.New("binding revision is stale"))
 		return
 	}
 	if err != nil {
 		if provisioned {
-			_ = s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id))
+			if delErr := s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id)); delErr != nil && !errors.Is(delErr, jetstream.ErrConsumerNotFound) {
+				err = errors.Join(err, delErr)
+			}
 		}
 		s.fail(w, 503, err)
 		return
@@ -424,15 +428,21 @@ func (s *service) consumeBinding(ctx context.Context, b *IntakeBinding) error {
 	for msg := range batch.Messages() {
 		eventID, matched, ok := s.matchBindingMessage(b, msg.Data())
 		if !ok {
-			_ = msg.Term()
+			if termErr := msg.Term(); termErr != nil {
+				return termErr
+			}
 			continue
 		}
 		if !matched {
-			_ = msg.Ack()
+			if ackErr := msg.Ack(); ackErr != nil {
+				return ackErr
+			}
 			continue
 		}
 		if err := s.submitBindingEvent(ctx, b, eventID, msg.Data()); err != nil {
-			_ = msg.NakWithDelay(time.Second)
+			if nakErr := msg.NakWithDelay(time.Second); nakErr != nil {
+				return errors.Join(err, nakErr)
+			}
 			return err
 		}
 		if err := msg.DoubleAck(ctx); err != nil {

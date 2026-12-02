@@ -26,10 +26,43 @@ func validTimeoutMode(mode string) bool {
 }
 
 type rawDevPodSettings struct {
-	WorkPort              *int    `yaml:"work_port"`
-	HelperPort            *int    `yaml:"helper_port"`
-	DefaultTimeoutSeconds *int    `yaml:"default_timeout_seconds"`
-	DefaultTimeoutMode    *string `yaml:"default_timeout_mode"`
+	WorkPort                     *int    `yaml:"work_port"`
+	HelperPort                   *int    `yaml:"helper_port"`
+	DefaultTimeoutSeconds        *int    `yaml:"default_timeout_seconds"`
+	DefaultTimeoutMode           *string `yaml:"default_timeout_mode"`
+	BindHost                     *string `yaml:"bind_host"`
+	MaxBodyBytes                 *int    `yaml:"max_body_bytes"`
+	WorkUID                      *int    `yaml:"work_uid"`
+	GuardUID                     *int    `yaml:"guard_uid"`
+	WorkGID                      *int    `yaml:"work_gid"`
+	GitTimeoutSeconds            *int    `yaml:"git_timeout_seconds"`
+	GitViewLimit                 *int    `yaml:"git_view_limit"`
+	OutputLimit                  *int    `yaml:"output_limit"`
+	CommandDefaultTimeoutSeconds *int    `yaml:"command_default_timeout_seconds"`
+	CommandMaxTimeoutSeconds     *int    `yaml:"command_max_timeout_seconds"`
+	SearchMaxMatches             *int    `yaml:"search_max_matches"`
+	ListMaxEntries               *int    `yaml:"list_max_entries"`
+	ReadLimit                    *int    `yaml:"read_limit"`
+	MatchTextLimit               *int    `yaml:"match_text_limit"`
+	SearchTimeoutSeconds         *int    `yaml:"search_timeout_seconds"`
+}
+
+type devPodLimitsConfig struct {
+	BindHost                     string
+	MaxBodyBytes                 int
+	WorkUID                      int
+	GuardUID                     int
+	WorkGID                      int
+	GitTimeoutSeconds            int
+	GitViewLimit                 int
+	OutputLimit                  int
+	CommandDefaultTimeoutSeconds int
+	CommandMaxTimeoutSeconds     int
+	SearchMaxMatches             int
+	ListMaxEntries               int
+	ReadLimit                    int
+	MatchTextLimit               int
+	SearchTimeoutSeconds         int
 }
 
 type rawGitHubSettings struct {
@@ -53,6 +86,7 @@ type connectorFileConfig struct {
 type connectorRuntimeConfig struct {
 	DevPodDefaultTimeoutMode      string
 	GitHubMentionHandle           string
+	DevPodLimits                  devPodLimitsConfig
 	ViewerMaxRows                 int
 	ViewerMaxBytes                int
 	WorkPort                      int
@@ -129,6 +163,46 @@ func (c *connectorFileConfig) DevPodDefaultTimeoutMode() (string, error) {
 	return requiredConnectorString(c.DevPod.DefaultTimeoutMode, "devpod.default_timeout_mode")
 }
 
+func (c *connectorFileConfig) resolveDevPodLimits() (devPodLimitsConfig, error) {
+	bindHost, err := requiredConnectorString(c.DevPod.BindHost, "devpod.bind_host")
+	if err != nil {
+		return devPodLimitsConfig{}, err
+	}
+	type intSpec struct {
+		ptr *int
+		dst *int
+		key string
+	}
+	var out devPodLimitsConfig
+	out.BindHost = bindHost
+	for _, spec := range []intSpec{
+		{c.DevPod.MaxBodyBytes, &out.MaxBodyBytes, "devpod.max_body_bytes"},
+		{c.DevPod.WorkUID, &out.WorkUID, "devpod.work_uid"},
+		{c.DevPod.GuardUID, &out.GuardUID, "devpod.guard_uid"},
+		{c.DevPod.WorkGID, &out.WorkGID, "devpod.work_gid"},
+		{c.DevPod.GitTimeoutSeconds, &out.GitTimeoutSeconds, "devpod.git_timeout_seconds"},
+		{c.DevPod.GitViewLimit, &out.GitViewLimit, "devpod.git_view_limit"},
+		{c.DevPod.OutputLimit, &out.OutputLimit, "devpod.output_limit"},
+		{c.DevPod.CommandDefaultTimeoutSeconds, &out.CommandDefaultTimeoutSeconds, "devpod.command_default_timeout_seconds"},
+		{c.DevPod.CommandMaxTimeoutSeconds, &out.CommandMaxTimeoutSeconds, "devpod.command_max_timeout_seconds"},
+		{c.DevPod.SearchMaxMatches, &out.SearchMaxMatches, "devpod.search_max_matches"},
+		{c.DevPod.ListMaxEntries, &out.ListMaxEntries, "devpod.list_max_entries"},
+		{c.DevPod.ReadLimit, &out.ReadLimit, "devpod.read_limit"},
+		{c.DevPod.MatchTextLimit, &out.MatchTextLimit, "devpod.match_text_limit"},
+		{c.DevPod.SearchTimeoutSeconds, &out.SearchTimeoutSeconds, "devpod.search_timeout_seconds"},
+	} {
+		val, valErr := requiredConnectorInt(spec.ptr, spec.key)
+		if valErr != nil {
+			return devPodLimitsConfig{}, valErr
+		}
+		if val <= 0 {
+			return devPodLimitsConfig{}, fmt.Errorf("%s must be positive", spec.key)
+		}
+		*spec.dst = val
+	}
+	return out, nil
+}
+
 func (c *connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 	viewerMaxRows, err := c.ViewerMaxRows()
 	if err != nil {
@@ -151,6 +225,10 @@ func (c *connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 		return connectorRuntimeConfig{}, err
 	}
 	defaultTimeoutMode, err := c.DevPodDefaultTimeoutMode()
+	if err != nil {
+		return connectorRuntimeConfig{}, err
+	}
+	devPodLimits, err := c.resolveDevPodLimits()
 	if err != nil {
 		return connectorRuntimeConfig{}, err
 	}
@@ -238,6 +316,7 @@ func (c *connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 		HelperPort:                    helperPort,
 		DevPodDefaultTimeoutSeconds:   defaultTimeoutSeconds,
 		DevPodDefaultTimeoutMode:      defaultTimeoutMode,
+		DevPodLimits:                  devPodLimits,
 		GitHubPollIntervalSeconds:     pollSeconds,
 		GitHubAPITimeoutSeconds:       apiTimeoutSeconds,
 		GitHubTokenRefreshSkewSeconds: skewSeconds,

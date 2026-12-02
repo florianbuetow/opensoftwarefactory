@@ -69,13 +69,12 @@ func (u *httpUpstream) header(headers http.Header) http.Header {
 }
 
 func (u *httpUpstream) RoundTrip(ctx context.Context, body []byte, headers http.Header) (*http.Response, error) {
-	// #nosec G704 -- permitted: upstream URL is operator-configured in mcpconfig.json
+	// Upstream URL is operator-configured in mcpconfig.json.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header = u.header(headers)
-	// #nosec G704 -- permitted: upstream URL is operator-configured in mcpconfig.json
 	return u.client.Do(req)
 }
 

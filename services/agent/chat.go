@@ -147,26 +147,37 @@ func lockChat(id string) (unlock func()) {
 	}
 }
 
+func (s *Service) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
+}
+
 // routes is the HTTP API served next to the Temporal worker.
 func (s *Service) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
+		if _, err := w.Write([]byte("ok\n")); err != nil {
+			s.logger().Warn("writing healthz response failed", "error", err)
+		}
 	})
 	mux.HandleFunc("POST /chat", s.handleChat)
 	return mux
 }
 
-func writeChatJSON(w http.ResponseWriter, status int, v any) {
+func (s *Service) writeChatJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		s.logger().Warn("writing chat JSON response failed", "status", status, "error", err)
+	}
 }
 
 func (s *Service) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req sessionChatRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.Settings.MaxChatBodyBytes)).Decode(&req); err != nil {
-		writeChatJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		s.writeChatJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
 		return
 	}
 	reply, chatID, count, err := s.Chat(r.Context(), &req)
@@ -178,16 +189,16 @@ func (s *Service) handleChat(w http.ResponseWriter, r *http.Request) {
 		case errors.As(err, &ce):
 			status = ce.status
 		case errors.As(err, &app) && app.Type() == appErrAgentTimeout:
-			writeChatJSON(w, http.StatusGatewayTimeout, map[string]string{"error": app.Message(), "type": app.Type()})
+			s.writeChatJSON(w, http.StatusGatewayTimeout, map[string]string{"error": app.Message(), "type": app.Type()})
 			return
 		case errors.As(err, &app) && app.NonRetryable():
-			writeChatJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": app.Message(), "type": app.Type()})
+			s.writeChatJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": app.Message(), "type": app.Type()})
 			return
 		}
-		writeChatJSON(w, status, map[string]string{"error": err.Error()})
+		s.writeChatJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	writeChatJSON(w, http.StatusOK, map[string]any{"reply": reply, "chat": chatID, "messages": count})
+	s.writeChatJSON(w, http.StatusOK, map[string]any{"reply": reply, "chat": chatID, "messages": count})
 }
 
 // validateChat checks the request and returns the pinned agent reference and the chat log ID.
@@ -408,7 +419,9 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 				history.record(&toolEvent, statusFailed, err)
 				// Every tool call needs an answer, or the stored history could not be sent again.
 				for _, open := range c.ToolCalls[i:] {
-					_ = history.add(map[string]string{"role": roleTool, "tool_call_id": open.ID, "content": "Error: the tool call did not complete: " + err.Error()})
+					if addErr := history.add(map[string]string{"role": roleTool, "tool_call_id": open.ID, "content": "Error: the tool call did not complete: " + err.Error()}); addErr != nil {
+						return "", errors.Join(err, addErr)
+					}
 				}
 				return "", err
 			}
@@ -430,7 +443,9 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 			if reason, ok := blockedReason(ctx); ok {
 				// Every tool call needs an answer, or the stored history could not be sent again.
 				for _, open := range c.ToolCalls[i+1:] {
-					_ = history.add(map[string]string{"role": roleTool, "tool_call_id": open.ID, "content": "Not run: the turn ended because you reported that you are blocked."})
+					if err := history.add(map[string]string{"role": roleTool, "tool_call_id": open.ID, "content": "Not run: the turn ended because you reported that you are blocked."}); err != nil {
+						return "", err
+					}
 				}
 				return reason, nil
 			}
@@ -441,10 +456,12 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 		if !stopInjected {
 			if markers := shutdownMarkersFromContext(ctx); len(markers) > 0 && s.shutdownRequested(ctx, markers...) {
 				stopInjected = true
-				_ = history.add(map[string]string{
+				if err := history.add(map[string]string{
 					"role":    roleUser,
 					"content": "[Shutdown requested]\nA cooperative shutdown was requested. Wrap up cleanly, call finish_team if you are the lead, and return your final response now.",
-				})
+				}); err != nil {
+					return "", err
+				}
 			}
 		}
 	}

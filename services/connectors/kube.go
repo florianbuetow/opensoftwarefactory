@@ -53,9 +53,9 @@ type kubeClient struct {
 
 // newKubeClient trusts the cluster's certificate authority when the service account provides
 // one. Outside a cluster the client is still created; its calls then fail with a clear error.
-func newKubeClient(base, namespace string) (*kubeClient, error) {
+func newKubeClient(base, namespace, tokenFile string) (*kubeClient, error) {
 	parsed, err := url.Parse(strings.TrimRight(base, "/"))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if err != nil || (parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS) || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid Kubernetes API URL %q", base)
 	}
 	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
@@ -73,7 +73,7 @@ func newKubeClient(base, namespace string) (*kubeClient, error) {
 	return &kubeClient{
 		baseURL:   parsed,
 		namespace: namespace,
-		tokenFile: env("KUBERNETES_TOKEN_FILE", serviceAccountDir+"/token"),
+		tokenFile: tokenFile,
 		http:      &http.Client{Timeout: 30 * time.Second, Transport: transport},
 	}, nil
 }
@@ -146,7 +146,9 @@ func (k *kubeClient) do(ctx context.Context, method, path string, in, out any) (
 		var status struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(data, &status)
+		if unmarshalErr := json.Unmarshal(data, &status); unmarshalErr != nil {
+			status.Message = strings.TrimSpace(string(data))
+		}
 		if status.Message == "" {
 			status.Message = resp.Status
 		}

@@ -250,7 +250,9 @@ func (c *jetStreamComms) ChannelPending(ctx context.Context, traceID, team, memb
 		}
 		if unread == 0 && len(msgs) > 0 {
 			// Only self-authored messages sit after pulledSeq; ack them so consumer NumPending stays exact.
-			_, _ = c.ackSelfOnly(ctx, stream, traceID, team, member, ch.ID)
+			if _, ackErr := c.ackSelfOnly(ctx, stream, traceID, team, member, ch.ID); ackErr != nil {
+				return nil, ackErr
+			}
 			continue
 		}
 		if unread > 0 {
@@ -302,13 +304,11 @@ func (c *jetStreamComms) Pull(ctx context.Context, traceID, team, member, channe
 			count++
 			meta, metaErr := raw.Metadata()
 			if metaErr != nil {
-				_ = raw.Nak()
-				return nil, 0, metaErr
+				return nil, 0, errors.Join(metaErr, raw.Nak())
 			}
 			var m pipeline.TeamCommsMessage
 			if jsonErr := json.Unmarshal(raw.Data(), &m); jsonErr != nil {
-				_ = raw.Term()
-				return nil, 0, jsonErr
+				return nil, 0, errors.Join(jsonErr, raw.Term())
 			}
 			m.Seq = meta.Sequence.Stream
 			if ackErr := raw.DoubleAck(ctx); ackErr != nil {
@@ -352,11 +352,18 @@ func (c *jetStreamComms) ackSelfOnly(ctx context.Context, stream jetstream.Strea
 			count++
 			var m pipeline.TeamCommsMessage
 			if json.Unmarshal(raw.Data(), &m) == nil && m.From == member && !stopped {
-				_ = raw.DoubleAck(ctx)
+				if ackErr := raw.DoubleAck(ctx); ackErr != nil {
+					return 0, ackErr
+				}
 			} else {
 				stopped = true
-				_ = raw.Nak()
+				if nakErr := raw.Nak(); nakErr != nil {
+					return 0, nakErr
+				}
 			}
+		}
+		if batchErr := batch.Error(); batchErr != nil {
+			return 0, batchErr
 		}
 		if count < batchSize || stopped {
 			break
@@ -390,12 +397,13 @@ func (c *jetStreamComms) Ack(ctx context.Context, traceID, team, member, channel
 			count++
 			meta, metaErr := raw.Metadata()
 			if metaErr != nil {
-				_ = raw.Nak()
-				return 0, metaErr
+				return 0, errors.Join(metaErr, raw.Nak())
 			}
 			if seq > 0 && meta.Sequence.Stream > seq {
 				nacked = true
-				_ = raw.Nak()
+				if nakErr := raw.Nak(); nakErr != nil {
+					return 0, nakErr
+				}
 				continue
 			}
 			if ackErr := raw.DoubleAck(ctx); ackErr != nil {

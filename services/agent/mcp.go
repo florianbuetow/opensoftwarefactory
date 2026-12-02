@@ -142,14 +142,13 @@ func (c *mcpClient) call(ctx context.Context, method string, params map[string]a
 	resp, err := c.post(ctx, payload)
 	if err != nil {
 		if ctx.Err() != nil && method != mcpInitialize {
-			c.cancel(id)
+			return nil, errors.Join(err, c.cancel(id))
 		}
 		return nil, err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("mcp gateway: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, readMCPGatewayError(resp.Status, resp.Body)
 	}
 	skillCall := c.service == skillsService && method == mcpToolsCall
 	limit := c.maxResponseBytes
@@ -168,10 +167,11 @@ func (c *mcpClient) call(ctx context.Context, method string, params map[string]a
 		err = json.NewDecoder(body).Decode(msg)
 	}
 	if err != nil {
+		err = fmt.Errorf("mcp %s: %w", method, err)
 		if ctx.Err() != nil && method != mcpInitialize {
-			c.cancel(id)
+			return nil, errors.Join(err, c.cancel(id))
 		}
-		return nil, fmt.Errorf("mcp %s: %w", method, err)
+		return nil, err
 	}
 	if msg == nil {
 		return nil, fmt.Errorf("mcp %s: no response", method)
@@ -210,6 +210,14 @@ func (c *mcpClient) post(ctx context.Context, payload any) (*http.Response, erro
 	return resp, nil
 }
 
+func readMCPGatewayError(status string, body io.Reader) error {
+	data, err := io.ReadAll(io.LimitReader(body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("mcp gateway: %s (reading body: %w)", status, err)
+	}
+	return fmt.Errorf("mcp gateway: %s: %s", status, strings.TrimSpace(string(data)))
+}
+
 func (c *mcpClient) notify(ctx context.Context, method string, params map[string]any) (err error) {
 	resp, err := c.post(ctx, map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 	if err != nil {
@@ -217,16 +225,15 @@ func (c *mcpClient) notify(ctx context.Context, method string, params map[string
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return fmt.Errorf("mcp gateway: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return readMCPGatewayError(resp.Status, resp.Body)
 	}
 	return nil
 }
 
-func (c *mcpClient) cancel(id json.RawMessage) {
+func (c *mcpClient) cancel(id json.RawMessage) error {
 	ctx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
-	_ = c.notify(ctx, "notifications/cancelled", map[string]any{"requestId": id})
+	return c.notify(ctx, "notifications/cancelled", map[string]any{"requestId": id})
 }
 
 // close releases an upstream session when the server created one. A missing

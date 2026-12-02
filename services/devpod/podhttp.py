@@ -15,8 +15,6 @@ from collections.abc import Callable, Collection, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
-MAX_BODY_BYTES = 32 * 1024 * 1024
-
 type JsonObject = dict[str, Any]
 type Route = Callable[[JsonObject], JsonObject]
 
@@ -32,6 +30,23 @@ def required_env(name: str) -> str:
         sys.stderr.write(f"The environment variable {name} is missing or empty.\n")
         sys.exit(1)
     return value
+
+
+def required_int_env(name: str) -> int:
+    """Return a positive integer from an environment variable; report invalid values and exit with code 1."""
+    raw = required_env(name)
+    try:
+        value = int(raw, 10)
+    except ValueError:
+        sys.stderr.write(f"The environment variable {name} must be an integer, got {raw!r}.\n")
+        sys.exit(1)
+    if value <= 0:
+        sys.stderr.write(f"The environment variable {name} must be positive, got {value}.\n")
+        sys.exit(1)
+    return value
+
+
+MAX_BODY_BYTES = required_int_env("DEVPOD_MAX_BODY_BYTES")
 
 
 def text_list(value: object) -> list[str] | None:
@@ -89,8 +104,8 @@ class PodHandler(BaseHTTPRequestHandler):
         """Return the status and message that refuse this request before its body is read, or None."""
         if length < 0 or (path not in self.unbounded_paths and length > MAX_BODY_BYTES):
             return 413, "The request body is missing a valid length or is too large."
-        given = self.headers.get("X-Pod-Token") or ""
-        if not self.token or not hmac.compare_digest(given.encode("utf-8"), self.token.encode("utf-8")):
+        raw_token = self.headers.get("X-Pod-Token")
+        if not self.token or raw_token is None or not hmac.compare_digest(raw_token.encode("utf-8"), self.token.encode("utf-8")):
             return 401, "The header X-Pod-Token is missing or wrong."
         if path not in self.routes:
             return 404, f"Unknown path {self.path}."
@@ -133,7 +148,7 @@ class PodHandler(BaseHTTPRequestHandler):
         self._send(200, payload)
 
 
-def make_handler(token: str, routes: Mapping[str, Route], unbounded_paths: Collection[str] = ()) -> type[PodHandler]:
+def make_handler(token: str, routes: Mapping[str, Route], unbounded_paths: Collection[str]) -> type[PodHandler]:
     """Build a request handler. `routes` maps a POST path to a function(body) -> dict."""
 
     class Handler(PodHandler):
@@ -145,13 +160,12 @@ def make_handler(token: str, routes: Mapping[str, Route], unbounded_paths: Colle
     return Handler
 
 
-# The server runs in a pod and must be reachable from other pods, so it listens on all interfaces.
 def serve(
     port: int,
     token: str,
     routes: Mapping[str, Route],
-    host: str = "0.0.0.0",  # nosec B104
-    unbounded_paths: Collection[str] = (),
+    host: str,
+    unbounded_paths: Collection[str],
 ) -> ThreadingHTTPServer:
     """Create the server (not yet serving). Port 0 picks a free port."""
     server = ThreadingHTTPServer((host, port), make_handler(token, routes, unbounded_paths))

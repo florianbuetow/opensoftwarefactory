@@ -6,6 +6,21 @@ devpod:
   helper_port: 8081
   default_timeout_seconds: 1800
   default_timeout_mode: since_last_usage
+  bind_host: "0.0.0.0"
+  max_body_bytes: 33554432
+  work_uid: 1000
+  guard_uid: 2000
+  work_gid: 1000
+  git_timeout_seconds: 300
+  git_view_limit: 400000
+  output_limit: 20000
+  command_default_timeout_seconds: 120
+  command_max_timeout_seconds: 600
+  search_max_matches: 100
+  list_max_entries: 1000
+  read_limit: 100000
+  match_text_limit: 500
+  search_timeout_seconds: 30
 github:
   poll_interval_seconds: 60
   api_timeout_seconds: 30
