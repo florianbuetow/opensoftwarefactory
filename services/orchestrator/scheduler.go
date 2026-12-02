@@ -976,11 +976,20 @@ func (s *schedulerService) getScheduleHandler(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, s.buildView(r.Context(), &sched))
 }
 
-func (s *schedulerService) postScheduleHandler(w http.ResponseWriter, r *http.Request) {
-	var sched Schedule
+// decodeSchedule reads a schedule from a request body. It accepts the read-only fields a GET
+// returns (next_due_at, last_run_status, state) and ignores them, so a schedule read from the
+// API can be sent back as it is; any other unknown field is refused.
+func (s *schedulerService) decodeSchedule(w http.ResponseWriter, r *http.Request) (Schedule, error) {
+	var view ScheduleView
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.server.maxBodyBytes))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&sched); err != nil {
+	err := d.Decode(&view)
+	return view.Schedule, err
+}
+
+func (s *schedulerService) postScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	sched, err := s.decodeSchedule(w, r)
+	if err != nil {
 		s.server.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -1025,10 +1034,8 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 		s.server.fail(w, http.StatusBadRequest, errors.New("invalid schedule id"))
 		return
 	}
-	var sched Schedule
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.server.maxBodyBytes))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&sched); err != nil {
+	sched, err := s.decodeSchedule(w, r)
+	if err != nil {
 		s.server.fail(w, http.StatusBadRequest, err)
 		return
 	}

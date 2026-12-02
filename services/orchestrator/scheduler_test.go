@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -797,5 +798,51 @@ func TestLoadTimezoneHasNoDefault(t *testing.T) {
 	loc, err := loadTimezone(" Europe/Amsterdam ")
 	if err != nil || loc.String() != "Europe/Amsterdam" {
 		t.Fatalf("loadTimezone = %v, %v", loc, err)
+	}
+}
+
+func TestScheduleReadFromAPICanBeSentBack(t *testing.T) {
+	srv, _, _, _ := newSchedulerTestHarness(t, time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), "")
+	httpSrv := httptest.NewServer(srv.routes())
+	defer httpSrv.Close()
+	call := func(method, path, body string, headers map[string]string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, httpSrv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(data)
+	}
+	code, created := call(http.MethodPost, "/api/schedules", `{"name":"Round trip","enabled":true,"workflow":"ops/triage","workflow_version":1,"cron":"0 9 * * 1","timezone":"Europe/Berlin","input":{"mode":"empty"}}`, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, created)
+	}
+	var view ScheduleView
+	if err := json.Unmarshal([]byte(created), &view); err != nil {
+		t.Fatal(err)
+	}
+	code, read := call(http.MethodGet, "/api/schedules/"+view.ID, "", nil)
+	if code != http.StatusOK || !strings.Contains(read, `"next_due_at"`) || !strings.Contains(read, `"state"`) {
+		t.Fatalf("get = %d %s", code, read)
+	}
+	edited := strings.Replace(read, `"enabled":true`, `"enabled":false`, 1)
+	if code, body := call(http.MethodPut, "/api/schedules/"+view.ID, edited, nil); code != http.StatusOK || !strings.Contains(body, `"enabled":false`) {
+		t.Fatalf("put of the GET body = %d %s", code, body)
+	}
+	_, read = call(http.MethodGet, "/api/schedules/"+view.ID, "", nil)
+	var current ScheduleView
+	_ = json.Unmarshal([]byte(read), &current)
+	typo := fmt.Sprintf(`{"revision":%q,"name":"Round trip","enabeld":true,"workflow":"ops/triage","workflow_version":1,"cron":"0 9 * * 1","timezone":"Europe/Berlin","input":{"mode":"empty"}}`, current.Revision)
+	if code, body := call(http.MethodPut, "/api/schedules/"+view.ID, typo, nil); code != http.StatusBadRequest || !strings.Contains(body, "enabeld") {
+		t.Fatalf("put with a misspelled field = %d %s", code, body)
 	}
 }
