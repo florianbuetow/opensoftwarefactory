@@ -396,6 +396,68 @@ class Orchestrator:
         status: dict[str, Any] = response.json()
         return status
 
+    def list_team_channels(self, team: str, member: str) -> dict[str, Any]:
+        """List channels and unread counts for a team member via the orchestrator."""
+        checked_team = _check_id(team)
+        try:
+            response = self.client.get("/internal/teams/channels", params={"team": checked_team, "member": member})
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"team channels {checked_team!r}")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def pull_team_messages(self, team: str, member: str, channel: str, limit: int = 10) -> dict[str, Any]:
+        """Pull and acknowledge unread messages for a member on one team channel."""
+        checked_team = _check_id(team)
+        try:
+            response = self.client.post(
+                "/internal/teams/pull",
+                json={"team": checked_team, "member": member, "channel": channel, "limit": limit},
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"pull messages {checked_team!r}/{channel!r}")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def post_team_message(self, team: str, member: str, channel: str, text: str) -> dict[str, Any]:
+        """Publish a message from a team member to a team channel via JetStream."""
+        checked_team = _check_id(team)
+        try:
+            response = self.client.post(
+                "/api/teams/messages",
+                json={"team": checked_team, "channel": channel, "from": member, "text": text},
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"send message {checked_team!r}/{channel!r}")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def shutdown_run(
+        self,
+        trace_id: str,
+        mode: str = "cooperative",
+        step: str = "",
+        reason: str = "",
+        requested_by: str = "",
+    ) -> dict[str, Any]:
+        """Request cooperative or forced shutdown of a run or step."""
+        path = f"/api/runs/{trace_id}/steps/{step}/shutdown" if step else f"/api/runs/{trace_id}/shutdown"
+        payload: dict[str, Any] = {"mode": mode}
+        if reason:
+            payload["reason"] = reason
+        if requested_by:
+            payload["requested_by"] = requested_by
+        try:
+            response = self.client.post(path, json=payload)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, f"shutdown {trace_id!r}")
+        result: dict[str, Any] = response.json()
+        return result
+
 
 evidence = TraceEvidence(os.environ.get("EVALUATION_URL", "http://evaluation:8080"))
 blobstore = Blobstore(os.environ.get("BLOBSTORE_URL", "http://blobstore:8080"))

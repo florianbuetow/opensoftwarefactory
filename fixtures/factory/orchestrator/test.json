@@ -66,6 +66,82 @@
           "position": { "x": 0, "y": 40 }
         }
       ]
+    },
+    {
+      "name": "test/github-issue-to-pr",
+      "version": 1,
+      "description": "Test workflow: clone the triggering GitHub repository on a trace work branch, run an agent step, and inspect changes.",
+      "steps": [
+        {
+          "id": "pod",
+          "service": "devpod",
+          "repository": "{event.repository}",
+          "source_branch": "{event.source_branch}",
+          "work_branch": "agent/{trace_id}",
+          "position": { "x": 0, "y": 40 }
+        },
+        {
+          "id": "implement",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "depends_on": ["pod"],
+          "position": { "x": 0, "y": 176 }
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "depends_on": ["implement"],
+          "position": { "x": 0, "y": 312 }
+        }
+      ]
+    },
+    {
+      "name": "test/github-pr-review",
+      "version": 1,
+      "description": "Test workflow: check out a pull request head read-only without creating a work branch and run a review step.",
+      "steps": [
+        {
+          "id": "pod",
+          "service": "devpod",
+          "repository": "{event.repository}",
+          "source_branch": "{event.head_branch}",
+          "source_commit": "{event.head_sha}",
+          "read_only": true,
+          "position": { "x": 0, "y": 40 }
+        },
+        {
+          "id": "review",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "depends_on": ["pod"],
+          "position": { "x": 0, "y": 176 }
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "depends_on": ["review"],
+          "position": { "x": 0, "y": 312 }
+        }
+      ]
+    },
+    {
+      "name": "test/persistent-shutdown",
+      "description": "Test workflow with a persistent watcher agent followed by a cleanup agent for shutdown e2e checks.",
+      "steps": [
+        {
+          "id": "watch",
+          "service": "agent",
+          "agent": "test/watcher@v1",
+          "position": { "x": 200, "y": 40 }
+        },
+        {
+          "id": "cleanup",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "depends_on": ["watch"],
+          "position": { "x": 200, "y": 140 }
+        }
+      ]
     }
   ]
 }

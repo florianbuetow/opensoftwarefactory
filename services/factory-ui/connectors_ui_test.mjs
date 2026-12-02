@@ -20,46 +20,50 @@ function logic() {
 
 // The answers of the connector service, as its contract gives them.
 const REPOS = [
-  { name: "site", kind: "github", url: "https://github.com/acme/site.git", default_branch: "trunk", setup_command: "npm ci", idle_minutes: 45, approve_publish: true, credential: "read-write" },
-  { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", default_branch: "main", setup_command: "", idle_minutes: 30, approve_publish: false, credential: "none" },
+  { name: "site", kind: "github", url: "https://github.com/acme/site.git", default_branch: "trunk", setup_command: "npm ci", timeout_seconds: 2700, timeout_mode: "after_start", approve_publish: true, credential: "read-write" },
+  { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", default_branch: "main", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: false, credential: "none" },
 ];
 const PODS = [
-  { id: "pod-1", repository: "claims-build", name: "", source_branch: "main", work_branch: "agent/pay-1a2b3c4d", runs: ["trace-1"], last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Running" },
-  { id: "pod-2", repository: "site", name: "nightly", source_branch: "trunk", work_branch: "agent/nightly", runs: [], last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Pending" },
+  { id: "pod-1", repository: "claims-build", name: "", source_branch: "main", work_branch: "agent/pay-1a2b3c4d", runs: ["trace-1"], created: "2026-11-17T09:50:00Z", last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", timeout_seconds: 1800, timeout_mode: "since_last_usage", phase: "Running" },
+  { id: "pod-2", repository: "site", name: "nightly", source_branch: "trunk", work_branch: "agent/nightly", runs: [], created: "2026-11-17T10:00:00Z", last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", timeout_seconds: 1800, timeout_mode: "since_last_usage", phase: "Pending" },
 ];
 
 // ---- Adapters ----
 
 test("the repositories are read in one place, sorted by name, without any token", () => {
-  const { repositories, accessWord, kindWord } = logic();
+  const { repositories, accessWord, kindWord, timeoutModeWord } = logic();
   const list = repositories(REPOS);
   assert.deepEqual(plain(list), [
-    { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", defaultBranch: "main", setupCommand: "", idleMinutes: 30, approvePublish: false, credential: "none" },
-    { name: "site", kind: "github", url: "https://github.com/acme/site.git", defaultBranch: "trunk", setupCommand: "npm ci", idleMinutes: 45, approvePublish: true, credential: "read-write" },
+    { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", defaultBranch: "main", setupCommand: "", timeoutSeconds: 1800, timeoutMode: "since_last_usage", approvePublish: false, credential: "none" },
+    { name: "site", kind: "github", url: "https://github.com/acme/site.git", defaultBranch: "trunk", setupCommand: "npm ci", timeoutSeconds: 2700, timeoutMode: "after_start", approvePublish: true, credential: "read-write" },
   ]);
   assert.deepEqual(plain(repositories({ repositories: REPOS })), plain(list), "wrapped in an object as well");
-  assert.deepEqual(plain(repositories([{ name: "bare", url: "u", token: "secret" }])), [{ name: "bare", kind: "plain", url: "u", defaultBranch: "main", setupCommand: "", idleMinutes: 30, approvePublish: false, credential: "none" }], "defaults, and a token is never taken over");
+  assert.deepEqual(plain(repositories([{ name: "bare", url: "u", token: "secret" }])), [{ name: "bare", kind: "plain", url: "u", defaultBranch: "main", setupCommand: "", timeoutSeconds: 1800, timeoutMode: "since_last_usage", approvePublish: false, credential: "none" }], "defaults, and a token is never taken over");
   assert.deepEqual(plain(repositories(null)), []);
   assert.deepEqual(plain(repositories([null, {}, "x"])), []);
   assert.deepEqual([accessWord("none"), accessWord("read"), accessWord("read-write"), accessWord(undefined)], ["No credential", "Read", "Read and write", "No credential"]);
   assert.deepEqual([kindWord("github"), kindWord("plain")], ["GitHub", "Plain"]);
+  assert.deepEqual([timeoutModeWord("since_last_usage"), timeoutModeWord("after_start"), timeoutModeWord("")], ["Since last usage", "After start", "Since last usage"]);
 });
 
 test("the dev pods are read in one place: the runs that hold one, and when it expires", () => {
-  const { devPods, timeLeft, phaseState } = logic();
+  const { devPods, timeLeft, ttlText, phaseState } = logic();
   const pods = devPods(PODS);
-  assert.deepEqual(plain(pods[0]), { id: "pod-1", repository: "claims-build", name: "", sourceBranch: "main", sourceCommit: "", workBranch: "agent/pay-1a2b3c4d", runs: ["trace-1"], lastActivity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Running" });
+  assert.deepEqual(plain(pods[0]), { id: "pod-1", repository: "claims-build", name: "", sourceBranch: "main", sourceCommit: "", workBranch: "agent/pay-1a2b3c4d", runs: ["trace-1"], created: "2026-11-17T09:50:00Z", lastActivity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", timeoutSeconds: 1800, timeoutMode: "since_last_usage", phase: "Running" });
   assert.equal(devPods([{ ...PODS[0], source_commit: "0123456789abcdef" }])[0].sourceCommit, "0123456789abcdef");
   assert.deepEqual(plain(devPods({ devpods: PODS })), plain(pods));
-  assert.deepEqual(plain(devPods([{ id: "p", expires: "0001-01-01T00:00:00Z" }])), [{ id: "p", repository: "", name: "", sourceBranch: "", sourceCommit: "", workBranch: "", runs: [], lastActivity: "", expires: "", phase: "Unknown" }], "Go's zero time is no time");
+  assert.deepEqual(plain(devPods([{ id: "p", expires: "0001-01-01T00:00:00Z" }])), [{ id: "p", repository: "", name: "", sourceBranch: "", sourceCommit: "", workBranch: "", runs: [], created: "", lastActivity: "", expires: "", timeoutSeconds: 1800, timeoutMode: "since_last_usage", phase: "Unknown" }], "Go's zero time is no time");
   assert.deepEqual(plain(devPods(undefined)), []);
   const now = Date.parse("2026-11-17T10:00:30Z");
   assert.equal(timeLeft(pods[0], now), "Held by a run", "kept while a run that uses it is open");
+  assert.equal(timeLeft({ ...pods[0], timeoutMode: "after_start" }, now), "29 min", "after_start keeps counting down while held by a run");
   assert.equal(timeLeft({ ...pods[0], runs: ["a", "b"] }, now), "Held by 2 runs");
   assert.equal(timeLeft(pods[1], now), "29 min");
   assert.equal(timeLeft(pods[1], Date.parse("2026-11-17T10:29:20Z")), "Under 1 min");
   assert.equal(timeLeft(pods[1], Date.parse("2026-11-17T10:31:00Z")), "Expires now");
   assert.equal(timeLeft({ runs: [], expires: "" }, now), "");
+  assert.equal(ttlText(pods[0]), "30 min · Since last usage");
+  assert.equal(ttlText({ timeoutSeconds: 2700, timeoutMode: "after_start" }), "45 min · After start");
   assert.deepEqual(["Running", "Pending", "Creating", "Terminating", "Missing", "Failed"].map(phaseState), ["done", "running", "running", "idle", "failed", "failed"], "the chips of Cluster");
 });
 
@@ -80,23 +84,24 @@ test("the pod's files, a file, and git's text are read in one place", () => {
 
 test("a saved repository sends the contract's fields, and the token only when one was typed", () => {
   const { repositoryBody } = logic();
-  const form = { name: "site", kind: "github", url: " https://github.com/acme/site.git ", defaultBranch: "", setupCommand: " npm ci ", idleMinutes: "", approvePublish: true, credential: "read-write", token: "" };
-  assert.deepEqual(plain(repositoryBody(form)), { kind: "github", url: "https://github.com/acme/site.git", default_branch: "main", setup_command: "npm ci", idle_minutes: 30, approve_publish: true, credential: "read-write" },
+  const form = { name: "site", kind: "github", url: " https://github.com/acme/site.git ", defaultBranch: "", setupCommand: " npm ci ", timeoutMinutes: "", timeoutMode: "since_last_usage", approvePublish: true, credential: "read-write", token: "" };
+  assert.deepEqual(plain(repositoryBody(form)), { kind: "github", url: "https://github.com/acme/site.git", default_branch: "main", setup_command: "npm ci", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write" },
     "an empty token field leaves the stored token as it is");
   assert.equal(repositoryBody({ ...form, token: " ghp_x " }).token, "ghp_x");
   assert.equal("token" in repositoryBody({ ...form, credential: "none", token: "ghp_x" }), false, "no credential, no token");
-  assert.equal(repositoryBody({ ...form, idleMinutes: "45" }).idle_minutes, 45);
+  assert.equal(repositoryBody({ ...form, timeoutMinutes: "45" }).timeout_seconds, 2700);
+  assert.equal(repositoryBody({ ...form, timeoutMode: "after_start" }).timeout_mode, "after_start");
   assert.equal(repositoryBody({ ...form, kind: "other" }).kind, "plain");
 });
 
 test("the repository form names what is missing, by field", () => {
   const { formProblems } = logic();
-  const form = { name: "site", kind: "plain", url: "http://git-host:8080/site.git", idleMinutes: "", credential: "none", token: "" };
+  const form = { name: "site", kind: "plain", url: "http://git-host:8080/site.git", timeoutMinutes: "", timeoutMode: "since_last_usage", credential: "none", token: "" };
   assert.deepEqual(plain(formProblems(form, null, [])), {});
   assert.deepEqual(plain(formProblems({ ...form, name: " ", url: "" }, null, [])), { name: "Enter a name.", url: "Enter a URL." });
   assert.deepEqual(plain(formProblems({ ...form, name: "My Repo" }, null, [])), { name: "Use lower-case letters, digits, dashes and dots." });
   assert.deepEqual(plain(formProblems(form, null, ["site"])), { name: "site already exists." });
-  assert.deepEqual(plain(formProblems({ ...form, idleMinutes: "0" }, null, [])), { idleMinutes: "Enter whole minutes, 1 or more." });
+  assert.deepEqual(plain(formProblems({ ...form, timeoutMinutes: "0" }, null, [])), { timeoutMinutes: "Enter whole minutes, 1 or more." });
   // A credential needs a token once: a new repository, or one that had none.
   assert.deepEqual(plain(formProblems({ ...form, credential: "read" }, null, [])), { token: "Enter a token." });
   assert.deepEqual(plain(formProblems({ ...form, credential: "read" }, { name: "site", credential: "none" }, ["site"])), { token: "Enter a token." });
@@ -168,6 +173,7 @@ function pages({ repos = REPOS, pods = PODS, files = {}, fail = {} } = {}) {
     const [, rest] = /^\/api\/connectors(.*)$/.exec(path);
     if (method === "GET" && rest === "/git/repositories") return server.repos;
     if (method === "GET" && rest === "/devpods") return server.pods;
+    if (method === "GET" && rest === "/devpods/config") return { default_timeout_seconds: 1800, default_timeout_mode: "since_last_usage" };
     const repo = /^\/git\/repositories\/([^/]+)$/.exec(rest);
     if (repo && method === "PUT") {
       const { token, ...kept } = body; // never returned
@@ -273,9 +279,9 @@ test("the page lists the Git repositories and the live dev pods", async () => {
   ]);
   const [held, idle] = ui.rows(1);
   // A pod is called by its name, in a column of its own; its repository is never part of it.
-  assert.deepEqual(held.slice(0, 6), ["Running", "Unnamed", "claims-build", "agent/pay-1a2b3c4d", "Ex06 Implementation · 3 min ago", "Held by a run"]);
-  assert.deepEqual(idle.slice(0, 5), ["Pending", "nightly", "site", "agent/nightly", "No runs"]);
-  assert.equal(held[6], "View filesDestroy");
+  assert.deepEqual(held.slice(0, 7), ["Running", "Unnamed", "claims-build", "agent/pay-1a2b3c4d", "Ex06 Implementation · 3 min ago", "30 min · Since last usage", "Held by a run"]);
+  assert.deepEqual(idle.slice(0, 6), ["Pending", "nightly", "site", "agent/nightly", "No runs", "30 min · Since last usage"]);
+  assert.equal(held[7], "View filesDestroy");
   const run = find(ui.row(1, "pod-1") || ui.row(1, "agent/pay"), (n) => n.tag === "a" && n.href.startsWith("#runs/"));
   assert.equal(run.href, "#runs/trace-1", "a run links to Runs");
   assert.equal(find(ui.row(1, "agent/pay"), (n) => n.tag === "a" && n.textContent === "View files").href, "#devpods/pod-1");
@@ -323,10 +329,11 @@ test("a repository is added through the form; the token is sent once and never s
   await ui.context.$("connector-new-slot").children[0].onclick();
   assert.equal(ui.dialogs.at(-1).title, "New repository");
   assert.deepEqual(all(ui.dialogs.at(-1).body).filter((n) => n.tag === "label").map((n) => n.textContent),
-    ["Name", "Kind", "URL", "Default branch", "Setup command", "Idle minutes", "Ask a person before publishing", "Access", "Token"]);
+    ["Name", "Kind", "URL", "Default branch", "Setup command", "Timeout (minutes)", "Timeout mode", "Ask a person before publishing", "Access", "Token"]);
   assert.equal(ui.field("Token").type, "password");
   assert.equal(ui.field("Token").disabled, true, "no credential, no token");
-  assert.equal(ui.field("Idle minutes").placeholder, "30", "the default");
+  assert.equal(ui.field("Timeout (minutes)").placeholder, "30", "the default");
+  assert.equal(ui.field("Timeout mode").value, "since_last_usage", "the default");
   // Nothing is sent while a field is missing.
   await ui.save();
   assert.deepEqual(ui.problems(), ["Enter a name.", "Enter a URL."]);
@@ -345,7 +352,7 @@ test("a repository is added through the form; the token is sent once and never s
   ui.field("Token").value = "ghp_secret";
   await ui.save();
   assert.deepEqual(ui.writes(), [{ method: "PUT", path: "/api/connectors/git/repositories/payments", body: {
-    kind: "github", url: "https://github.com/acme/payments.git", default_branch: "main", setup_command: "", idle_minutes: 30, approve_publish: true, credential: "read-write", token: "ghp_secret" } }]);
+    kind: "github", url: "https://github.com/acme/payments.git", default_branch: "main", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write", token: "ghp_secret" } }]);
   assert.equal(ui.dialogs.at(-1).closed, true);
   assert.equal(ui.notices.at(-1).text, "Saved");
   assert.deepEqual(ui.rows(0).map((r) => r[0]), ["claims-build", "payments", "site"]);
@@ -357,8 +364,10 @@ test("a repository is added through the form; the token is sent once and never s
   assert.equal(ui.field("Token").value, "");
   assert.equal(ui.field("Token").placeholder, "Unchanged");
   ui.field("Default branch").value = "trunk";
+  ui.field("Timeout (minutes)").value = "45";
+  ui.field("Timeout mode").value = "after_start";
   await ui.save();
-  assert.deepEqual(ui.writes().at(-1).body, { kind: "github", url: "https://github.com/acme/payments.git", default_branch: "trunk", setup_command: "", idle_minutes: 30, approve_publish: true, credential: "read-write" });
+  assert.deepEqual(ui.writes().at(-1).body, { kind: "github", url: "https://github.com/acme/payments.git", default_branch: "trunk", setup_command: "", timeout_seconds: 2700, timeout_mode: "after_start", approve_publish: true, credential: "read-write" });
   assert.doesNotMatch(JSON.stringify(all(ui.main).map((n) => n.textContent)), /ghp_secret/);
 });
 
@@ -375,7 +384,7 @@ test("deleting a repository and destroying a dev pod ask first", async () => {
   const ui = pages();
   await ui.open();
   const item = async (row, label) => { ui.menus.length = 0; await fire(row, "contextmenu"); return ui.menus.at(-1).find((entry) => Array.isArray(entry) && entry[0] === label); };
-  assert.deepEqual(plain((await item(ui.row(0, "site"), "Delete") && ui.menus.at(-1)).map((entry) => (Array.isArray(entry) ? entry[0] : entry))), ["Edit…", "-", "Delete", "-", "New repository"]);
+  assert.deepEqual(plain((await item(ui.row(0, "site"), "Delete") && ui.menus.at(-1)).map((entry) => (Array.isArray(entry) ? entry[0] : entry))), ["Edit…", "-", "Delete", "-", "Connect GitHub App…", "Import public GitHub…", "New repository"]);
   ui.answers.confirm = false;
   await (await item(ui.row(0, "site"), "Delete"))[1]();
   await settle();
@@ -425,7 +434,7 @@ test("the dev pod view shows the diff first, then the commit log and any file, r
   assert.deepEqual(plain(agent.map((n) => [n.id, n.label, n.path])), [["@agent/AGENTS.md", "AGENTS.md", "AGENTS.md"]]);
   assert.deepEqual(plain(files.map((n) => [n.label, n.kind])), [["src", "dir"], ["AGENTS.md", "file"], ["verify.sh", "file"]]);
   assert.equal(ui.tree.selected, "@diff");
-  assert.match(ui.detail.textContent, /^Running·Repository claims-build·Work branch agent\/pay-1a2b3c4dDestroyDiff against main/, "the status line says which is the repository and which the branch");
+  assert.match(ui.detail.textContent, /^Running·Repository claims-build·Work branch agent\/pay-1a2b3c4d·TTL 30 min · Since last usage·Expires .*DestroyDiff against main/, "the status line says which is the repository, branch, TTL and expiry");
   const lines = all(ui.detail).filter((n) => n.className.startsWith("diff-line"));
   assert.deepEqual(lines.map((n) => n.className), ["diff-line diff-head", "diff-line diff-hunk", "diff-line diff-del", "diff-line diff-add"]);
   // A click on a row goes through the hash, so Back returns.
@@ -481,7 +490,7 @@ test("a dev pod that no longer exists is said to be gone, plainly", async () => 
     ["pod:pod-1", "agent/pay-1a2b3c4d", "pod"], ["pod:pod-2", "nightly", "pod"]]);
   const table = all(list.detail).find((n) => n.tag === "table");
   const rows = all(table).filter((n) => n.tag === "tr").map((tr) => tr.children.map((td) => td.textContent));
-  assert.deepEqual(rows[0], ["Running", "Unnamed", "claims-build", "agent/pay-1a2b3c4d", "Ex06 Implementation · 3 min ago", "Held by a run", "View filesDestroy"]);
+  assert.deepEqual(rows[0], ["Running", "Unnamed", "claims-build", "agent/pay-1a2b3c4d", "Ex06 Implementation · 3 min ago", "30 min · Since last usage", "Held by a run", "View filesDestroy"]);
   assert.deepEqual(rows[1].slice(1, 3), ["nightly", "site"]);
   assert.equal(find(all(table).filter((n) => n.tag === "tr")[0], (n) => n.tag === "a" && n.textContent === "View files").href, "#devpods/pod-1");
   list.tree.onSelect(list.tree.roots[1]);
@@ -529,7 +538,7 @@ test("a dev pod is shut down from the Dev Pods list and from its own view, with 
 });
 
 test("a dev pod without a repository omits Git views and shows files directly", async () => {
-  const noRepoPod = { id: "pod-3", repository: "", name: "", source_branch: "", work_branch: "", runs: [], last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", phase: "Running" };
+  const noRepoPod = { id: "pod-3", repository: "", name: "", source_branch: "", work_branch: "", runs: [], created: "2026-11-17T10:00:00Z", last_activity: "2026-11-17T10:00:00Z", expires: "2026-11-17T10:30:00Z", timeout_seconds: 1800, timeout_mode: "since_last_usage", phase: "Running" };
   const ui = pages({ pods: [noRepoPod] });
   await ui.open();
   assert.deepEqual(ui.rows(1)[0].slice(0, 5), ["Running", "Unnamed", "None", "None", "No runs"]);
@@ -541,7 +550,7 @@ test("a dev pod without a repository omits Git views and shows files directly", 
   const groups = ui.tree.roots[0].children;
   assert.deepEqual(plain(groups.map((n) => [n.id, n.label])), [["@agent", "Agent"], ["@files", "Filesystem"]]);
   assert.equal(ui.tree.selected, "AGENTS.md", "opens the first file instead of diff");
-  assert.match(ui.detail.textContent, /^Running·No repositoryDestroyAGENTS\.md/);
+  assert.match(ui.detail.textContent, /^Running·No repository·TTL 30 min · Since last usage·Expires .*DestroyAGENTS\.md/);
   assert.equal(ui.calls.some((c) => c.path.endsWith("/diff") || c.path.endsWith("/log")), false, "never requests git views");
 });
 
@@ -550,4 +559,88 @@ test("a dev pod with a pinned source commit shows it in the pod view status line
   const ui = pages({ pods: [pinnedPod] });
   await ui.openPod("/pod-4");
   assert.match(ui.detail.textContent, /Commit 0123456/);
+});
+
+test("GitHub App connection callback and public GitHub import work through Connectors", async () => {
+  const ui = pages({ repos: [] });
+  ui.context.location.assign = (u) => { ui.context.location.assigned = u; };
+  const origApi = ui.context.api;
+  const ghCalls = [];
+  // Wrap api with GitHub connector endpoints.
+  const wrapped = async (method, path, body) => {
+    ghCalls.push({ method, path, body: body === undefined ? undefined : plain(body) });
+    if (method === "GET" && path === "/api/connectors/git/github/status") return { configured: true, slug: "factory-bot" };
+    if (method === "POST" && path === "/api/connectors/git/github/app/start") return { url: "https://github.com/apps/factory-bot/installations/new?state=s1" };
+    if (method === "GET" && path === "/api/connectors/git/github/installations/42/repositories") {
+      return { installation_id: 42, account: "acme", repositories: [{ full_name: "acme/claims", default_branch: "main" }] };
+    }
+    if (method === "POST" && path === "/api/connectors/git/github/app/select") {
+      const saved = { name: body.name, kind: "github", url: "https://github.com/acme/claims.git", default_branch: "main", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: !!body.approve_publish, credential: "read-write", github_installation_id: 42, github_repository_id: 9001 };
+      ui.server.repos.push(saved);
+      return saved;
+    }
+    if (method === "POST" && path === "/api/connectors/git/github/public") {
+      const saved = { name: body.name, kind: "github", url: body.url + ".git", default_branch: "main", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: false, credential: "none", github_repository_id: 777 };
+      ui.server.repos.push(saved);
+      return saved;
+    }
+    return origApi(method, path, body);
+  };
+  // Re-create a VM instance with the wrapped GitHub API responses.
+  const ids = new Map();
+  const byId = (id) => { if (!ids.has(id)) ids.set(id, new FakeNode("div")); return ids.get(id); };
+  const dialogs = [], notices = [];
+  const ctx = {
+    console, setTimeout, clearTimeout, structuredClone, URL, URLSearchParams,
+    h: (tag, props = {}, ...children) => {
+      const node = new FakeNode(tag);
+      for (const [k, v] of Object.entries(props || {})) {
+        if (v === undefined || v === null) continue;
+        if (k === "dataset") Object.assign(node.dataset, v);
+        else if (k.includes("-")) node.setAttribute(k, v);
+        else node[k] = v;
+      }
+      node.append(...children);
+      if (tag === "select") node.value = (node.children.find((o) => o.selected) || node.children[0])?.value ?? "";
+      return node;
+    },
+    $: byId, api: wrapped, createTree: () => ({ setRoots() {}, select() {}, reveal() {}, invalidate() {} }),
+    setInterval: () => 1, clearInterval() {}, document: { hidden: false },
+    location: { hash: "#connectors", replace(h) { ctx.location.hash = h; }, assign(u) { ctx.location.assigned = u; } },
+    tabs: {}, menu: { hidden: true }, openMenu() {},
+    openDialog: (c) => { const d = { ...c, closed: false, close() { d.closed = true; } }; dialogs.push(d); return d; },
+    confirmAction: async () => true,
+    setStatus: (text, kind = "") => notices.push({ text, kind }),
+    setSaveState: (text = "Saved") => notices.push({ text, kind: "" }),
+    iconButton: (n, label, onclick) => new FakeNode("button"),
+    emptyPanel: (t) => new FakeNode("div"), errorPanel: (t) => new FakeNode("div"), errorState: (t) => new FakeNode("div"),
+    statusChip: () => new FakeNode("span"), dataTable: (_h, rows) => { const t = new FakeNode("table"); t.append(...rows); return t; },
+    clickableRow: (tr, fn) => { tr.addEventListener("click", fn); return tr; },
+    fill: (parent, ...items) => parent.replaceChildren(...items.flat().filter(Boolean)),
+    textView: (text) => ({ toggle: new FakeNode("button"), body: new FakeNode("div") }),
+    pretty: (t) => t, fullTime: (t) => t, formatSize: (n) => `${n} B`, midTruncate: (t) => t,
+    runIndex: { records: new Map(), label: () => "", refresh: async () => {} },
+  };
+  vm.runInNewContext(source, ctx);
+  ctx.tabs.connectors.show("?github_installation_id=42");
+  await settle();
+  assert.equal(ctx.location.hash, "#connectors");
+  assert.equal(dialogs.at(-1).title, "Connect GitHub App (acme)");
+  await dialogs.at(-1).footer[1].onclick();
+  await settle();
+  assert.equal(dialogs.at(-1).closed, true);
+  assert.equal(notices.at(-1).text, "Connected");
+  assert.equal(ui.server.repos[0].github_installation_id, 42);
+
+  // Error callback shows notice and clears hash.
+  ctx.tabs.connectors.show("?github_error=bad%20state");
+  await settle();
+  assert.deepEqual(notices.at(-1), { text: "bad state", kind: "error" });
+
+  // App-backed repository preserves github_installation_id in repositoryBody and skips token check.
+  const { repositories, repositoryBody, formProblems } = logic();
+  const parsed = repositories([ui.server.repos[0]])[0];
+  assert.equal(parsed.githubInstallationId, 42);
+  assert.deepEqual(plain(formProblems(parsed, parsed, ["claims"])), {});
+  assert.equal(repositoryBody(parsed).github_installation_id, 42);
 });

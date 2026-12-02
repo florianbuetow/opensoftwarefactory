@@ -8,7 +8,7 @@ import path from "node:path";
 
 const BASE = process.env.FACTORY_UI || "http://localhost:8082";
 const CREATOR = "factory-test";
-const workflowsUnderTest = ["test/one-step", "test/waits-for-person", "test/team-turn-timeout"];
+const workflowsUnderTest = ["test/one-step", "test/waits-for-person", "test/team-turn-timeout", "test/persistent-shutdown"];
 
 export async function api(method, route, body, base = BASE) {
   const res = await fetch(`${base}${route}`, {
@@ -104,10 +104,18 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   assert.match(html, /src="tools\.js"/, "tools.js is not loaded by the served index.html: run just update-ui");
   assert.match(html, /id="tab-schedules"/, "the Schedules page is not in the served index.html: run just update-ui");
   assert.match(html, /src="schedules\.js"/, "schedules.js is not loaded by the served index.html: run just update-ui");
+  assert.match(html, /id="tab-chats"/, "the Chats page is not in the served index.html: run just update-ui");
+  assert.match(html, /src="chats\.js"/, "chats.js is not loaded by the served index.html: run just update-ui");
   const appJs = await text("/app.js");
   assert.match(appJs, /name: "Automation"[^\n]*pages: \["intake", "schedules", "events"\]/, "the Automation menu is not served in app.js: run just update-ui");
+  assert.match(appJs, /name: "Human"[^\n]*pages: \["decisions", "sessions", "chats"\]/, "the Human menu is not served in app.js: run just update-ui");
   assert.match(appJs, /name: "intake", title: "Triggers"/, "Triggers menu rename is not served in app.js: run just update-ui");
   assert.match(appJs, /name: "events", title: "Eventlog"/, "Eventlog menu rename is not served in app.js: run just update-ui");
+  assert.match(appJs, /\/api\/orchestrator\/chats/, "chats endpoint polling is not served in app.js: run just update-ui");
+  assert.match(await text("/chats.js"), /tabs\.chats\s*=|refreshChats/, "chats.js is not served: run just update-ui");
+  assert.match(await text("/style.css"), /\.badge-chats/, "orange .badge-chats CSS is not served: run just update-ui");
+  const chats = await call("GET", "/api/orchestrator/chats");
+  assert.ok(typeof chats?.unread_total === "number" && Array.isArray(chats?.chats), "the chats endpoint did not return unread_total and chats");
   const schedules = (await call("GET", "/api/orchestrator/schedules")).schedules;
   assert.ok(Array.isArray(schedules), "the schedules endpoint did not return a schedules list");
   const preview = await call("POST", "/api/orchestrator/schedules/preview", JSON.stringify({ cron: "0 9 * * *", timezone: "Europe/Amsterdam", count: 3 }));
@@ -126,6 +134,13 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
     const listed = await tools(namespace);
     assert.ok(listed.length > 0, `the tool namespace ${namespace} lists no tools`);
     for (const tool of listed) assert.ok(tool.name && tool.description, `a tool of ${namespace} has no name or description: ${JSON.stringify(tool).slice(0, 120)}`);
+    if (namespace === "factory") {
+      const names = new Set(listed.map((t) => t.name));
+      for (const want of ["list_channels", "send_message", "pull_messages", "finish_team", "shutdown_run", "stop_devpod"]) {
+        assert.ok(names.has(want), `factory tool ${want} is missing from tool-gateway: run just update`);
+      }
+      assert.ok(!names.has("read_messages"), "legacy read_messages should be replaced by pull_messages");
+    }
     log(`tools: ${namespace} lists ${listed.length}`);
   }
   const mcpServices = (await call("GET", "/api/mcp-gateway/api/services")).services;
@@ -223,6 +238,31 @@ export async function run({ call = api, log = console.log } = {}) {
     const answer = await call("GET", `/api/blobs/list/runs/${waits}`);
     assert.ok((answer.objects || []).some((o) => o.id === `runs/${waits}/answer`), "the step before the person finished first");
     log("test/waits-for-person: waits at talk after answer");
+
+    // Forced shutdown cancels a waiting run cleanly.
+    await call("POST", `/api/orchestrator/runs/${waits}/shutdown`, JSON.stringify({ mode: "forced", reason: "e2e forced shutdown check" }));
+    const forced = await waitFor("forced shutdown test/waits-for-person", async () => {
+      const st = await call("GET", `/api/orchestrator/runs/${waits}`);
+      return { done: st.status !== "Running", status: st.status };
+    });
+    assert.ok(["Canceled", "Cancelled", "Terminated", "Failed"].includes(forced.status), `forced shutdown ended ${forced.status}`);
+    log(`forced shutdown: test/waits-for-person ended ${forced.status}`);
+
+    // Persistent agent cooperative shutdown stops recurring pings and runs downstream cleanup.
+    const persistent = await start("test/persistent-shutdown", "Monitor briefly then wrap up.");
+    await waitFor("test/persistent-shutdown watch output", async () => {
+      const list = await call("GET", `/api/blobs/list/runs/${persistent}`);
+      return { done: (list.objects || []).some((o) => o.id === `runs/${persistent}/watch`) };
+    });
+    await call("POST", `/api/orchestrator/runs/${persistent}/shutdown`, JSON.stringify({ mode: "cooperative", reason: "e2e cooperative shutdown check" }));
+    const coop = await waitFor("test/persistent-shutdown cleanup", async () => {
+      const st = await call("GET", `/api/orchestrator/runs/${persistent}`);
+      return { done: st.status !== "Running", status: st.status };
+    });
+    assert.equal(coop.status, "Completed", `cooperative shutdown ended ${coop.status}`);
+    const persistentList = await call("GET", `/api/blobs/list/runs/${persistent}`);
+    assert.ok((persistentList.objects || []).some((o) => o.id === `runs/${persistent}/cleanup`), "cleanup agent ran after cooperative shutdown");
+    log("cooperative shutdown: persistent watcher yielded cleanly to cleanup");
 
     const timeout = await start("test/team-turn-timeout", "Check the team turn timeout.");
     const failed = await waitFor("test/team-turn-timeout", async () => {

@@ -13,6 +13,7 @@ resources:
   - tool-gateway
   - mcp-gateway
   - playwright-mcp
+  - github-mcp
   - git-host
   - connectors
   - orchestrator

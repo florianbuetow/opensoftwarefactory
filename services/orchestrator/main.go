@@ -112,8 +112,9 @@ func run() error {
 	w.RegisterWorkflowWithOptions(pipeline.Team, workflow.RegisterOptions{Name: pipeline.TeamWorkflowName})
 	w.RegisterWorkflowWithOptions(pipeline.Recalculation, workflow.RegisterOptions{Name: pipeline.RecalculationWorkflowName})
 	agents := newAgentRegistry(blobs.Client)
+	comms := newJetStreamComms(js, blobs, settings.TeamComms)
 	sqldbURL := strings.TrimRight(envString("SQLDB_URL", ""), "/")
-	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, EvaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), SQLDBURL: sqldbURL, HTTPClient: blobs.Client, MaxBodyBytes: settings.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
+	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, Comms: comms, EvaluationURL: envString("EVALUATION_URL", "http://evaluation:8080"), SQLDBURL: sqldbURL, HTTPClient: blobs.Client, MaxBodyBytes: settings.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
 		cfg, snapshotErr := workflows.snapshot()
 		return cfg.Workflows, snapshotErr
 	}, DescribeAgent: agentDescriber(agents, logger), LoadAgentSettings: func(ctx context.Context, ref string) (pipeline.AgentExecutionSettings, error) {
@@ -129,7 +130,11 @@ func run() error {
 			}
 			return pipeline.AgentExecutionSettings{}, settingsErr
 		}
-		return pipeline.AgentExecutionSettings{Skills: settings.Skills, TimeoutSeconds: settings.TimeoutSeconds, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds}, nil
+		return pipeline.AgentExecutionSettings{
+			Skills: settings.Skills, Tools: settings.Tools, TimeoutSeconds: settings.TimeoutSeconds,
+			SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+			PingPrompt:                settings.PingPrompt, PingIntervalSeconds: settings.PingIntervalSeconds, PingMode: settings.PingMode,
+		}, nil
 	}, Connectors: pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.MaxBodyBytes)})
 	err = w.Start()
 	if err != nil {
@@ -138,10 +143,10 @@ func run() error {
 	defer w.Stop()
 
 	s := &server{
-		workflows: workflows, blobs: blobs, runner: temporalRunner{c}, agents: agents.settings, logger: logger,
+		workflows: workflows, blobs: blobs, runner: temporalRunner{c}, comms: comms, agents: agents.settings, logger: logger,
 		agentURL: strings.TrimRight(envString("AGENT_URL", "http://agent:8080"), "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
 		maxBodyBytes: settings.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
-		recalculationBatchSize: settings.RecalculationBatchSize, limits: limits,
+		recalculationBatchSize: settings.RecalculationBatchSize, limits: limits, commsConfig: settings.TeamComms,
 	}
 	httpServer := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(s.routes(), "orchestrator.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -407,6 +412,26 @@ func (r temporalRunner) FailSession(ctx context.Context, workflowID string, fail
 // Decide signals the workflow that holds the gate step.
 func (r temporalRunner) Decide(ctx context.Context, workflowID string, d pipeline.Decision) error {
 	err := r.c.SignalWorkflow(ctx, workflowID, "", pipeline.DecisionSignal, d)
+	var notFound *serviceerror.NotFound
+	if errors.As(err, &notFound) {
+		return errRunNotFound
+	}
+	return err
+}
+
+// SignalTeamMessage wakes a running Team child workflow when a message arrives.
+func (r temporalRunner) SignalTeamMessage(ctx context.Context, workflowID string) error {
+	err := r.c.SignalWorkflow(ctx, workflowID, "", pipeline.TeamMessageSignal, struct{}{})
+	var notFound *serviceerror.NotFound
+	if errors.As(err, &notFound) {
+		return errRunNotFound
+	}
+	return err
+}
+
+// SignalShutdown sends a cooperative or forced shutdown signal to a running pipeline workflow.
+func (r temporalRunner) SignalShutdown(ctx context.Context, workflowID string, s pipeline.ShutdownRequest) error {
+	err := r.c.SignalWorkflow(ctx, workflowID, "", pipeline.ShutdownSignal, s)
 	var notFound *serviceerror.NotFound
 	if errors.As(err, &notFound) {
 		return errRunNotFound

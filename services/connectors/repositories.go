@@ -26,28 +26,35 @@ const (
 )
 
 // repository is a Git repository agents may work on, as stored in the blob store. Its token
-// is never part of it: the token lives in a Kubernetes Secret only.
+// is never part of it: legacy tokens live in a Kubernetes Secret, and GitHub App repositories
+// mint short-lived installation tokens on demand from github_installation_id.
 type repository struct {
-	Name           string `json:"name"`
-	Kind           string `json:"kind"`
-	URL            string `json:"url"`
-	DefaultBranch  string `json:"default_branch"`
-	SetupCommand   string `json:"setup_command"`
-	Credential     string `json:"credential"`
-	IdleMinutes    int    `json:"idle_minutes"`
-	ApprovePublish bool   `json:"approve_publish"`
+	GitHubInstallationID *int64 `json:"github_installation_id,omitempty"`
+	GitHubRepositoryID   *int64 `json:"github_repository_id,omitempty"`
+	Name                 string `json:"name"`
+	Kind                 string `json:"kind"`
+	URL                  string `json:"url"`
+	DefaultBranch        string `json:"default_branch"`
+	SetupCommand         string `json:"setup_command"`
+	Credential           string `json:"credential"`
+	TimeoutMode          string `json:"timeout_mode"`
+	TimeoutSeconds       int    `json:"timeout_seconds"`
+	ApprovePublish       bool   `json:"approve_publish"`
 }
 
 // repositoryInput is the body of a PUT. Missing fields take their defaults.
 type repositoryInput struct {
-	Kind           string  `json:"kind"`
-	URL            string  `json:"url"`
-	DefaultBranch  string  `json:"default_branch"`
-	SetupCommand   string  `json:"setup_command"`
-	IdleMinutes    *int    `json:"idle_minutes"`
-	ApprovePublish *bool   `json:"approve_publish"`
-	Token          *string `json:"token"`
-	Credential     string  `json:"credential"`
+	TimeoutSeconds       *int    `json:"timeout_seconds"`
+	ApprovePublish       *bool   `json:"approve_publish"`
+	Token                *string `json:"token"`
+	GitHubInstallationID *int64  `json:"github_installation_id"`
+	GitHubRepositoryID   *int64  `json:"github_repository_id"`
+	Kind                 string  `json:"kind"`
+	URL                  string  `json:"url"`
+	DefaultBranch        string  `json:"default_branch"`
+	SetupCommand         string  `json:"setup_command"`
+	TimeoutMode          string  `json:"timeout_mode"`
+	Credential           string  `json:"credential"`
 }
 
 // A repository name is also part of the name of its Secret, so it follows those rules.
@@ -122,12 +129,21 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 	if in.Token != nil {
 		token = strings.TrimSpace(*in.Token)
 	}
-	repo, err := in.repository(name, token != "")
+	repo, err := in.repository(name, token != "", s.cfg.defaultTimeoutSeconds, s.cfg.defaultTimeoutMode)
 	if err != nil {
 		s.fail(w, 400, err)
 		return
 	}
 	switch {
+	case repo.GitHubInstallationID != nil:
+		if s.githubApp == nil {
+			s.fail(w, 422, errors.New("GitHub App is not configured on this Factory"))
+			return
+		}
+		if err = s.kube.DeleteSecret(r.Context(), credentialSecret(name)); err != nil {
+			s.fail(w, 502, err)
+			return
+		}
 	case repo.Credential == credentialNone:
 		// Without a credential no token may stay behind.
 		if err = s.kube.DeleteSecret(r.Context(), credentialSecret(name)); err != nil {
@@ -140,7 +156,7 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 502, err)
 			return
 		}
-	case !exists || old.Credential == credentialNone:
+	case !exists || old.Credential == credentialNone || old.GitHubInstallationID != nil:
 		s.fail(w, 400, errors.New(`credential "`+repo.Credential+`" needs a token: send it as "token"`))
 		return
 	}
@@ -151,11 +167,31 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, repo)
 }
 
+// resolveRepoTimeout validates optional timeout overrides against configured defaults.
+func resolveRepoTimeout(defaultSeconds int, defaultMode string, timeoutSeconds *int, timeoutMode string) (secs int, mode string, err error) {
+	secs = defaultSeconds
+	if timeoutSeconds != nil {
+		secs = *timeoutSeconds
+	}
+	if secs < 1 {
+		return 0, "", errors.New("timeout_seconds must be 1 or more")
+	}
+	mode = defaultMode
+	if trimmed := strings.TrimSpace(timeoutMode); trimmed != "" {
+		mode = trimmed
+	}
+	if !validTimeoutMode(mode) {
+		return 0, "", errors.New(`timeout_mode must be "after_start" or "since_last_usage"`)
+	}
+	return secs, mode, nil
+}
+
 // repository checks the input and fills in the defaults.
-func (in *repositoryInput) repository(name string, hasToken bool) (repository, error) {
+func (in *repositoryInput) repository(name string, hasToken bool, defaultTimeoutSeconds int, defaultTimeoutMode string) (repository, error) {
 	repo := repository{
 		Name: name, Kind: in.Kind, URL: strings.TrimSpace(in.URL), DefaultBranch: strings.TrimSpace(in.DefaultBranch),
-		SetupCommand: in.SetupCommand, IdleMinutes: 30, Credential: in.Credential,
+		SetupCommand: in.SetupCommand, Credential: in.Credential,
+		GitHubInstallationID: in.GitHubInstallationID, GitHubRepositoryID: in.GitHubRepositoryID,
 	}
 	if repo.URL == "" {
 		return repo, errors.New("url is required")
@@ -172,6 +208,25 @@ func (in *repositoryInput) repository(name string, hasToken bool) (repository, e
 	if repo.Kind != kindGitHub && repo.Kind != kindPlain {
 		return repo, errors.New(`kind must be "github" or "plain"`)
 	}
+	if repo.GitHubInstallationID != nil {
+		if *repo.GitHubInstallationID <= 0 {
+			return repo, errors.New("github_installation_id must be positive")
+		}
+		if repo.Kind != kindGitHub {
+			return repo, errors.New(`github_installation_id requires kind "github"`)
+		}
+		if hasToken {
+			return repo, errors.New("github_installation_id cannot be combined with a static token")
+		}
+		canonical, _, _, err := canonicalGitHubURL(repo.URL)
+		if err != nil {
+			return repo, err
+		}
+		repo.URL = canonical
+	}
+	if repo.GitHubRepositoryID != nil && *repo.GitHubRepositoryID <= 0 {
+		return repo, errors.New("github_repository_id must be positive")
+	}
 	if repo.Kind == kindGitHub {
 		if _, _, err := githubRepository(repo.URL); err != nil {
 			return repo, err
@@ -180,24 +235,26 @@ func (in *repositoryInput) repository(name string, hasToken bool) (repository, e
 	if repo.DefaultBranch == "" {
 		repo.DefaultBranch = defaultBranch
 	}
-	if in.IdleMinutes != nil {
-		repo.IdleMinutes = *in.IdleMinutes
+	timeoutSeconds, timeoutMode, err := resolveRepoTimeout(defaultTimeoutSeconds, defaultTimeoutMode, in.TimeoutSeconds, in.TimeoutMode)
+	if err != nil {
+		return repo, err
 	}
-	if repo.IdleMinutes < 1 {
-		return repo, errors.New("idle_minutes must be 1 or more")
-	}
-	repo.ApprovePublish = repo.Kind == kindGitHub
+	repo.TimeoutSeconds, repo.TimeoutMode = timeoutSeconds, timeoutMode
+	repo.ApprovePublish = repo.Kind == kindGitHub && repo.GitHubInstallationID == nil
 	if in.ApprovePublish != nil {
 		repo.ApprovePublish = *in.ApprovePublish
 	}
 	if repo.Credential == "" {
 		repo.Credential = credentialNone
-		if hasToken {
+		if hasToken || repo.GitHubInstallationID != nil {
 			repo.Credential = credentialRead
 		}
 	}
 	if repo.Credential != credentialNone && repo.Credential != credentialRead && repo.Credential != credentialReadWrite {
 		return repo, errors.New(`credential must be "none", "read" or "read-write"`)
+	}
+	if repo.GitHubInstallationID != nil && repo.Credential == credentialNone {
+		return repo, errors.New(`github_installation_id requires credential "read" or "read-write"`)
 	}
 	return repo, nil
 }

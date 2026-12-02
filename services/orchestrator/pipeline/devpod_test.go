@@ -232,7 +232,7 @@ func podEnv(t *testing.T, definitions ...Definition) (*testsuite.TestWorkflowEnv
 	connectors := &fakeConnectors{exec: map[string]PodExecResult{}}
 	agents := &agentStub{store: store, blocked: map[string]string{}}
 	env.RegisterActivity(&Activities{
-		Store: store, Connectors: connectors, LoadDefinitions: func() ([]Definition, error) { return definitions, nil },
+		Store: store, Comms: NewMemComms(), Connectors: connectors, LoadDefinitions: func() ([]Definition, error) { return definitions, nil },
 		LoadAgentSettings: func(context.Context, string) (AgentExecutionSettings, error) {
 			return AgentExecutionSettings{Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 600, SkillScriptTimeoutSeconds: 300}, nil
 		},
@@ -445,7 +445,7 @@ func TestPodReachesSessionsTeamsAndNestedWorkflows(t *testing.T) {
 		{ID: "sub", Service: WorkflowService, Workflow: "inner", DependsOn: []string{"pod"}},
 	}}
 	env, store, connectors, agents := podEnv(t, inner, def)
-	a := &Activities{Store: store}
+	a := &Activities{Store: store, Comms: NewMemComms()}
 	members := &fakeMembers{a: a, turns: map[string]int{}}
 	var turns []TeamTurnRequest
 	env.RegisterActivityWithOptions(func(ctx context.Context, req TeamTurnRequest) (map[string]int, error) {
@@ -976,6 +976,10 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		"command too long":      {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Timeout = "11m" })), "must not be longer than"},
 		"repository on agent":   {def(change(agentStep("code"), func(s *Step) { s.Repository = "claims-build" })), "only a devpod step"},
 		"rules on agent":        {def(change(agentStep("code"), func(s *Step) { s.Rules = []Rule{{Tool: "edit_file", Message: "no"}} })), "only a devpod step"},
+		"timeout_seconds agent": {def(change(agentStep("code"), func(s *Step) { s.TimeoutSeconds = 60 })), "only a devpod step"},
+		"timeout_mode agent":    {def(change(agentStep("code"), func(s *Step) { s.TimeoutMode = "after_start" })), "only a devpod step"},
+		"negative pod timeout":  {def(change(pod, func(s *Step) { s.TimeoutSeconds = -1 })), "timeout_seconds must be 1 or more"},
+		"bad pod timeout mode":  {def(change(pod, func(s *Step) { s.TimeoutMode = "never" })), "timeout_mode"},
 		"command on agent":      {def(change(agentStep("code"), func(s *Step) { s.Command = "ls" })), "only a command step"},
 		"allow on gate":         {def(Step{ID: "review", Service: GateService, AllowFailure: true}), "only a command step"},
 		"limit without edge":    {def(agentStep("code"), Step{ID: "review", Service: GateService, DependsOn: []string{"code"}, MaxRejections: 2}), "only a gate step with on_reject"},
@@ -1161,6 +1165,47 @@ func TestCreateDevPodForwardsSourceCommit(t *testing.T) {
 	var out DevPodOutput
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.SourceCommit != wantCommit {
 		t.Fatalf("artifact = %q (%v), want source_commit=%q", string(raw), err, wantCommit)
+	}
+}
+
+func TestResolveDevPodStepEventTemplatesAndReadOnlyValidation(t *testing.T) {
+	def := &Definition{
+		Name: "dev/pr-review",
+		Steps: []Step{{
+			ID:           "pod",
+			Service:      DevPodService,
+			Repository:   "{event.repository}",
+			SourceBranch: "{event.head_branch}",
+			SourceCommit: "{event.head_sha}",
+			WorkBranch:   "pr-{event.pr_number}",
+			ReadOnly:     true,
+		}},
+	}
+	if err := Validate(def); err != nil {
+		t.Fatalf("valid dynamic read_only step rejected: %v", err)
+	}
+	in := &Input{
+		TraceID: "run-123",
+		Intake: &IntakeInput{
+			Event: json.RawMessage(`{"repository":"claims","source_branch":"feat/x","head_branch":"feat/x","base_branch":"main","pr_number":42,"head_sha":"0123456789abcdef"}`),
+		},
+	}
+	resolved, err := resolveDevPodStep(&def.Steps[0], in)
+	if err != nil {
+		t.Fatalf("resolve failed: %v", err)
+	}
+	if resolved.Repository != "claims" || resolved.SourceBranch != "feat/x" || resolved.SourceCommit != "0123456789abcdef" || resolved.WorkBranch != "pr-42" || resolved.PRNumber != 42 {
+		t.Fatalf("unexpected resolved step: %+v", resolved)
+	}
+	if _, err := resolveDevPodStep(&def.Steps[0], &Input{TraceID: "run-123"}); err == nil {
+		t.Fatal("expected error when {event.*} step is started without intake event")
+	}
+	bad := Definition{
+		Name:  "dev/bad",
+		Steps: []Step{{ID: "pod", Service: DevPodService, Repository: "{event.unknown}", SourceBranch: "main", WorkBranch: "agent/{trace_id}"}},
+	}
+	if Validate(&bad) == nil {
+		t.Fatal("expected unknown repository template to be rejected")
 	}
 }
 

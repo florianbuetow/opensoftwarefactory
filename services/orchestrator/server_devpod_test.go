@@ -84,6 +84,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 	srv, _, _, workflows := newTestServer(t)
 	def := `{"steps":[` +
 		`{"id":"pod","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/payment-date-{trace_id}","name":"payment",` +
+		`"timeout_seconds":900,"timeout_mode":"after_start",` +
 		`"protected":["tests/**","verify.sh"],"rules":[{"tool":"write_file","path":"src/panel/**","matches":"rejection ?reason","message":"Blocked by CL-7: fix it."}]},` +
 		`{"id":"baseline","service":"command","depends_on":["pod"],"command":"./verify.sh","allow_failure":true},` +
 		`{"id":"build","service":"agent","agent":"course/feature-builder@v1","depends_on":["baseline"]},` +
@@ -96,6 +97,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 	}
 	for _, field := range []string{
 		`"repository":"claims-build"`, `"source_branch":"main"`, `"work_branch":"agent/payment-date-{trace_id}"`, `"name":"payment"`,
+		`"timeout_seconds":900`, `"timeout_mode":"after_start"`,
 		`"protected":["tests/**","verify.sh"]`, `"rules":[{"tool":"write_file","path":"src/panel/**","matches":"rejection ?reason","message":"Blocked by CL-7: fix it."}]`,
 		`"command":"./verify.sh","depends_on":["pod"],"allow_failure":true`, `"on_reject":"build","depends_on":["verify"],"max_rejections":3`, `"service":"devpod-stop"`,
 	} {
@@ -113,7 +115,8 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 		t.Fatalf("stored %+v", stored)
 	}
 	pod, baseline, decide := stored.Steps[0], stored.Steps[1], stored.Steps[4]
-	if pod.Repository != "claims-build" || pod.WorkBranch != "agent/payment-date-{trace_id}" || pod.Name != "payment" || len(pod.Protected) != 2 ||
+	if pod.Repository != "claims-build" || pod.WorkBranch != "agent/payment-date-{trace_id}" || pod.Name != "payment" ||
+		pod.TimeoutSeconds != 900 || pod.TimeoutMode != "after_start" || len(pod.Protected) != 2 ||
 		len(pod.Rules) != 1 || pod.Rules[0] != (pipeline.Rule{Tool: "write_file", Path: "src/panel/**", Matches: "rejection ?reason", Message: "Blocked by CL-7: fix it."}) {
 		t.Errorf("stored pod step %+v", pod)
 	}

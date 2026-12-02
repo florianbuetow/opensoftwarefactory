@@ -50,7 +50,7 @@ func serverWith(t *testing.T, config string, agents func(context.Context, string
 	t.Helper()
 	workflows := storeWorkflows(t, config)
 	runner, store := &fakeRunner{}, newMemStore()
-	s := &server{workflows: workflows, blobs: store, runner: runner, agents: agents, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
+	s := &server{workflows: workflows, blobs: store, runner: runner, comms: pipeline.NewMemComms(), commsConfig: testTeamCommsSettings(), agents: agents, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv, runner, store, workflows
@@ -271,7 +271,7 @@ func TestRenameRenamesEveryVersionAndTheReferences(t *testing.T) {
 		t.Errorf("v1 %+v", v1)
 	}
 	team := mustFind(t, c, "mid").Steps[0]
-	if team.Workflows[0] != "sheet@v1" || team.Channels[1][1] != sheetMember || team.Channels[1][2] != pipeline.OneWay || team.Channels[0][1] != "coder" {
+	if team.Workflows[0] != "sheet@v1" || team.Channels[1].Members[1] != sheetMember || len(team.Channels[1].Senders) != 1 || team.Channels[0].Members[1] != "coder" {
 		t.Errorf("team %+v", team)
 	}
 	if _, moved := team.MemberPositions["sheet"]; !moved || len(team.MemberPositions) != 1 {
@@ -330,7 +330,7 @@ func TestRenameMovesAWorkflowBetweenGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	team := mustFind(t, c, "mid").Steps[0]
-	if team.Workflows[0] != "lib/sheets/sheet@v1" || team.Channels[1][1] != sheetMember {
+	if team.Workflows[0] != "lib/sheets/sheet@v1" || team.Channels[1].Members[1] != sheetMember {
 		t.Errorf("team %+v", team)
 	}
 	if _, ok := team.MemberPositions["sheet"]; !ok || len(team.MemberPositions) != 1 {
@@ -540,7 +540,7 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	}
 	// A temperature of 0 is set, so it is recorded.
 	data, _ := json.Marshal(coder)
-	if string(data) != `{"model":"first","effort":"low","temperature":0,"skills":{"git":"v3"},"tools":["factory/send_message"],"max_turns":11,"timeout_seconds":600,"skill_script_timeout_seconds":300}` {
+	if string(data) != `{"skills":{"git":"v3"},"temperature":0,"model":"first","effort":"low","tools":["factory/send_message"],"max_turns":11,"timeout_seconds":600,"skill_script_timeout_seconds":300}` {
 		t.Errorf("coder %s", data)
 	}
 	plain, err := agents.settings(ctx, "plain@v2")

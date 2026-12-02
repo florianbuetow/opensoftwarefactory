@@ -73,7 +73,7 @@ func newKubeClient(base, namespace string) (*kubeClient, error) {
 	return &kubeClient{
 		baseURL:   parsed,
 		namespace: namespace,
-		tokenFile: serviceAccountDir + "/token",
+		tokenFile: env("KUBERNETES_TOKEN_FILE", serviceAccountDir+"/token"),
 		http:      &http.Client{Timeout: 30 * time.Second, Transport: transport},
 	}, nil
 }

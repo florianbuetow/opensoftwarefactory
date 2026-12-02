@@ -93,6 +93,9 @@ func validate(d *Definition, limits *OperationalLimits) error {
 		if s.MaxAttempts < 0 {
 			return fmt.Errorf("workflow %q: step %q max_attempts must not be negative", d.Name, s.ID)
 		}
+		if s.StopOnExit && s.Service != DevPodService {
+			return fmt.Errorf("workflow %q: step %q sets stop_on_exit, which is only allowed on devpod steps", d.Name, s.ID)
+		}
 		if _, err := s.StartToCloseWithLimits(new(valueOrZero(limits))); err != nil {
 			return fmt.Errorf("workflow %q: %w", d.Name, err)
 		}
@@ -148,8 +151,11 @@ func validate(d *Definition, limits *OperationalLimits) error {
 				}
 			}
 		}
-		if s.Service != DevPodService && (s.Repository != "" || s.SourceBranch != "" || s.SourceCommit != "" || s.WorkBranch != "" || s.Name != "" || len(s.Protected) > 0 || len(s.Rules) > 0) {
-			return fmt.Errorf("workflow %q: step %q sets repository, source_branch, source_commit, work_branch, name, protected, or rules, which only a devpod step can have", d.Name, s.ID)
+		if s.Service != DevPodService && (s.Repository != "" || s.SourceBranch != "" || s.SourceCommit != "" || s.WorkBranch != "" || s.Name != "" || len(s.Protected) > 0 || len(s.Rules) > 0 || s.TimeoutSeconds != 0 || s.TimeoutMode != "" || s.ReadOnly || s.StopOnExit) {
+			return fmt.Errorf("workflow %q: step %q sets repository, source_branch, source_commit, work_branch, name, protected, rules, timeout_seconds, timeout_mode, read_only, or stop_on_exit, which only a devpod step can have", d.Name, s.ID)
+		}
+		if s.Service != TeamService && (s.Human || s.EntryChannel != "") {
+			return fmt.Errorf("workflow %q: step %q sets human or entry_channel, which only a team step can have", d.Name, s.ID)
 		}
 		if s.Service != CommandService && (s.Command != "" || s.AllowFailure) {
 			return fmt.Errorf("workflow %q: step %q sets command or allow_failure, which only a command step can have", d.Name, s.ID)
@@ -370,35 +376,56 @@ func validateGroups(d *Definition, maxLabel int) error {
 	return nil
 }
 
+func expandSampleEventTemplates(v string) string {
+	return strings.NewReplacer(
+		"{event.source_branch}", "main",
+		"{event.head_branch}", "feature",
+		"{event.base_branch}", "main",
+		"{event.pr_number}", "42",
+		"{event.head_sha}", "0123456",
+	).Replace(v)
+}
+
 // validateDevPod checks a devpod step: an optional repository with its source and work branches,
 // and well-formed name, protected paths, and rules.
 func validateDevPod(workflow string, s *Step) error {
 	if s.Repository == "" {
-		if s.SourceBranch != "" || s.SourceCommit != "" || s.WorkBranch != "" {
-			return fmt.Errorf("workflow %q: devpod step %q sets source_branch, source_commit, or work_branch without a repository", workflow, s.ID)
+		if s.SourceBranch != "" || s.SourceCommit != "" || s.WorkBranch != "" || s.ReadOnly {
+			return fmt.Errorf("workflow %q: devpod step %q sets source_branch, source_commit, work_branch, or read_only without a repository", workflow, s.ID)
 		}
 	} else {
-		if !repositoryPattern.MatchString(s.Repository) {
-			return fmt.Errorf("workflow %q: devpod step %q needs the repository it clones, such as claims-build", workflow, s.ID)
+		if s.Repository != "{event.repository}" && !repositoryPattern.MatchString(s.Repository) {
+			return fmt.Errorf("workflow %q: devpod step %q needs the repository it clones, such as claims-build or {event.repository}", workflow, s.ID)
 		}
-		if !branchPattern.MatchString(s.SourceBranch) {
-			return fmt.Errorf("workflow %q: devpod step %q needs a source_branch such as main", workflow, s.ID)
+		if !branchPattern.MatchString(expandSampleEventTemplates(s.SourceBranch)) {
+			return fmt.Errorf("workflow %q: devpod step %q needs a source_branch such as main or {event.source_branch}", workflow, s.ID)
 		}
-		if s.SourceCommit != "" && !commitHashPattern.MatchString(s.SourceCommit) {
+		if s.SourceCommit != "" && !commitHashPattern.MatchString(expandSampleEventTemplates(s.SourceCommit)) {
 			return fmt.Errorf("workflow %q: devpod step %q: source_commit %q must be a 7-64 character hexadecimal commit hash", workflow, s.ID, s.SourceCommit)
 		}
-		if !branchPattern.MatchString(WorkBranchName(s.WorkBranch, "00000000-0000-7000-8000-000000000000")) {
-			return fmt.Errorf("workflow %q: devpod step %q needs a work_branch such as agent/change-%s", workflow, s.ID, TraceIDPlaceholder)
+		if s.ReadOnly && s.WorkBranch == "" {
+			// Read-only pods default work_branch to source_branch when omitted.
+		} else {
+			sampleWork := expandSampleEventTemplates(WorkBranchName(s.WorkBranch, "00000000-0000-7000-8000-000000000000"))
+			if !branchPattern.MatchString(sampleWork) {
+				return fmt.Errorf("workflow %q: devpod step %q needs a work_branch such as agent/change-%s", workflow, s.ID, TraceIDPlaceholder)
+			}
 		}
-		if s.WorkBranch == s.SourceBranch {
+		if !s.ReadOnly && s.WorkBranch == s.SourceBranch {
 			return fmt.Errorf("workflow %q: devpod step %q: the work_branch must differ from the source_branch %q", workflow, s.ID, s.SourceBranch)
 		}
 	}
 	if s.Name != "" && !repositoryPattern.MatchString(s.Name) {
 		return fmt.Errorf("workflow %q: devpod step %q: name %q must be letters, digits, dots, dashes, and underscores", workflow, s.ID, s.Name)
 	}
-	if s.Agent != "" || len(s.Agents) > 0 || s.Question != "" || s.Activity != "" || s.Workflow != "" || len(s.Workflows) > 0 || len(s.Channels) > 0 || s.MaxTurns != 0 {
-		return fmt.Errorf("workflow %q: devpod step %q takes only repository, source_branch, source_commit, work_branch, name, protected, rules, depends_on, timeout, and max_attempts", workflow, s.ID)
+	if s.Agent != "" || len(s.Agents) > 0 || s.Question != "" || s.Activity != "" || s.Workflow != "" || len(s.Workflows) > 0 || len(s.Channels) > 0 || s.Human || s.EntryChannel != "" || s.MaxTurns != 0 {
+		return fmt.Errorf("workflow %q: devpod step %q takes only repository, source_branch, source_commit, work_branch, read_only, stop_on_exit, name, protected, rules, timeout_seconds, timeout_mode, depends_on, timeout, and max_attempts", workflow, s.ID)
+	}
+	if s.TimeoutSeconds < 0 {
+		return fmt.Errorf("workflow %q: devpod step %q: timeout_seconds must be 1 or more", workflow, s.ID)
+	}
+	if s.TimeoutMode != "" && s.TimeoutMode != "after_start" && s.TimeoutMode != "since_last_usage" {
+		return fmt.Errorf("workflow %q: devpod step %q: timeout_mode must be \"after_start\" or \"since_last_usage\"", workflow, s.ID)
 	}
 	for _, path := range s.Protected {
 		if strings.TrimSpace(path) == "" {
@@ -428,7 +455,7 @@ func validateNode(workflow string, s *Step) error {
 		return fmt.Errorf("workflow %q: %s step %q needs at least one source in depends_on", workflow, s.Service, s.ID)
 	}
 	if s.Agent != "" || len(s.Agents) > 0 || s.Question != "" || s.Timeout != "" || s.Activity != "" || s.Workflow != "" ||
-		len(s.Workflows) > 0 || len(s.Channels) > 0 || s.MaxTurns != 0 || len(s.MemberPositions) > 0 || s.OnReject != "" || s.MaxAttempts != 0 {
+		len(s.Workflows) > 0 || len(s.Channels) > 0 || s.Human || s.EntryChannel != "" || s.StopOnExit || s.MaxTurns != 0 || len(s.MemberPositions) > 0 || s.OnReject != "" || s.MaxAttempts != 0 {
 		return fmt.Errorf("workflow %q: %s step %q takes only depends_on, capacity or size, and input_timeout", workflow, s.Service, s.ID)
 	}
 	if s.InputTimeout < 0 {
@@ -480,6 +507,9 @@ func validateTeam(workflow string, s *Step) error {
 		if key == WorkflowSender {
 			return fmt.Errorf("workflow %q: team step %q has a member named %q, which is reserved", workflow, s.ID, m.Name)
 		}
+		if key == HumanMember && m.Kind != HumanMember {
+			return fmt.Errorf("workflow %q: team step %q has a member named %q, which is reserved for human: true", workflow, s.ID, m.Name)
+		}
 		if names[key] {
 			return fmt.Errorf("workflow %q: team step %q has two members named %q", workflow, s.ID, m.Name)
 		}
@@ -488,14 +518,16 @@ func validateTeam(workflow string, s *Step) error {
 		kinds[key] = m.Kind
 	}
 	channels := map[string]bool{}
-	for _, pair := range s.Channels {
-		if len(pair) < 2 || len(pair) > 3 || pair[0] == pair[1] {
-			return fmt.Errorf("workflow %q: team step %q: a channel connects exactly two different members", workflow, s.ID)
+	for _, spec := range s.Channels {
+		if tag := spec.TupleTag(); tag != "" {
+			return fmt.Errorf("workflow %q: team step %q: the third entry of a channel is %q (only the first member sends) or left out, not %q", workflow, s.ID, OneWay, tag)
 		}
-		if len(pair) == 3 && pair[2] != OneWay {
-			return fmt.Errorf("workflow %q: team step %q: the third entry of a channel is %q (only the first member sends) or left out, not %q", workflow, s.ID, OneWay, pair[2])
+		if len(spec.Members) < 2 {
+			return fmt.Errorf("workflow %q: team step %q: a channel connects two different members", workflow, s.ID)
 		}
-		for _, name := range pair[:2] {
+		seenInChannel := map[string]bool{}
+		allWorkflow := true
+		for _, name := range spec.Members {
 			member, known := exact[strings.ToLower(name)]
 			if !known {
 				return fmt.Errorf("workflow %q: team step %q has a channel to %q, which is not a member", workflow, s.ID, name)
@@ -503,15 +535,60 @@ func validateTeam(workflow string, s *Step) error {
 			if member != name {
 				return fmt.Errorf("workflow %q: team step %q has a channel to %q, but the member is named %q", workflow, s.ID, name, member)
 			}
+			if seenInChannel[member] {
+				if len(spec.Members) == 2 {
+					return fmt.Errorf("workflow %q: team step %q: a channel connects two different members", workflow, s.ID)
+				}
+				return fmt.Errorf("workflow %q: team step %q: channel lists member %q twice", workflow, s.ID, member)
+			}
+			seenInChannel[member] = true
+			if kinds[strings.ToLower(member)] != WorkflowMember {
+				allWorkflow = false
+			}
 		}
-		if kinds[strings.ToLower(pair[0])] == WorkflowMember && kinds[strings.ToLower(pair[1])] == WorkflowMember {
-			return fmt.Errorf("workflow %q: team step %q: a channel cannot connect workflow members %q and %q", workflow, s.ID, pair[0], pair[1])
+		if allWorkflow {
+			if len(spec.Members) == 2 {
+				return fmt.Errorf("workflow %q: team step %q: a channel cannot connect workflow members %q and %q", workflow, s.ID, spec.Members[0], spec.Members[1])
+			}
+			return fmt.Errorf("workflow %q: team step %q: a channel cannot connect only workflow members", workflow, s.ID)
 		}
-		id := ChannelID(pair[0], pair[1])
+		for _, sender := range spec.Senders {
+			if !seenInChannel[sender] {
+				return fmt.Errorf("workflow %q: team step %q: channel sender %q is not a member of that channel", workflow, s.ID, sender)
+			}
+		}
+		id := spec.ID
+		if id == "" {
+			if len(spec.Members) > 2 {
+				return fmt.Errorf("workflow %q: team step %q: a group channel with more than two members requires an id", workflow, s.ID)
+			}
+			id = ChannelID(spec.Members[0], spec.Members[1])
+		} else if !namePattern.MatchString(id) {
+			return fmt.Errorf("workflow %q: team step %q: invalid channel id %q", workflow, s.ID, id)
+		}
 		if channels[id] {
-			return fmt.Errorf("workflow %q: team step %q lists the channel between %q and %q twice", workflow, s.ID, pair[0], pair[1])
+			if len(spec.Members) == 2 && spec.ID == "" {
+				return fmt.Errorf("workflow %q: team step %q lists the channel between %q and %q twice", workflow, s.ID, spec.Members[0], spec.Members[1])
+			}
+			return fmt.Errorf("workflow %q: team step %q lists channel %q twice", workflow, s.ID, id)
 		}
 		channels[id] = true
+	}
+	if s.EntryChannel != "" {
+		var found *TeamChannel
+		for _, ch := range s.TeamChannels() {
+			if ch.ID == s.EntryChannel {
+				c := ch
+				found = &c
+				break
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("workflow %q: team step %q entry_channel %q is not a declared channel", workflow, s.ID, s.EntryChannel)
+		}
+		if s.Human && !contains(found.Members, HumanMember) {
+			return fmt.Errorf("workflow %q: team step %q entry_channel %q must include %q when human is enabled", workflow, s.ID, s.EntryChannel, HumanMember)
+		}
 	}
 	return nil
 }

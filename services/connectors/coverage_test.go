@@ -869,7 +869,7 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 
 	s, _ := newIntakeService(t, blobs, js, "")
 	s.loadUntilDone(t.Context())
-	s.seedUntilDone(t.Context(), []repository{{Name: "demo", Kind: kindPlain, URL: "http://git:8080/demo.git", DefaultBranch: "main", IdleMinutes: 30, Credential: credentialNone}})
+	s.seedUntilDone(t.Context(), []repository{{Name: "demo", Kind: kindPlain, URL: "http://git:8080/demo.git", DefaultBranch: "main", TimeoutSeconds: 1800, TimeoutMode: timeoutModeSinceLastUsage, Credential: credentialNone}})
 
 	// Repository URL helpers
 	if h, p, err := repositoryHost("git@github.com:org/repo.git"); err != nil || h != "github.com" || p != "22" {

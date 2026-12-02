@@ -4,4 +4,15 @@ event_viewer:
 devpod:
   work_port: 8080
   helper_port: 8081
-  idle_minutes: 30
+  default_timeout_seconds: 1800
+  default_timeout_mode: since_last_usage
+github:
+  poll_interval_seconds: 60
+  api_timeout_seconds: 30
+  token_refresh_skew_seconds: 300
+  sync_lookback_seconds: 300
+  intent_ttl_seconds: 600
+  mention_handle: "@factory"
+  max_active_intents: 1000
+  max_upload_pack_probe_bytes: 262144
+  max_mcp_body_bytes: 8388608

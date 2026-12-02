@@ -54,7 +54,7 @@ func TestMigrateGroupsNamesAndRewritesReferences(t *testing.T) {
 		t.Errorf("references %q %q", team.Workflows[0], nested.Workflow)
 	}
 	// Members keep the last segment of their name, so channels and positions stay.
-	if _, ok := team.MemberPositions["EGM-intake"]; team.Channels[0][1] != "EGM-intake" || !ok {
+	if _, ok := team.MemberPositions["EGM-intake"]; team.Channels[0].Members[1] != "EGM-intake" || !ok {
 		t.Errorf("team %+v", team)
 	}
 }

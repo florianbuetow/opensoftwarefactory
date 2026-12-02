@@ -8,16 +8,22 @@
 
 const IntakeLogic = (() => {
   const OUTCOMES = [["completed", "Completed"], ["failed", "Failed"], ["cancelled", "Cancelled"], ["blocked", "Blocked"], ["terminated", "Terminated"], ["timed_out", "Timed out"]];
-  // The input connectors a trigger can listen to. Only the factory's own event feed exists so
-  // far; the others are listed so that the choice is visible, and cannot be chosen yet.
+  const GITHUB_EVENTS = [
+    ["mention.factory", "@factory mention"], ["issue.opened", "Issue opened"], ["issue.labeled", "Issue labeled"],
+    ["comment.created", "Comment created"], ["pr.opened", "PR opened"], ["pr.synchronized", "PR synchronized"],
+    ["pr.review_requested", "PR review requested"], ["pr.merged", "PR merged"], ["push", "Push"],
+    ["check_run.completed", "Check run completed"],
+  ];
   const SOURCES = [
     { id: "factory", name: "Factory events", tip: "Runs of the factory's workflows, as they end", available: true },
+    { id: "github", name: "GitHub events", tip: "Issues, pull requests, mentions, pushes, and checks from connected repositories", available: true },
     { id: "slack", name: "Slack", tip: "Not available yet", available: false },
     { id: "linear", name: "Linear", tip: "Not available yet", available: false },
     { id: "jira", name: "Jira", tip: "Not available yet", available: false },
   ];
   const sourceName = (id) => SOURCES.find((s) => s.id === id)?.name || String(id || "");
   const list = (value) => (Array.isArray(value) ? value.filter((x) => typeof x === "string" && x) : []);
+  const csv = (value) => String(value || "").split(",").map((x) => x.trim()).filter(Boolean);
 
   // triggers reads GET /api/connectors/intake/bindings: an array (or { bindings: [...] }) of
   //   { id, name, source, workflow, workflow_version, source_workflows, outcomes, enabled, revision }
@@ -43,24 +49,47 @@ const IntakeLogic = (() => {
   const draft = (t = {}) => ({
     name: t.name || "", sources: list(t.source_workflows), outcomes: list(t.outcomes),
     workflow: t.workflow || "", version: Number(t.workflow_version) || 0, enabled: !!t.enabled,
+    ghRepos: list(t.github?.repositories), ghEvents: list(t.github?.event_types),
+    ghLabels: list(t.github?.labels).join(", "), ghBranches: list(t.github?.branches).join(", "),
+    ghMention: typeof t.github?.mention_handle === "string" ? t.github.mention_handle : "",
+    ghIgnoreBots: t.github?.ignore_bots !== false, ghIgnoreDrafts: t.github?.ignore_drafts !== false,
   });
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   // problems says what Save would be refused for, one sentence each; empty when fine.
-  function problems(d) {
+  function problems(d, source = "factory") {
     const out = [];
     if (!d.name.trim()) out.push("Enter a name.");
-    if (!d.sources.length) out.push("Choose a source workflow.");
-    if (!d.outcomes.length) out.push("Choose an outcome.");
+    if (source === "github") {
+      if (!d.ghRepos.length) out.push("Choose a GitHub repository.");
+      if (!d.ghEvents.length) out.push("Choose a GitHub event.");
+    } else {
+      if (!d.sources.length) out.push("Choose a source workflow.");
+      if (!d.outcomes.length) out.push("Choose an outcome.");
+    }
     if (!d.workflow || !d.version) out.push("Choose the workflow to start.");
     return out;
   }
 
   // body is what PUT /api/connectors/intake/bindings/<id> takes.
-  const body = (t, d) => ({
-    ...t, name: d.name.trim(), source: t.source || "factory", workflow: d.workflow, workflow_version: d.version,
-    source_workflows: d.sources, outcomes: d.outcomes, enabled: d.enabled,
-  });
+  function body(t, d) {
+    const source = t.source || "factory";
+    if (source === "github") {
+      const gh = {
+        repositories: d.ghRepos, event_types: d.ghEvents,
+        ignore_bots: !!d.ghIgnoreBots, ignore_drafts: !!d.ghIgnoreDrafts,
+      };
+      const labels = csv(d.ghLabels), branches = csv(d.ghBranches), mention = String(d.ghMention || "").trim();
+      if (labels.length) gh.labels = labels;
+      if (branches.length) gh.branches = branches;
+      if (mention) gh.mention_handle = mention;
+      return { ...t, name: d.name.trim(), source, workflow: d.workflow, workflow_version: d.version, github: gh, enabled: d.enabled };
+    }
+    return {
+      ...t, name: d.name.trim(), source, workflow: d.workflow, workflow_version: d.version,
+      source_workflows: d.sources, outcomes: d.outcomes, enabled: d.enabled,
+    };
+  }
 
   // chosen is the text of a multi-select: the one choice by its name, more as a count.
   function chosen(values, label, noun, none, options = []) {
@@ -77,7 +106,7 @@ const IntakeLogic = (() => {
     return { pending: pending ? `${pending} event${pending === 1 ? "" : "s"} waiting` : "", accepted, error: status.last_error || "" };
   }
 
-  return { OUTCOMES, SOURCES, sourceName, triggers, workflows, draft, same, problems, body, chosen, statusParts };
+  return { OUTCOMES, GITHUB_EVENTS, SOURCES, sourceName, triggers, workflows, draft, same, problems, body, chosen, statusParts };
 })();
 
 // ---- Intake page ----
@@ -89,12 +118,13 @@ const IntakeLogic = (() => {
   const SELECTED_KEY = "factory.intake.selected";
   // current is the trigger being edited (a stored one, or a new one without a revision);
   // form is its draft and stored is what the draft started from.
-  const state = { items: [], flows: [], current: null, form: null, stored: null, status: null, loaded: false, error: "", active: false, request: 0, saving: false, problems: [] };
+  const state = { items: [], flows: [], repos: [], current: null, form: null, stored: null, status: null, loaded: false, error: "", active: false, request: 0, saving: false, problems: [] };
   const rows = $("intake-list"), main = $("intake-main");
 
   const nameOf = (t) => t.name || "New trigger";
   const dirty = () => !!state.current && !L.same(state.form, state.stored);
   const outcomeWord = (value) => (L.OUTCOMES.find(([v]) => v === value) || [])[1] || value;
+  const ghEventWord = (value) => (L.GITHUB_EVENTS.find(([v]) => v === value) || [])[1] || value;
   const remember = (id) => { try { localStorage.setItem(SELECTED_KEY, id); } catch { /* storage unavailable */ } };
   const remembered = () => { try { return localStorage.getItem(SELECTED_KEY) || ""; } catch { return ""; } };
 
@@ -182,6 +212,19 @@ const IntakeLogic = (() => {
     const name = h("input", { id: "intake-name", value: d.name, placeholder: "Not set" });
     name.style.minWidth = "200px";
     name.oninput = () => { d.name = name.value; fitWidth(name); sync(); };
+    const isGitHub = (t.source || "factory") === "github";
+    const ghRepos = picker("intake-gh-repos", d.ghRepos, state.repos, (v) => v, "repositories", "No repositories", (next) => { d.ghRepos = next; });
+    const ghEvents = picker("intake-gh-events", d.ghEvents, L.GITHUB_EVENTS.map(([v]) => v), ghEventWord, "events", "No events", (next) => { d.ghEvents = next; });
+    const ghLabels = h("input", { id: "intake-gh-labels", value: d.ghLabels, placeholder: "Any labels (comma-separated)" });
+    ghLabels.oninput = () => { d.ghLabels = ghLabels.value; sync(); };
+    const ghBranches = h("input", { id: "intake-gh-branches", value: d.ghBranches, placeholder: "Any branches (comma-separated)" });
+    ghBranches.oninput = () => { d.ghBranches = ghBranches.value; sync(); };
+    const ghMention = h("input", { id: "intake-gh-mention", value: d.ghMention, placeholder: "@factory" });
+    ghMention.oninput = () => { d.ghMention = ghMention.value; sync(); };
+    const ghIgnoreBots = h("input", { id: "intake-gh-bots", type: "checkbox", checked: d.ghIgnoreBots });
+    ghIgnoreBots.onchange = () => { d.ghIgnoreBots = ghIgnoreBots.checked; sync(); };
+    const ghIgnoreDrafts = h("input", { id: "intake-gh-drafts", type: "checkbox", checked: d.ghIgnoreDrafts });
+    ghIgnoreDrafts.onchange = () => { d.ghIgnoreDrafts = ghIgnoreDrafts.checked; sync(); };
     const sources = picker("intake-sources", d.sources, names.filter((value) => value !== d.workflow), titleCase, "workflows", "No workflows", (next) => { d.sources = next; });
     const outcomes = picker("intake-outcomes", d.outcomes, L.OUTCOMES.map(([v]) => v), outcomeWord, "outcomes", "No outcomes", (next) => { d.outcomes = next; });
     const gone = d.workflow && !names.includes(d.workflow);
@@ -206,13 +249,31 @@ const IntakeLogic = (() => {
     enabled.onchange = () => { d.enabled = enabled.checked; sync(); };
     const cancel = h("button", { type: "button", id: "intake-cancel", onclick: discard }, "Cancel");
     const save = h("button", { type: "submit", id: "intake-save", className: "primary" }, "Save");
+    const filterFields = isGitHub
+      ? [
+          field("Repositories", ghRepos, "Connected GitHub repositories to watch"),
+          field("GitHub events", ghEvents, "Normalized GitHub events that start the workflow"),
+          field("Labels", ghLabels, "Optional comma-separated issue or pull request labels"),
+          field("Branches", ghBranches, "Optional comma-separated target or source branches"),
+          field("Mention handle", ghMention, "Handle matched for mention.factory events (default @factory)"),
+        ]
+      : [
+          field("Source workflows", sources, "A matching run starts the selected workflow; that destination is excluded to prevent self-triggering"),
+          field("Outcomes", outcomes, "The ways a source run can end that start the workflow"),
+        ];
+    const extraChecks = isGitHub
+      ? [
+          h("div", { className: "field check-field" }, h("label", { htmlFor: ghIgnoreBots.id, title: "Skip automated bot accounts" }, ghIgnoreBots, "Ignore bots")),
+          h("div", { className: "field check-field" }, h("label", { htmlFor: ghIgnoreDrafts.id, title: "Skip draft pull requests" }, ghIgnoreDrafts, "Ignore drafts")),
+        ]
+      : [];
     const form = h("form", { className: "step-form intake-form", noValidate: true, onsubmit: (ev) => { ev.preventDefault(); store(); } },
       h("div", { className: "field-row" },
         field("Name", name),
-        field("Source workflows", sources, "A matching run starts the selected workflow; that destination is excluded to prevent self-triggering"),
-        field("Outcomes", outcomes, "The ways a source run can end that start the workflow"),
+        ...filterFields,
         field("Starts workflow", workflow, "The workflow a matching event starts"),
         field("Version", version, "The version that is started; it stays pinned when newer versions are saved"),
+        ...extraChecks,
         h("div", { className: "field check-field" },
           h("label", { htmlFor: enabled.id, title: "Unticked, the trigger starts nothing and its events are kept; ticked again, it catches up on the events kept since" }, enabled, "Enabled"))),
       h("div", { className: "intake-problems error-text", id: "intake-problems", role: "alert" }),
@@ -227,7 +288,7 @@ const IntakeLogic = (() => {
   function sync() {
     const box = $("intake-problems"), save = $("intake-save"), cancel = $("intake-cancel");
     if (!box) return;
-    if (state.problems.length) state.problems = L.problems(state.form); // a fixed field clears its sentence
+    if (state.problems.length) state.problems = L.problems(state.form, state.current?.source || "factory"); // a fixed field clears its sentence
     box.replaceChildren(...state.problems.map((text) => h("p", {}, text)));
     const edited = dirty();
     save.disabled = !edited || state.saving;
@@ -306,7 +367,7 @@ const IntakeLogic = (() => {
 
   async function store() {
     if (state.saving || !state.current || !dirty()) return;
-    state.problems = L.problems(state.form);
+    state.problems = L.problems(state.form, state.current?.source || "factory");
     if (state.problems.length) { sync(); return; }
     const value = L.body(state.current, state.form);
     state.saving = true; sync();
@@ -340,9 +401,14 @@ const IntakeLogic = (() => {
   async function load(want = "") {
     const request = ++state.request;
     try {
-      const [bindings, flows] = await Promise.all([api("GET", API), api("GET", "/api/orchestrator/workflows")]);
+      const [bindings, flows, repos] = await Promise.all([
+        api("GET", API),
+        api("GET", "/api/orchestrator/workflows"),
+        api("GET", "/api/connectors/git/repositories").catch(() => []),
+      ]);
       if (!state.active || request !== state.request) return;
-      state.items = L.triggers(bindings); state.flows = L.workflows(flows); state.error = ""; state.loaded = true;
+      const ghRepos = (Array.isArray(repos) ? repos : repos?.repositories || []).filter((r) => r?.kind === "github" && r.name).map((r) => r.name).sort();
+      state.items = L.triggers(bindings); state.flows = L.workflows(flows); state.repos = ghRepos; state.error = ""; state.loaded = true;
     } catch (error) {
       if (!state.active || request !== state.request) return;
       state.error = `Cannot load the event triggers: ${error.message}`; state.loaded = true;

@@ -322,10 +322,9 @@ func TestTeamTurnRecordsModelSettingsAndEvents(t *testing.T) {
 	checkEventFields(t, storedObject(t, f, teamMemberID))
 
 	// A later turn adds its events to the stored ones.
-	f.blobs[teamPath+"/channels/coder--lead/coder.json"] = []byte(`{"messages":[
-		{"seq":1,"text":"wrote parser.py","sent":"2026-01-02T03:04:09.000000Z"},
-		{"seq":2,"text":"fixed it","sent":"2026-01-02T03:05:00.000000Z"}]}`)
-	if res, err := f.svc.TeamTurn(context.Background(), leadTurn()); err != nil || res.ModelCalls != 1 {
+	req2 := leadTurn()
+	req2.Messages = []teamTurnMessage{{Seq: 2, Channel: coderLeadChannel, From: "coder", Text: "fixed it", Sent: "2026-01-02T03:05:00.000000Z"}}
+	if res, err := f.svc.TeamTurn(context.Background(), req2); err != nil || res.ModelCalls != 1 {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
 	log, _ = storedMember(t, f, teamMemberID)

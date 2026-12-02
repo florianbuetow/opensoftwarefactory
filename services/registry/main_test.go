@@ -808,3 +808,24 @@ func testRegistryLimits(t *testing.T) registryLimits {
 	}
 	return l
 }
+
+func TestAgentRegistryValidatesPingSettings(t *testing.T) {
+	srv, _ := newTestRegistry(t, "")
+	valid := `{"files":{"systemprompt.md":"Monitor pod.","agent.json":{"unpack_inputs":true,"timeout_seconds":60,"ping_interval_seconds":120,"ping_mode":"fixed","ping_prompt":"Check build status"}}}`
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/watcher?create=true", valid, nil); code != http.StatusCreated {
+		t.Fatalf("valid fixed ping = %d %s", code, response)
+	}
+	afterAct := `{"files":{"systemprompt.md":"Monitor pod.","agent.json":{"unpack_inputs":true,"timeout_seconds":60,"ping_interval_seconds":60,"ping_mode":"after_activity","ping_prompt":"Ping!"}}}`
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/watcher2?create=true", afterAct, nil); code != http.StatusCreated {
+		t.Fatalf("valid after_activity ping = %d %s", code, response)
+	}
+	for i, bad := range []string{
+		`{"files":{"systemprompt.md":"x","agent.json":{"unpack_inputs":true,"timeout_seconds":60,"ping_interval_seconds":-1,"ping_prompt":"x"}}}`,
+		`{"files":{"systemprompt.md":"x","agent.json":{"unpack_inputs":true,"timeout_seconds":60,"ping_interval_seconds":60}}}`,
+		`{"files":{"systemprompt.md":"x","agent.json":{"unpack_inputs":true,"timeout_seconds":60,"ping_interval_seconds":60,"ping_mode":"cron","ping_prompt":"x"}}}`,
+	} {
+		if code, response := call(t, http.MethodPost, srv.URL+"/agents/bad-watcher-"+strconv.Itoa(i)+"?create=true", bad, nil); code != http.StatusUnprocessableEntity {
+			t.Fatalf("bad ping %s -> code=%d %s, want 422", bad, code, response)
+		}
+	}
+}

@@ -39,8 +39,12 @@ func bindingMatches(binding *IntakeBinding, event *factoryEvent) bool {
 }
 
 func (s *service) submitBinding(ctx context.Context, binding *IntakeBinding, event *factoryEvent, raw []byte) (err error) {
+	return s.submitBindingEvent(ctx, binding, event.ID, raw)
+}
+
+func (s *service) submitBindingEvent(ctx context.Context, binding *IntakeBinding, eventID string, raw []byte) (err error) {
 	request := map[string]any{
-		"binding_id": binding.ID, "event_id": event.ID, "workflow": binding.Workflow, "workflow_version": binding.WorkflowVersion,
+		"binding_id": binding.ID, "event_id": eventID, "workflow": binding.Workflow, "workflow_version": binding.WorkflowVersion,
 		"event": json.RawMessage(raw), "binding_revision": binding.Revision, "binding": binding,
 	}
 	body, _ := json.Marshal(request)

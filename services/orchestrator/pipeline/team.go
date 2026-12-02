@@ -172,6 +172,7 @@ const TeamTurnActivity = "TeamTurn"
 const (
 	OpenTeamActivity        = "OpenTeam"
 	TeamStateActivity       = "TeamState"
+	PrepareTeamTurnActivity = "PrepareTeamTurn"
 	TeamTaskActivity        = "TeamTask"
 	PostTeamMessageActivity = "PostTeamMessage"
 	WriteTeamOutputActivity = "WriteTeamOutput"
@@ -203,36 +204,48 @@ type TeamMember struct {
 // OneWay is the optional third entry of a channel in a team step: only the first member sends.
 const OneWay = "one-way"
 
-// TeamChannel is a stored chat between exactly two members. From names the only member that
-// may send on a one-way channel; it is empty when both may send.
+// TeamChannel is a stored chat between two or more members. Senders lists the members allowed
+// to post on the channel; when empty (and From is empty), every member may send. From is kept
+// for two-member one-way compatibility.
 type TeamChannel struct {
 	ID      string   `json:"id"`
 	From    string   `json:"from,omitempty"`
+	Senders []string `json:"senders,omitempty"`
 	Members []string `json:"members"`
 }
 
+const pingModeFixed = "fixed"
+
 // sends reports whether the member may send on the channel.
-func (c TeamChannel) sends(member string) bool {
+func (c *TeamChannel) sends(member string) bool {
+	if !contains(c.Members, member) {
+		return false
+	}
+	if len(c.Senders) > 0 {
+		return contains(c.Senders, member)
+	}
 	return c.From == "" || c.From == member
 }
 
 // TeamManifest is stored as <team>/team.json.
 type TeamManifest struct {
-	Lead    string       `json:"lead"`
-	Members []TeamMember `json:"members"`
-	TraceID string       `json:"trace_id"`
-	StepID  string       `json:"step_id"`
+	Lead         string `json:"lead"`
+	EntryChannel string `json:"entry_channel,omitempty"`
+	TraceID      string `json:"trace_id"`
+	StepID       string `json:"step_id"`
 	// Run marks the run of the team step that last opened the team; Round counts those runs.
 	Run      string        `json:"run"`
+	Members  []TeamMember  `json:"members"`
 	Channels []TeamChannel `json:"channels"`
 	Round    int           `json:"round"`
+	Human    bool          `json:"human,omitempty"`
 }
 
 // TeamMessage is one message of a queue; Seq counts from 1 per queue.
 type TeamMessage struct {
 	Text string `json:"text"`
 	Sent string `json:"sent"`
-	Seq  int    `json:"seq"`
+	Seq  uint64 `json:"seq"`
 }
 
 // TeamQueue is stored as <team>/channels/<channel-id>/<sender>.json: the messages one member
@@ -250,28 +263,14 @@ type TeamQueue struct {
 // of the two queues of a channel also order as text.
 const sentLayout = "2006-01-02T15:04:05.000000Z07:00"
 
-// queueID names the queue of a sender in a channel.
-func queueID(team, channel, sender string) string {
-	return team + "/channels/" + channel + "/" + sender + ".json"
-}
-
 // other returns the member on the other end of a channel.
-func (c TeamChannel) other(member string) string {
+func (c *TeamChannel) other(member string) string {
 	for _, name := range c.Members {
 		if name != member {
 			return name
 		}
 	}
 	return member
-}
-
-// teamMemberFile is <team>/members/<name>.json. The agent service owns the files of agent
-// members; the orchestrator writes only those of workflow members.
-type teamMemberFile struct {
-	Member   string            `json:"member"`
-	Agent    string            `json:"agent"`
-	Read     map[string]int    `json:"read"`
-	Messages []json.RawMessage `json:"messages"`
 }
 
 // TeamFinished is stored as <team>/finished.json by the finish_team tool.
@@ -332,15 +331,20 @@ type TeamInput struct {
 // TeamTurnRequest is the input of the agent service's TeamTurn activity. DevPod is the ID of
 // the run's dev pod, empty when the run has none.
 type TeamTurnRequest struct {
-	TraceID                   string            `json:"trace_id"`
-	StepID                    string            `json:"step_id"`
-	Team                      string            `json:"team"`
-	Member                    string            `json:"member"`
-	Agent                     string            `json:"agent"`
-	Skills                    map[string]string `json:"skills,omitempty"`
-	DevPod                    string            `json:"dev_pod,omitempty"`
-	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
-	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+	Skills                    map[string]string    `json:"skills,omitempty"`
+	TraceID                   string               `json:"trace_id"`
+	StepID                    string               `json:"step_id"`
+	Team                      string               `json:"team"`
+	Member                    string               `json:"member"`
+	Agent                     string               `json:"agent"`
+	DevPod                    string               `json:"dev_pod,omitempty"`
+	Ping                      string               `json:"ping,omitempty"`
+	ShutdownMarker            string               `json:"shutdown_marker,omitempty"`
+	Messages                  []TeamTurnMessage    `json:"messages,omitempty"`
+	Comms                     []TeamChannelSummary `json:"comms,omitempty"`
+	TimeoutSeconds            int                  `json:"timeout_seconds,omitempty"`
+	SkillScriptTimeoutSeconds int                  `json:"skill_script_timeout_seconds,omitempty"`
+	PullEnabled               bool                 `json:"pull_enabled,omitempty"`
 }
 
 // turnOutcome is what the team loop reads from a finished turn: the reason when the member
@@ -383,7 +387,8 @@ func LeadChannelID(lead string) string {
 }
 
 // TeamMembers returns the members of a team step: the lead agent first, then the other
-// agents, then the workflows. Descriptions are filled in when the team is opened.
+// agents, then the workflows, and finally human when enabled. Descriptions are filled in when
+// the team is opened.
 func (s *Step) TeamMembers() []TeamMember {
 	members := []TeamMember{{Name: MemberName(s.Agent), Kind: AgentMember, Ref: s.Agent}}
 	for _, agent := range s.Agents {
@@ -392,33 +397,43 @@ func (s *Step) TeamMembers() []TeamMember {
 	for _, name := range s.Workflows {
 		members = append(members, TeamMember{Name: MemberName(name), Kind: WorkflowMember, Ref: name})
 	}
+	if s.Human {
+		members = append(members, TeamMember{Name: HumanMember, Kind: HumanMember, Ref: HumanMember, Description: "Human participant in the team conversation."})
+	}
 	return members
 }
 
 // TeamChannels returns the channels between the members of a team step. With no channels
 // configured the lead has a channel to every other member.
 func (s *Step) TeamChannels() []TeamChannel {
-	var pairs [][]string
-	if len(s.Channels) == 0 {
+	specs := s.Channels
+	if len(specs) == 0 {
 		members := s.TeamMembers()
+		specs = make([]ChannelSpec, 0, max(len(members)-1, 0))
 		for _, m := range members[1:] {
-			pairs = append(pairs, []string{members[0].Name, m.Name})
+			specs = append(specs, ChannelSpec{Members: []string{members[0].Name, m.Name}})
 		}
-	} else {
-		pairs = s.Channels
 	}
-	channels := make([]TeamChannel, 0, len(pairs))
-	for _, pair := range pairs {
-		if len(pair) < 2 {
+	channels := make([]TeamChannel, 0, len(specs))
+	for _, spec := range specs {
+		if len(spec.Members) < 2 {
 			continue
 		}
-		a, b := pair[0], pair[1]
-		if b < a {
-			a, b = b, a
+		var channel TeamChannel
+		if spec.ID == "" && len(spec.Members) == 2 {
+			a, b := spec.Members[0], spec.Members[1]
+			if b < a {
+				a, b = b, a
+			}
+			channel = TeamChannel{ID: ChannelID(a, b), Members: []string{a, b}}
+		} else {
+			channel = TeamChannel{ID: spec.ID, Members: append([]string(nil), spec.Members...)}
 		}
-		channel := TeamChannel{ID: ChannelID(a, b), Members: []string{a, b}}
-		if len(pair) > 2 && pair[2] == OneWay {
-			channel.From = pair[0]
+		if len(spec.Senders) > 0 {
+			channel.Senders = append([]string(nil), spec.Senders...)
+			if len(channel.Members) == 2 && len(channel.Senders) == 1 {
+				channel.From = channel.Senders[0]
+			}
 		}
 		channels = append(channels, channel)
 	}
@@ -589,9 +604,105 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 		return StepResult{}, err
 	}
 
+	ctx, cancelTurns := workflow.WithCancel(ctx)
+	defer cancelTurns()
 	selector := workflow.NewSelector(ctx)
+	msgCh := workflow.GetSignalChannel(ctx, TeamMessageSignal)
+	selector.AddReceive(msgCh, func(c workflow.ReceiveChannel, _ bool) {
+		var sig any
+		for c.ReceiveAsync(&sig) {
+		}
+	})
+	coopShutdown := false
+	coopWrapSent := false
+	forceShutdown := false
 	running := map[string]bool{}
 	agentSettings := map[string]AgentExecutionSettings{}
+	if in.ResolveAgentSettings {
+		for _, m := range in.Step.TeamMembers() {
+			if m.Kind != AgentMember {
+				continue
+			}
+			if _, loaded := agentSettings[m.Ref]; !loaded {
+				var settings AgentExecutionSettings
+				if err := workflow.ExecuteActivity(ownCtx, ResolveAgentSettingsActivity, ResolveAgentSettingsRequest{Agent: m.Ref}).Get(ctx, &settings); err != nil {
+					return StepResult{}, fmt.Errorf("team member %q failed to load agent %q: %w", m.Name, m.Ref, err)
+				}
+				agentSettings[m.Ref] = settings
+			}
+		}
+	}
+	pullMembers := map[string]bool{}
+	duePing := map[string]bool{}
+	pingTimers := map[string]workflow.CancelFunc{}
+	pingSeq := map[string]uint64{}
+	var cancelAllPings func()
+	cancelPing := func(name string) {
+		pingSeq[name]++
+		if cancel, ok := pingTimers[name]; ok {
+			cancel()
+			delete(pingTimers, name)
+		}
+	}
+	cancelAllPings = func() {
+		for name := range pingTimers {
+			cancelPing(name)
+		}
+	}
+	shutdownCh := workflow.GetSignalChannel(ctx, ShutdownSignal)
+	selector.AddReceive(shutdownCh, func(c workflow.ReceiveChannel, _ bool) {
+		var sd ShutdownRequest
+		c.Receive(ctx, &sd)
+		mode := sd.Mode
+		if mode == "" {
+			mode = ShutdownCooperative
+		}
+		cancelAllPings()
+		duePing = map[string]bool{}
+		if mode == ShutdownForced {
+			forceShutdown = true
+			cancelTurns()
+			return
+		}
+		coopShutdown = true
+	})
+	var schedulePing func(name string, settings AgentExecutionSettings)
+	schedulePing = func(name string, settings AgentExecutionSettings) {
+		if settings.PingIntervalSeconds <= 0 {
+			return
+		}
+		cancelPing(name)
+		pingSeq[name]++
+		seq := pingSeq[name]
+		tCtx, cancel := workflow.WithCancel(ctx)
+		pingTimers[name] = cancel
+		timer := workflow.NewTimer(tCtx, time.Duration(settings.PingIntervalSeconds)*time.Second)
+		selector.AddFuture(timer, func(f workflow.Future) {
+			if pingSeq[name] != seq {
+				return
+			}
+			delete(pingTimers, name)
+			if f.Get(tCtx, nil) != nil {
+				return
+			}
+			duePing[name] = true
+			if settings.PingMode == pingModeFixed {
+				schedulePing(name, settings)
+			}
+		})
+	}
+	for _, m := range in.Step.TeamMembers() {
+		if m.Kind != AgentMember {
+			continue
+		}
+		settings := agentSettings[m.Ref]
+		if settings.HasPullMessages() {
+			pullMembers[m.Name] = true
+		}
+		if settings.PingIntervalSeconds > 0 {
+			schedulePing(m.Name, settings)
+		}
+	}
 	runs := map[string]int{}
 	turns := 0
 	nudges := 0
@@ -602,24 +713,94 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 		pod = in.DevPod.ID
 	}
 	for {
+		if forceShutdown {
+			cancelAllPings()
+			return StepResult{}, workflow.ErrCanceled
+		}
 		var state TeamStateResult
-		if err := workflow.ExecuteActivity(ownCtx, TeamStateActivity, TeamStateRequest{Team: in.Team}).Get(ctx, &state); err != nil {
+		if err := workflow.ExecuteActivity(ownCtx, TeamStateActivity, TeamStateRequest{Team: in.Team, PullMembers: pullMembers}).Get(ctx, &state); err != nil {
+			cancelAllPings()
 			return StepResult{}, err
 		}
-		if state.Finished {
+		switch {
+		case state.Finished || (coopShutdown && coopWrapSent && len(running) == 0):
+			cancelAllPings()
 			if len(running) == 0 {
 				var out StepResult
-				write := WriteTeamOutputRequest{TraceID: in.TraceID, Step: in.Step.ID, Team: in.Team, Artifact: in.Artifact}
+				write := WriteTeamOutputRequest{TraceID: in.TraceID, Step: in.Step.ID, Team: in.Team, Artifact: in.Artifact, Cooperative: coopShutdown}
 				err := workflow.ExecuteActivity(ownCtx, WriteTeamOutputActivity, write).Get(ctx, &out)
 				return out, err
 			}
-		} else {
-			for _, name := range state.Unread {
+		case coopShutdown:
+			if len(running) == 0 && !coopWrapSent {
+				coopWrapSent = true
+				member, known := members[lead]
+				if known && member.Kind == AgentMember {
+					turns++
+					running[lead] = true
+					settings := agentSettings[member.Ref]
+					memberTimeout := limits.TurnTimeout
+					reqTimeout := settings.TimeoutSeconds
+					if in.ResolveAgentSettings && settings.TimeoutSeconds > 0 {
+						memberTimeout = time.Duration(settings.TimeoutSeconds)*time.Second + time.Minute
+					}
+					if stepCap > 0 && stepCap < memberTimeout {
+						memberTimeout = stepCap
+						if secs := int(stepCap / time.Second); secs > 0 && (reqTimeout <= 0 || secs < reqTimeout) {
+							reqTimeout = secs
+						}
+					}
+					memberCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+						TaskQueue:           AgentService,
+						StartToCloseTimeout: memberTimeout,
+						HeartbeatTimeout:    30 * time.Second,
+						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+					})
+					turn := startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
+						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: lead, Agent: member.Ref,
+						Skills: settings.Skills, DevPod: pod, TimeoutSeconds: reqTimeout,
+						SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+						PullEnabled:               settings.HasPullMessages(),
+						Ping:                      "Cooperative shutdown requested: wrap up work cleanly and call finish_team (or summarize your final status).",
+						ShutdownMarker:            RunPrefix(in.TraceID) + "/shutdown.json",
+					})
+					selector.AddFuture(turn, func(f workflow.Future) {
+						delete(running, lead)
+						var out turnOutcome
+						if err := f.Get(ctx, &out); err != nil && failure == nil {
+							failure = fmt.Errorf("turn of team member %q failed: %w", lead, err)
+						}
+						if out.Blocked != "" && blocked == "" {
+							blocked = out.Blocked
+						}
+					})
+				} else {
+					var out StepResult
+					write := WriteTeamOutputRequest{TraceID: in.TraceID, Step: in.Step.ID, Team: in.Team, Artifact: in.Artifact, Cooperative: true}
+					err := workflow.ExecuteActivity(ownCtx, WriteTeamOutputActivity, write).Get(ctx, &out)
+					return out, err
+				}
+			}
+		default:
+			toRun := append([]string(nil), state.Unread...)
+			seenRun := make(map[string]bool, len(toRun))
+			for _, name := range toRun {
+				seenRun[name] = true
+			}
+			for name, due := range duePing {
+				if due && !seenRun[name] {
+					toRun = append(toRun, name)
+					seenRun[name] = true
+				}
+			}
+			sort.Strings(toRun)
+			for _, name := range toRun {
 				member, known := members[name]
-				if !known || running[name] {
+				if !known || member.Kind == HumanMember || running[name] {
 					continue
 				}
 				if turns >= maxTurns {
+					cancelAllPings()
 					return StepResult{}, temporal.NewNonRetryableApplicationError(fmt.Sprintf(
 						"team %q used its budget of %d turns without the lead agent %q finishing the team",
 						in.Step.ID, maxTurns, lead,
@@ -632,17 +813,23 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					runs[name]++
 					turn = startMemberRun(ctx, ownCtx, in, member, opened.Round, runs[name])
 				} else {
-					settings, loaded := agentSettings[member.Ref]
-					if !loaded && in.ResolveAgentSettings {
-						if err := workflow.ExecuteActivity(ownCtx, ResolveAgentSettingsActivity, ResolveAgentSettingsRequest{Agent: member.Ref}).Get(ctx, &settings); err != nil {
-							return StepResult{}, fmt.Errorf("team member %q failed to load agent %q: %w", name, member.Ref, err)
+					settings := agentSettings[member.Ref]
+					pingText := ""
+					if duePing[name] {
+						pingText = strings.TrimSpace(settings.PingPrompt)
+						if pingText == "" {
+							pingText = "Scheduled ping check-in."
 						}
-						agentSettings[member.Ref] = settings
+						delete(duePing, name)
+					}
+					if settings.PingIntervalSeconds > 0 && settings.PingMode != pingModeFixed {
+						cancelPing(name)
 					}
 					memberTimeout := limits.TurnTimeout
 					reqTimeout := settings.TimeoutSeconds
 					if in.ResolveAgentSettings {
 						if settings.TimeoutSeconds <= 0 {
+							cancelAllPings()
 							return StepResult{}, temporal.NewNonRetryableApplicationError(
 								fmt.Sprintf("team member %q failed: agent %q has no positive timeout_seconds", name, member.Ref), "InvalidAgent", nil,
 							)
@@ -658,11 +845,16 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					memberCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 						TaskQueue:           AgentService,
 						StartToCloseTimeout: memberTimeout,
+						HeartbeatTimeout:    30 * time.Second,
 						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
 					})
-					turn = workflow.ExecuteActivity(memberCtx, TeamTurnActivity, TeamTurnRequest{
-						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref, DevPod: pod,
-						Skills: settings.Skills, TimeoutSeconds: reqTimeout, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+					turn = startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
+						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref,
+						Skills: settings.Skills, DevPod: pod, TimeoutSeconds: reqTimeout,
+						SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+						PullEnabled:               settings.HasPullMessages(),
+						Ping:                      pingText,
+						ShutdownMarker:            RunPrefix(in.TraceID) + "/shutdown.json",
 					})
 				}
 				selector.AddFuture(turn, func(f workflow.Future) {
@@ -674,19 +866,28 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					if out.Blocked != "" && blocked == "" {
 						blocked = out.Blocked
 					}
+					if member.Kind == AgentMember && !coopShutdown {
+						settings := agentSettings[member.Ref]
+						if settings.PingIntervalSeconds > 0 && settings.PingMode != pingModeFixed {
+							schedulePing(name, settings)
+						}
+					}
 				})
 			}
-			if len(running) == 0 {
-				// Nobody is working and the lead has not finished: remind the lead a few times
-				// before giving up, since a model sometimes ends a turn without acting.
+			if state.HumanWaiting {
+				nudges = 0
+			} else if len(running) == 0 && len(pingTimers) == 0 && len(duePing) == 0 {
+				// Nobody is working and no ping timer/human wait is active: nudge lead up to limit.
 				if nudges < limits.MaxNudges {
 					nudges++
 					nudge := PostTeamMessageRequest{TraceID: in.TraceID, Team: in.Team, Channel: LeadChannelID(lead), From: WorkflowSender, Text: NudgeText, Repeat: true}
 					if err := workflow.ExecuteActivity(ownCtx, PostTeamMessageActivity, nudge).Get(ctx, nil); err != nil {
+						cancelAllPings()
 						return StepResult{}, err
 					}
 					continue
 				}
+				cancelAllPings()
 				return StepResult{}, temporal.NewNonRetryableApplicationError(fmt.Sprintf(
 					"team %q stalled: no member has unread messages and the lead agent %q has not finished the team",
 					in.Step.ID, lead,
@@ -694,14 +895,40 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 			}
 		}
 		selector.Select(ctx)
+		if forceShutdown {
+			cancelAllPings()
+			return StepResult{}, workflow.ErrCanceled
+		}
 		if failure != nil {
+			cancelAllPings()
 			return StepResult{}, failure
 		}
 		// A member that reported itself blocked ends the team; the other turns are abandoned.
 		if blocked != "" {
+			cancelAllPings()
 			return StepResult{Blocked: blocked}, nil
 		}
 	}
+}
+
+func startAgentTurn(ctx, ownCtx, memberCtx workflow.Context, prepReq *PrepareTeamTurnRequest) workflow.Future {
+	req := *prepReq
+	future, setter := workflow.NewFuture(ctx)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		var prepared PrepareTeamTurnResult
+		if err := workflow.ExecuteActivity(ownCtx, PrepareTeamTurnActivity, req).Get(ctx, &prepared); err != nil {
+			setter.Set(nil, err)
+			return
+		}
+		if !prepared.HasWork {
+			setter.Set(turnOutcome{}, nil)
+			return
+		}
+		var out turnOutcome
+		err := workflow.ExecuteActivity(memberCtx, TeamTurnActivity, prepared.Request).Get(ctx, &out)
+		setter.Set(out, err)
+	})
+	return future
 }
 
 // startMemberRun takes the unread messages of one channel of a workflow member, runs the
@@ -814,7 +1041,19 @@ type OpenTeamResult struct {
 // refreshes the input files, posts the gate rejection or the changed inputs to the lead,
 // and removes finished.json, so the team works again. With the same marker it is a retry
 // and changes nothing.
+func (a *Activities) teamComms() (TeamComms, error) {
+	if a.Comms == nil {
+		return nil, temporal.NewNonRetryableApplicationError("team comms is not configured", "TeamCommsNotConfigured", nil)
+	}
+	return a.Comms, nil
+}
+
+// OpenTeam prepares a team's workspace files, JetStream channels, and initial task message.
 func (a *Activities) OpenTeam(ctx context.Context, req *OpenTeamRequest) (OpenTeamResult, error) {
+	comms, err := a.teamComms()
+	if err != nil {
+		return OpenTeamResult{}, err
+	}
 	meta := Meta{Creator: teamCreator, TraceID: req.TraceID}
 	lead := MemberName(req.Step.Agent)
 	leadChannel := TeamChannel{ID: LeadChannelID(lead), Members: []string{lead, WorkflowSender}}
@@ -824,6 +1063,9 @@ func (a *Activities) OpenTeam(ctx context.Context, req *OpenTeamRequest) (OpenTe
 		return OpenTeamResult{}, err
 	}
 	if exists && manifest.Run == req.Run {
+		if ensureErr := comms.EnsureTeam(ctx, req.TraceID, req.Team, manifest.Channels); ensureErr != nil {
+			return OpenTeamResult{}, ensureErr
+		}
 		return OpenTeamResult{Round: max(manifest.Round, 1)}, nil
 	}
 
@@ -842,6 +1084,9 @@ func (a *Activities) OpenTeam(ctx context.Context, req *OpenTeamRequest) (OpenTe
 	}
 
 	if exists {
+		if ensureErr := comms.EnsureTeam(ctx, req.TraceID, req.Team, manifest.Channels); ensureErr != nil {
+			return OpenTeamResult{}, ensureErr
+		}
 		round := max(manifest.Round, 1) + 1
 		var text string
 		if req.Rejection != nil {
@@ -854,10 +1099,8 @@ func (a *Activities) OpenTeam(ctx context.Context, req *OpenTeamRequest) (OpenTe
 				"The current inputs follow and replace the workspace input files. Revise the result with your team, "+
 				"then finish the team again.\n%s", round, inputs.String())
 		}
-		// The text names the round, so a retry is recognised as the queue's last message.
-		err = a.postMessage(ctx, req.Team, leadChannel, WorkflowSender, text, meta, false, "")
-		if err != nil {
-			return OpenTeamResult{}, err
+		if msgErr := a.postMessage(ctx, req.TraceID, req.Team, &leadChannel, WorkflowSender, text, false, 0); msgErr != nil {
+			return OpenTeamResult{}, msgErr
 		}
 		remover, ok := a.Store.(interface {
 			Delete(ctx context.Context, id string) error
@@ -885,40 +1128,58 @@ func (a *Activities) OpenTeam(ctx context.Context, req *OpenTeamRequest) (OpenTe
 		case m.Kind == WorkflowMember:
 			d, _ := FindDefinition(definitions, m.Ref)
 			members[i].Description = d.Description
+		case m.Kind == HumanMember:
 		case a.DescribeAgent != nil:
 			members[i].Description = a.DescribeAgent(ctx, m.Ref)
 		}
 	}
 	channels := append(req.Step.TeamChannels(), leadChannel)
-	// A retry finds the task as the queue's last message and does not post it again.
-	err = a.postMessage(ctx, req.Team, leadChannel, WorkflowSender, task, meta, false, "")
-	if err != nil {
-		return OpenTeamResult{}, err
+	if ensureErr := comms.EnsureTeam(ctx, req.TraceID, req.Team, channels); ensureErr != nil {
+		return OpenTeamResult{}, ensureErr
 	}
-	manifest = TeamManifest{Lead: lead, Members: members, Channels: channels, TraceID: req.TraceID, StepID: req.Step.ID, Run: req.Run, Round: 1}
+	initialChannel := leadChannel
+	if req.Step.EntryChannel != "" {
+		for _, ch := range channels {
+			if ch.ID == req.Step.EntryChannel {
+				initialChannel = ch
+				break
+			}
+		}
+	}
+	if postErr := a.postMessage(ctx, req.TraceID, req.Team, &initialChannel, WorkflowSender, task, false, 0); postErr != nil {
+		return OpenTeamResult{}, postErr
+	}
+	manifest = TeamManifest{
+		Lead: lead, Members: members, Human: req.Step.Human, EntryChannel: req.Step.EntryChannel,
+		Channels: channels, TraceID: req.TraceID, StepID: req.Step.ID, Run: req.Run, Round: 1,
+	}
 	return OpenTeamResult{Round: 1}, a.putJSON(ctx, req.Team+"/team.json", manifest, meta)
 }
 
-// TeamStateRequest names a team.
+// TeamStateRequest names a team and which agent members manage their own pulls via pull_messages.
 type TeamStateRequest struct {
-	Team string `json:"team"`
+	PullMembers map[string]bool `json:"pull_members,omitempty"`
+	Team        string          `json:"team"`
 }
 
-// TeamStateResult lists the members with unread messages and tells whether the lead has
-// finished the team.
+// TeamStateResult lists the members with unread messages, whether a human reply is pending,
+// and whether the lead has finished the team.
 type TeamStateResult struct {
-	Unread   []string `json:"unread"`
-	Finished bool     `json:"finished"`
+	Unread       []string `json:"unread"`
+	HumanWaiting bool     `json:"human_waiting,omitempty"`
+	Finished     bool     `json:"finished"`
 }
 
-// TeamState reads the team's queues and read markers. A member has unread messages when
-// the other side's queue of one of its channels holds a message with a seq above the member's
-// read marker in members/<name>.json, which is 0 while that file is missing.
+// TeamState checks pending channel messages per member and whether finished.json has been written.
 func (a *Activities) TeamState(ctx context.Context, req TeamStateRequest) (TeamStateResult, error) {
 	res := TeamStateResult{Unread: []string{}}
-	var manifest TeamManifest
-	if _, err := a.getJSON(ctx, req.Team+"/team.json", &manifest); err != nil {
+	comms, err := a.teamComms()
+	if err != nil {
 		return res, err
+	}
+	var manifest TeamManifest
+	if _, jsonErr := a.getJSON(ctx, req.Team+"/team.json", &manifest); jsonErr != nil {
+		return res, jsonErr
 	}
 	found, err := a.getJSON(ctx, req.Team+"/finished.json", &TeamFinished{})
 	if err != nil {
@@ -926,26 +1187,136 @@ func (a *Activities) TeamState(ctx context.Context, req TeamStateRequest) (TeamS
 	}
 	res.Finished = found
 	for _, m := range manifest.Members {
-		var file teamMemberFile
-		if _, err = a.getJSON(ctx, req.Team+"/members/"+m.Name+".json", &file); err != nil {
-			return res, err
+		summaries, pendErr := comms.ChannelPending(ctx, manifest.TraceID, req.Team, m.Name, manifest.Channels)
+		if pendErr != nil {
+			return res, pendErr
 		}
-		for _, c := range manifest.Channels {
-			if !contains(c.Members, m.Name) {
+		if m.Kind == HumanMember {
+			if len(summaries) > 0 {
+				res.HumanWaiting = true
 				continue
 			}
-			var queue TeamQueue
-			if _, err = a.getJSON(ctx, queueID(req.Team, c.ID, c.other(m.Name)), &queue); err != nil {
-				return res, err
+			// Keep waiting patiently if another member sent the last message on a human channel.
+			for _, ch := range manifest.Channels {
+				if !contains(ch.Members, HumanMember) {
+					continue
+				}
+				msgs, _, listErr := comms.ListMessages(ctx, manifest.TraceID, req.Team, ch.ID, 0, 0)
+				if listErr != nil {
+					return res, listErr
+				}
+				if n := len(msgs); n > 0 && msgs[n-1].From != HumanMember {
+					res.HumanWaiting = true
+					break
+				}
 			}
-			if len(unread(queue, file.Read[c.ID])) > 0 {
-				res.Unread = append(res.Unread, m.Name)
-				break
+			continue
+		}
+		if len(summaries) == 0 {
+			continue
+		}
+		if m.Kind == AgentMember && req.PullMembers[m.Name] {
+			notified, notErr := comms.NotifiedSeqs(ctx, manifest.TraceID, req.Team, m.Name)
+			if notErr != nil {
+				return res, notErr
+			}
+			hasNew := false
+			for _, s := range summaries {
+				if s.LatestSeq > notified[s.Channel] {
+					hasNew = true
+					break
+				}
+			}
+			if !hasNew {
+				continue
 			}
 		}
+		res.Unread = append(res.Unread, m.Name)
 	}
 	sort.Strings(res.Unread)
 	return res, nil
+}
+
+// PrepareTeamTurnRequest constructs the prompt inputs for one agent member turn.
+type PrepareTeamTurnRequest struct {
+	Skills                    map[string]string `json:"skills,omitempty"`
+	TraceID                   string            `json:"trace_id"`
+	StepID                    string            `json:"step_id"`
+	Team                      string            `json:"team"`
+	Member                    string            `json:"member"`
+	Agent                     string            `json:"agent"`
+	DevPod                    string            `json:"dev_pod,omitempty"`
+	Ping                      string            `json:"ping,omitempty"`
+	ShutdownMarker            string            `json:"shutdown_marker,omitempty"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
+	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+	PullEnabled               bool              `json:"pull_enabled,omitempty"`
+}
+
+// PrepareTeamTurnResult holds the hydrated TeamTurnRequest and reports whether there is work.
+type PrepareTeamTurnResult struct {
+	Request TeamTurnRequest `json:"request"`
+	HasWork bool            `json:"has_work"`
+}
+
+// PrepareTeamTurn either auto-pulls unread messages (legacy/non-pull agents) or records
+// notified_seq and passes compact channel summaries (pull_messages agents).
+func (a *Activities) PrepareTeamTurn(ctx context.Context, req *PrepareTeamTurnRequest) (PrepareTeamTurnResult, error) {
+	comms, err := a.teamComms()
+	if err != nil {
+		return PrepareTeamTurnResult{}, err
+	}
+	var manifest TeamManifest
+	if _, jsonErr := a.getJSON(ctx, req.Team+"/team.json", &manifest); jsonErr != nil {
+		return PrepareTeamTurnResult{}, jsonErr
+	}
+	turnReq := TeamTurnRequest{
+		TraceID: req.TraceID, StepID: req.StepID, Team: req.Team, Member: req.Member, Agent: req.Agent,
+		Skills: req.Skills, DevPod: req.DevPod, TimeoutSeconds: req.TimeoutSeconds,
+		SkillScriptTimeoutSeconds: req.SkillScriptTimeoutSeconds,
+		PullEnabled:               req.PullEnabled,
+		Ping:                      req.Ping,
+		ShutdownMarker:            req.ShutdownMarker,
+	}
+	var memberChannels []TeamChannel
+	for _, ch := range manifest.Channels {
+		if contains(ch.Members, req.Member) {
+			memberChannels = append(memberChannels, ch)
+		}
+	}
+	summaries, err := comms.ChannelPending(ctx, req.TraceID, req.Team, req.Member, memberChannels)
+	if err != nil {
+		return PrepareTeamTurnResult{}, err
+	}
+	if req.PullEnabled {
+		turnReq.Comms = summaries
+		seqs := make(map[string]uint64, len(summaries))
+		for _, s := range summaries {
+			seqs[s.Channel] = s.LatestSeq
+		}
+		if markErr := comms.MarkNotified(ctx, req.TraceID, req.Team, req.Member, seqs); markErr != nil {
+			return PrepareTeamTurnResult{}, markErr
+		}
+		return PrepareTeamTurnResult{HasWork: len(summaries) > 0 || req.Ping != "", Request: turnReq}, nil
+	}
+	var msgs []TeamTurnMessage
+	for _, ch := range memberChannels {
+		pulled, _, pullErr := comms.Pull(ctx, req.TraceID, req.Team, req.Member, ch.ID, 0)
+		if pullErr != nil {
+			return PrepareTeamTurnResult{}, pullErr
+		}
+		for _, m := range pulled {
+			msgs = append(msgs, TeamTurnMessage{Seq: m.Seq, Channel: ch.ID, From: m.From, Text: m.Text, Sent: m.Sent})
+		}
+	}
+	sort.SliceStable(msgs, func(i, j int) bool {
+		if msgs[i].Sent != msgs[j].Sent {
+			return msgs[i].Sent < msgs[j].Sent
+		}
+		return msgs[i].Seq < msgs[j].Seq
+	})
+	turnReq.Messages = msgs
+	return PrepareTeamTurnResult{HasWork: len(msgs) > 0 || req.Ping != "", Request: turnReq}, nil
 }
 
 // TeamTaskRequest asks for the next task of a workflow member; its text is stored as Artifact.
@@ -961,47 +1332,56 @@ type TeamTaskRequest struct {
 type TeamTaskResult struct {
 	Channel  string `json:"channel"`
 	Artifact string `json:"artifact"`
-	Seq      int    `json:"seq"`
+	Seq      uint64 `json:"seq"`
 }
 
 // TeamTask stores the unread messages of the first channel of a workflow member that has
 // any as the input artifact of the member's next run.
 func (a *Activities) TeamTask(ctx context.Context, req TeamTaskRequest) (TeamTaskResult, error) {
-	var manifest TeamManifest
-	if _, err := a.getJSON(ctx, req.Team+"/team.json", &manifest); err != nil {
+	comms, err := a.teamComms()
+	if err != nil {
 		return TeamTaskResult{}, err
 	}
-	var file teamMemberFile
-	if _, err := a.getJSON(ctx, req.Team+"/members/"+req.Member+".json", &file); err != nil {
+	var manifest TeamManifest
+	if _, err := a.getJSON(ctx, req.Team+"/team.json", &manifest); err != nil {
 		return TeamTaskResult{}, err
 	}
 	for _, c := range manifest.Channels {
 		if !contains(c.Members, req.Member) {
 			continue
 		}
-		var queue TeamQueue
-		if _, err := a.getJSON(ctx, queueID(req.Team, c.ID, c.other(req.Member)), &queue); err != nil {
-			return TeamTaskResult{}, err
+		pulledSeq, _, curErr := comms.ConsumerCursor(ctx, req.TraceID, req.Team, req.Member, c.ID)
+		if curErr != nil {
+			return TeamTaskResult{}, curErr
 		}
-		messages := unread(queue, file.Read[c.ID])
-		if len(messages) == 0 {
+		allMsgs, _, listErr := comms.ListMessages(ctx, req.TraceID, req.Team, c.ID, pulledSeq, 0)
+		if listErr != nil {
+			return TeamTaskResult{}, listErr
+		}
+		var texts []string
+		var lastSeq uint64
+		for _, m := range allMsgs {
+			if m.From != req.Member {
+				texts = append(texts, m.Text)
+			}
+			if m.Seq > lastSeq {
+				lastSeq = m.Seq
+			}
+		}
+		if len(texts) == 0 {
 			continue
-		}
-		texts := make([]string, 0, len(messages))
-		for _, m := range messages {
-			texts = append(texts, m.Text)
 		}
 		data := []byte(strings.Join(texts, "\n\n"))
 		if err := a.Store.Put(ctx, req.Artifact, data, Meta{Creator: teamCreator, TraceID: req.TraceID}); err != nil {
 			return TeamTaskResult{}, fmt.Errorf("writing artifact %q: %w", req.Artifact, err)
 		}
-		return TeamTaskResult{Channel: c.ID, Seq: messages[len(messages)-1].Seq, Artifact: req.Artifact}, nil
+		return TeamTaskResult{Channel: c.ID, Seq: lastSeq, Artifact: req.Artifact}, nil
 	}
 	return TeamTaskResult{}, nil
 }
 
 // PostTeamMessageRequest posts Text, or the content of Artifacts with a blank line between
-// them, into a channel. With Member set it then advances that workflow member's read marker
+// them, into a channel. With Member set it then advances that workflow member's ack cursor
 // of the channel to Read.
 type PostTeamMessageRequest struct {
 	TraceID   string   `json:"trace_id"`
@@ -1012,23 +1392,24 @@ type PostTeamMessageRequest struct {
 	Member    string   `json:"member,omitempty"`
 	Ref       string   `json:"ref,omitempty"`
 	Artifacts []string `json:"artifacts,omitempty"`
-	Read      int      `json:"read,omitempty"`
+	Read      uint64   `json:"read,omitempty"`
 	// Repeat posts the message even when it equals the channel's last one.
 	Repeat bool `json:"repeat,omitempty"`
 }
 
-// PostTeamMessage appends a message to the queue of its sender in a channel of a team. The
-// orchestrator writes only the queues of "workflow" and of workflow members; the queue of an
-// agent member belongs to the tool-gateway.
+// PostTeamMessage publishes a message on behalf of "workflow" or a workflow member.
 func (a *Activities) PostTeamMessage(ctx context.Context, req *PostTeamMessageRequest) error {
-	meta := Meta{Creator: teamCreator, TraceID: req.TraceID}
+	comms, err := a.teamComms()
+	if err != nil {
+		return err
+	}
 	text := req.Text
 	if len(req.Artifacts) > 0 {
 		parts := make([]string, 0, len(req.Artifacts))
 		for _, id := range req.Artifacts {
-			data, err := a.Store.Get(ctx, id)
-			if err != nil {
-				return fmt.Errorf("reading artifact %q: %w", id, err)
+			data, getErr := a.Store.Get(ctx, id)
+			if getErr != nil {
+				return fmt.Errorf("reading artifact %q: %w", id, getErr)
 			}
 			parts = append(parts, string(data))
 		}
@@ -1053,57 +1434,31 @@ func (a *Activities) PostTeamMessage(ctx context.Context, req *PostTeamMessageRe
 			"the orchestrator does not write the queue of %q in channel %q of team %q", req.From, req.Channel, req.Team,
 		), "InvalidTeamMessage", nil)
 	}
-	// A reply equal to an earlier one is new when it answers a later message; only a retry,
-	// whose reply was sent after the message it answers, is not posted again.
-	after := ""
-	if req.Member != "" {
-		var task TeamQueue
-		if _, err := a.getJSON(ctx, queueID(req.Team, req.Channel, channel.other(req.From)), &task); err != nil {
-			return err
-		}
-		for _, m := range task.Messages {
-			if m.Seq == req.Read {
-				after = m.Sent
-			}
-		}
-	}
 	// On a one-way channel towards a workflow member, the member's output is not sent back.
 	if channel.sends(req.From) {
-		if err := a.postMessage(ctx, req.Team, channel, req.From, text, meta, req.Repeat, after); err != nil {
-			return err
+		if postErr := a.postMessage(ctx, req.TraceID, req.Team, &channel, req.From, text, req.Repeat, req.Read); postErr != nil {
+			return postErr
 		}
 	}
 	if req.Member == "" {
 		return nil
 	}
-	id := req.Team + "/members/" + req.Member + ".json"
-	file := teamMemberFile{}
-	if _, err := a.getJSON(ctx, id, &file); err != nil {
-		return err
+	if _, ackErr := comms.Ack(ctx, req.TraceID, req.Team, req.Member, req.Channel, req.Read); ackErr != nil {
+		return ackErr
 	}
-	file.Member, file.Agent = req.Member, req.Ref
-	if file.Read == nil {
-		file.Read = map[string]int{}
-	}
-	if file.Messages == nil {
-		file.Messages = []json.RawMessage{}
-	}
-	if file.Read[req.Channel] < req.Read {
-		file.Read[req.Channel] = req.Read
-	}
-	return a.putJSON(ctx, id, file, meta)
+	return nil
 }
 
 // WriteTeamOutputRequest names the finished team and the artifact of its step.
 type WriteTeamOutputRequest struct {
-	TraceID  string `json:"trace_id"`
-	Step     string `json:"step"`
-	Team     string `json:"team"`
-	Artifact string `json:"artifact"`
+	TraceID     string `json:"trace_id"`
+	Step        string `json:"step"`
+	Team        string `json:"team"`
+	Artifact    string `json:"artifact"`
+	Cooperative bool   `json:"cooperative,omitempty"`
 }
 
-// WriteTeamOutput stores the team step's output artifact: the lead's summary and the
-// workspace files it named as the result.
+// WriteTeamOutput stores the team step's output artifact and snapshots all channel transcripts to Blobstore.
 func (a *Activities) WriteTeamOutput(ctx context.Context, req WriteTeamOutputRequest) (StepResult, error) {
 	var finished TeamFinished
 	found, err := a.getJSON(ctx, req.Team+"/finished.json", &finished)
@@ -1111,9 +1466,32 @@ func (a *Activities) WriteTeamOutput(ctx context.Context, req WriteTeamOutputReq
 		return StepResult{}, err
 	}
 	if !found {
-		return StepResult{}, temporal.NewNonRetryableApplicationError(
-			fmt.Sprintf("team %q has no finished.json", req.Team), "TeamNotFinished", nil,
-		)
+		if !req.Cooperative {
+			return StepResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("team %q has no finished.json", req.Team), "TeamNotFinished", nil,
+			)
+		}
+		finished = TeamFinished{Summary: "Team stopped cooperatively."}
+	}
+	if comms, commsErr := a.teamComms(); commsErr == nil {
+		var manifest TeamManifest
+		if ok, manifestErr := a.getJSON(ctx, req.Team+"/team.json", &manifest); manifestErr == nil && ok {
+			meta := Meta{Creator: teamCreator, TraceID: req.TraceID}
+			for _, ch := range manifest.Channels {
+				msgs, _, listErr := comms.ListMessages(ctx, req.TraceID, req.Team, ch.ID, 0, 0)
+				if listErr != nil {
+					return StepResult{}, listErr
+				}
+				snapshot := struct {
+					Channel  string             `json:"channel"`
+					Members  []string           `json:"members"`
+					Messages []TeamCommsMessage `json:"messages"`
+				}{Channel: ch.ID, Members: ch.Members, Messages: msgs}
+				if putErr := a.putJSON(ctx, req.Team+"/channels/"+ch.ID+".json", snapshot, meta); putErr != nil {
+					return StepResult{}, putErr
+				}
+			}
+		}
 	}
 	out := TeamOutput{Summary: finished.Summary, Team: req.Team, Files: []TeamOutputFile{}}
 	for _, name := range finished.Files {
@@ -1126,26 +1504,14 @@ func (a *Activities) WriteTeamOutput(ctx context.Context, req WriteTeamOutputReq
 	return StepResult{Artifact: req.Artifact}, nil
 }
 
-// postMessage appends a message to the sender's queue of a channel, creating the queue when
-// it is missing. A message equal to the queue's last one, sent after the time in after, is
-// not posted again, so a retried activity does not repeat it.
-func (a *Activities) postMessage(ctx context.Context, team string, channel TeamChannel, from, text string, meta Meta, repeat bool, after string) error {
-	id := queueID(team, channel.ID, from)
-	var queue TeamQueue
-	if _, err := a.getJSON(ctx, id, &queue); err != nil {
+// postMessage publishes one message to the channel via TeamComms.
+func (a *Activities) postMessage(ctx context.Context, traceID, team string, channel *TeamChannel, from, text string, repeat bool, afterSeq uint64) error {
+	comms, err := a.teamComms()
+	if err != nil {
 		return err
 	}
-	queue.Channel, queue.From, queue.To = channel.ID, from, channel.other(from)
-	seq := 0
-	if n := len(queue.Messages); n > 0 {
-		last := queue.Messages[n-1]
-		if !repeat && last.Text == text && last.Sent > after {
-			return nil
-		}
-		seq = last.Seq
-	}
-	queue.Messages = append(queue.Messages, TeamMessage{Seq: seq + 1, Text: text, Sent: time.Now().UTC().Format(sentLayout)})
-	return a.putJSON(ctx, id, queue, meta)
+	_, err = comms.Publish(ctx, traceID, team, channel.ID, from, text, repeat, afterSeq)
+	return err
 }
 
 // getJSON reads a JSON blob into v and reports whether it exists.
@@ -1172,17 +1538,6 @@ func (a *Activities) putJSON(ctx context.Context, id string, v any, meta Meta) e
 		return fmt.Errorf("writing %q: %w", id, err)
 	}
 	return nil
-}
-
-// unread returns the messages of the other side's queue after the member's read marker.
-func unread(queue TeamQueue, marker int) []TeamMessage {
-	var out []TeamMessage
-	for _, m := range queue.Messages {
-		if m.Seq > marker {
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 func contains(list []string, value string) bool {

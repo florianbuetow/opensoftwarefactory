@@ -493,7 +493,7 @@ func TestHTTPGatewayForwardsAndClosesSession(t *testing.T) {
 			Method string `json:"method"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Method == "initialize" {
+		if req.Method == methodInitialize {
 			w.Header().Set("Mcp-Session-Id", "s1")
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": "test-init", "result": map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}}})
 			return
@@ -950,5 +950,116 @@ func TestListUpstreamToolsReturnsUnfilteredWithStatus(t *testing.T) {
 	defer closeResponse(t, missing)
 	if missing.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing status = %d, want 404", missing.StatusCode)
+	}
+}
+
+func TestGitHubMCPAllowlistAndDenylist(t *testing.T) {
+	var called []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		id := rpc["id"]
+		switch rpc["method"] {
+		case methodInitialize:
+			writeJSON(w, 200, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}}}})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			writeJSON(w, 200, map[string]any{
+				"jsonrpc": "2.0", "id": id,
+				"result": map[string]any{"tools": []map[string]any{
+					{"name": "get_issue"},
+					{"name": "create_issue"},
+					{"name": "merge_pull_request"},
+					{"name": "delete_file"},
+				}},
+			})
+		case methodToolsCall:
+			params, _ := rpc["params"].(map[string]any)
+			name, _ := params["name"].(string)
+			called = append(called, name)
+			writeJSON(w, 200, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": name}}}})
+		default:
+			writeJSON(w, 200, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+		}
+	}))
+	defer up.Close()
+
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g.entries["github-claims"] = &entry{
+		config: Config{
+			Allowlist: []string{"get_issue", "create_issue"},
+			Denylist:  []string{"merge_pull_request", "delete_file"},
+		},
+		upstream: u,
+	}
+	defer g.close()
+	srv := httptest.NewServer(g.routes())
+	defer srv.Close()
+
+	rpc := func(body string, withProto bool) (int, map[string]any) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/mcp/github-claims", bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if withProto {
+			req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeResponse(t, resp)
+		if resp.StatusCode == http.StatusAccepted {
+			return resp.StatusCode, nil
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	st, initRes := rpc(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`, false)
+	if st != 200 || initRes["error"] != nil {
+		t.Fatalf("initialize status=%d body=%v", st, initRes)
+	}
+	st, _ = rpc(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, true)
+	if st != 202 {
+		t.Fatalf("initialized status=%d", st)
+	}
+
+	st, listed := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, true)
+	if st != 200 {
+		t.Fatalf("tools/list status=%d body=%v", st, listed)
+	}
+	resultMap, ok := listed["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected tools/list result: %T", listed["result"])
+	}
+	tools, ok := resultMap["tools"].([]any)
+	if !ok || len(tools) != 2 {
+		t.Fatalf("expected 2 filtered tools, got %v", resultMap["tools"])
+	}
+
+	for _, blocked := range []string{"merge_pull_request", "delete_file"} {
+		blockedStatus, body := rpc(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q}}`, blocked), true)
+		if blockedStatus != 403 && body["error"] == nil {
+			t.Fatalf("blocked tool %s unexpectedly succeeded: status=%d body=%v", blocked, blockedStatus, body)
+		}
+	}
+	if len(called) != 0 {
+		t.Fatalf("blocked tools reached upstream: %v", called)
+	}
+
+	st, okRes := rpc(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_issue"}}`, true)
+	if st != 200 || okRes["error"] != nil || len(called) != 1 || called[0] != "get_issue" {
+		t.Fatalf("allowed tool failed: status=%d body=%v called=%v", st, okRes, called)
 	}
 }

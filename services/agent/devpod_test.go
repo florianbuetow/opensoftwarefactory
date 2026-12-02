@@ -452,9 +452,9 @@ func TestTeamTurnDevPodNoteAndArguments(t *testing.T) {
 	}
 
 	// A later turn does not repeat the note.
-	f.blobs[teamPath+"/channels/coder--lead/lead.json"] = []byte(`{"messages":[
-		{"seq":1,"text":"write it","sent":"2026-01-02T03:04:06.000000Z"},{"seq":2,"text":"go on","sent":"2026-01-02T03:05:06.000000Z"}]}`)
-	if _, err := f.svc.TeamTurn(context.Background(), podCoderTurn()); err != nil {
+	req2 := podCoderTurn()
+	req2.Messages = []teamTurnMessage{{Seq: 2, Channel: coderLeadChannel, From: "lead", Text: "go on", Sent: "2026-01-02T03:05:06.000000Z"}}
+	if _, err := f.svc.TeamTurn(context.Background(), req2); err != nil {
 		t.Fatal(err)
 	}
 	_, messages = storedMember(t, f, teamPath+"/members/coder.json")
@@ -595,5 +595,39 @@ func TestFirstMessageWithARejectionEndsWithTheDevPodNote(t *testing.T) {
 	}
 	if got := firstUserMessage(t, f); !strings.HasSuffix(got, rejectionSentence+devPodNoteText) {
 		t.Fatalf("first message =\n%s", got)
+	}
+}
+
+func TestUnresolvedPublishFailureFailsStepAndRetryClearsIt(t *testing.T) {
+	// Unresolved push_branch failure fails Process even when the model finishes normally.
+	f := newFakes(t, devPodAgentJSON, podCalls([2]string{"devpod__push_branch", `{}`}), respond(finalResponse))
+	g := devPodMCP(t, f)
+	g.fail = true
+	if _, err := f.svc.Process(context.Background(), podRequest()); err == nil || !strings.Contains(err.Error(), "refused by the pod") {
+		t.Fatalf("expected unresolved push_branch error, got %v", err)
+	}
+	var rec RunRecord
+	if err := json.Unmarshal(f.blobs["runs/t1/plan.run.json"], &rec); err != nil || rec.Status != statusFailed {
+		t.Fatalf("expected failed run record, got status=%q err=%v", rec.Status, err)
+	}
+
+	// Unresolved failure followed by report_blocked also fails the step.
+	ctxBlocked := withDevPod(context.Background(), testPod, intakeRef, "t1")
+	recordPublishResult(ctxBlocked, "create_pull_request", true, "Error: GitHub answered 422: A pull request already exists")
+	if err := unresolvedPublishError(ctxBlocked); err == nil || !strings.Contains(err.Error(), "422") {
+		t.Fatalf("expected unresolved create_pull_request error, got %v", err)
+	}
+
+	// Successful retry of the same operation clears its failure; concurrent attempts stay isolated.
+	ctxA := withDevPod(context.Background(), testPod, intakeRef, "tA")
+	ctxB := withDevPod(context.Background(), testPod, intakeRef, "tB")
+	recordPublishResult(ctxA, "push_branch", true, "Error: remote rejected")
+	recordPublishResult(ctxB, "push_branch", true, "Error: other failure")
+	recordPublishResult(ctxA, "push_branch", false, `{"pushed":true}`)
+	if err := unresolvedPublishError(ctxA); err != nil {
+		t.Fatalf("ctxA should be cleared after retry, got %v", err)
+	}
+	if err := unresolvedPublishError(ctxB); err == nil || !strings.Contains(err.Error(), "other failure") {
+		t.Fatalf("ctxB should retain its own failure, got %v", err)
 	}
 }

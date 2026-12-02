@@ -6,11 +6,15 @@ import (
 )
 
 func teamWithWorkflowMembers(channels [][]string) *Definition {
+	specs := make([]ChannelSpec, 0, len(channels))
+	for _, pair := range channels {
+		specs = append(specs, ChannelSpecFromTuple(pair))
+	}
 	return &Definition{Name: "team-channels", Steps: []Step{{
 		ID: "coordinate", Service: TeamService, Agent: "lead@v1",
 		Agents:    []string{"helper@v1"},
 		Workflows: []string{"review-flow@v2", "verify-flow@v3"},
-		Channels:  channels,
+		Channels:  specs,
 	}}}
 }
 

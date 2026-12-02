@@ -29,25 +29,22 @@ const teamJSON = `{"lead":"lead","members":[
 	"channels":[{"id":"coder--lead","members":["coder","lead"]},{"id":"lead--tester","members":["lead","tester"]},{"id":"coder--tester","members":["coder","tester"]}],
 	"trace_id":"t1","step_id":"build"}`
 
+func leadMessages() []teamTurnMessage {
+	return []teamTurnMessage{
+		{Seq: 1, Channel: "lead--workflow", From: "workflow", Text: "Build a parser.", Sent: "2026-01-02T03:04:05.000000Z"},
+		{Seq: 1, Channel: coderLeadChannel, From: "coder", Text: "wrote parser.py", Sent: "2026-01-02T03:04:09.000000Z"},
+		{Seq: 1, Channel: "lead--tester", From: "tester", Text: "wrote test_parser.py", Sent: "2026-01-02T03:04:07.500000Z"},
+	}
+}
+
 func teamFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 	f := newFakes(t, agentJSON, llm...)
 	f.blobs[teamPath+"/team.json"] = []byte(teamJSON)
-	// One queue per sender: a channel is <id>/<sender>.json for each side, seq counting per queue.
-	f.blobs[teamPath+"/channels/lead--workflow/workflow.json"] = []byte(`{"channel":"lead--workflow","from":"workflow","to":"lead","messages":[
-		{"seq":1,"text":"Build a parser.","sent":"2026-01-02T03:04:05.000000Z"}]}`)
-	f.blobs[teamPath+"/channels/coder--lead/lead.json"] = []byte(`{"channel":"coder--lead","from":"lead","to":"coder","messages":[
-		{"seq":1,"text":"write it","sent":"2026-01-02T03:04:06.000000Z"}]}`)
-	f.blobs[teamPath+"/channels/coder--lead/coder.json"] = []byte(`{"channel":"coder--lead","from":"coder","to":"lead","messages":[
-		{"seq":1,"text":"wrote parser.py","sent":"2026-01-02T03:04:09.000000Z"}]}`)
-	f.blobs[teamPath+"/channels/lead--tester/tester.json"] = []byte(`{"channel":"lead--tester","from":"tester","to":"lead","messages":[
-		{"seq":1,"text":"wrote test_parser.py","sent":"2026-01-02T03:04:07.500000Z"}]}`)
-	f.blobs[teamPath+"/channels/coder--tester/coder.json"] = []byte(`{"channel":"coder--tester","from":"coder","to":"tester","messages":[
-		{"seq":1,"text":"not for the lead","sent":"2026-01-02T03:04:01.000000Z"}]}`)
 	return f
 }
 
 func leadTurn() *TeamTurnRequest {
-	return &TeamTurnRequest{TraceID: "t1", StepID: "build", Team: teamPath, Member: leadMember, Agent: intakeRef}
+	return &TeamTurnRequest{TraceID: "t1", StepID: "build", Team: teamPath, Member: leadMember, Agent: intakeRef, Messages: leadMessages()}
 }
 
 func storedMember(t *testing.T, f *fakes, id string) (log teamMemberLog, messages []map[string]any) {
@@ -135,6 +132,7 @@ func TestTeamTurnNoteForAMemberThatIsNotTheLead(t *testing.T) {
 	factoryMCP(t, f, true)
 	req := leadTurn()
 	req.Member = coderMember
+	req.Messages = []teamTurnMessage{{Seq: 1, Channel: coderLeadChannel, From: "lead", Text: "write it", Sent: "2026-01-02T03:04:06.000000Z"}}
 	res, err := f.svc.TeamTurn(context.Background(), req)
 	if err != nil || res.ModelCalls != 1 {
 		t.Fatalf("result = %+v, %v", res, err)
@@ -171,10 +169,10 @@ func TestTeamTurnWithNothingUnreadMakesNoModelCall(t *testing.T) {
 		t.Fatalf("a turn without unread messages called the model or rewrote the history")
 	}
 
-	// The tester has sent messages but received none: the queues of the other sides do not exist yet.
-	delete(f.blobs, teamPath+"/channels/coder--tester/coder.json")
+	// The tester has sent messages but received none: no unread messages in request.
 	req := leadTurn()
 	req.Member = "tester"
+	req.Messages = nil
 	if res, err := f.svc.TeamTurn(context.Background(), req); err != nil || res.ModelCalls != 0 {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
@@ -358,6 +356,7 @@ func factoryMCP(t *testing.T, f *fakes, offerSend bool) *factorySends {
 func coderTurn() *TeamTurnRequest {
 	req := leadTurn()
 	req.Member = coderMember
+	req.Messages = []teamTurnMessage{{Seq: 1, Channel: coderLeadChannel, From: "lead", Text: "write it", Sent: "2026-01-02T03:04:06.000000Z"}}
 	return req
 }
 
@@ -365,8 +364,9 @@ func TestTeamTurnAutoReplySendsTheFinalAnswer(t *testing.T) {
 	f := teamFakes(t, teamToolsJSON, respond(finalResponse))
 	sends := factoryMCP(t, f, true)
 	// The tester wrote to the coder after the lead did, so the reply goes to the tester.
-	f.blobs[teamPath+"/channels/coder--tester/tester.json"] = []byte(`{"messages":[{"seq":1,"text":"which names?","sent":"2026-01-02T03:04:08.000000Z"}]}`)
-	res, err := f.svc.TeamTurn(context.Background(), coderTurn())
+	req := coderTurn()
+	req.Messages = append(req.Messages, teamTurnMessage{Seq: 1, Channel: "coder--tester", From: "tester", Text: "which names?", Sent: "2026-01-02T03:04:08.000000Z"})
+	res, err := f.svc.TeamTurn(context.Background(), req)
 	if err != nil || res.ModelCalls != 1 {
 		t.Fatalf("result = %+v, %v", res, err)
 	}

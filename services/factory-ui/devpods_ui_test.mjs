@@ -94,10 +94,10 @@ test("the kinds are offered in the canvas menu and the Service suggestions", () 
 test("a step keeps only the fields of its kind", () => {
   const { dropForeignFields } = editor();
   const all = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 }, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, size: 3,
-    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
+    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", timeout_seconds: 2700, timeout_mode: "after_start", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
   const kept = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 } };
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod" })), { ...kept, timeout: "5m", max_attempts: 2,
-    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
+    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", timeout_seconds: 2700, timeout_mode: "after_start", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "command" })), { ...kept, timeout: "5m", command: "ls", allow_failure: true, service: "command" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod-stop" })), { ...kept, service: "devpod-stop" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "agent" })), { ...kept, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, service: "agent" });
@@ -141,6 +141,10 @@ test("what the orchestrator would refuse about the dev pod steps shows as proble
     { steps: [{ id: "p", service: "devpod", repository: "claims-build", source_commit: "0123456", work_branch: "agent/x" }] }), ["A dev pod needs a source branch"]);
   assert.deepEqual(of({ id: "p", service: "devpod", repository: "claims-build" }, { steps: [{ id: "p", service: "devpod", repository: "claims-build" }] }), ["A dev pod needs a source branch", "A dev pod needs a work branch"]);
   assert.deepEqual(of({ ...pod, work_branch: "main" }), ["The work branch must differ from the source branch"]);
+  assert.deepEqual(of({ ...pod, timeout_seconds: 0 }), ["Timeout must be a whole number of 1 or more minutes"]);
+  assert.deepEqual(of({ ...pod, timeout_seconds: -60 }), ["Timeout must be a whole number of 1 or more minutes"]);
+  assert.deepEqual(of({ ...pod, timeout_mode: "bogus" }), ["Timeout mode must be after_start or since_last_usage, not bogus"]);
+  assert.deepEqual(of({ ...pod, timeout_seconds: 2700, timeout_mode: "after_start" }), []);
   // A second dev pod step, named as the page names steps.
   const second = { id: "pod-2", service: "devpod", repository: "r", source_branch: "main", work_branch: "agent/x" };
   assert.deepEqual(of(second, { steps: [...w.steps, second] }), ["A workflow has only one dev pod step, and POD is another"]);

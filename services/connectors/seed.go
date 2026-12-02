@@ -18,7 +18,7 @@ type repositorySeeds struct {
 
 // readRepositorySeeds reads optional repository records mounted outside the service image.
 // A missing file means the service starts with no seed data.
-func readRepositorySeeds(path string) ([]repository, error) {
+func readRepositorySeeds(path string, defaultTimeoutSeconds int, defaultTimeoutMode string) ([]repository, error) {
 	seedFile := filepath.Clean(path)
 	data, err := os.ReadFile(seedFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -38,7 +38,8 @@ func readRepositorySeeds(path string) ([]repository, error) {
 		return nil, errors.New("seed file must contain one JSON object")
 	}
 	seen := map[string]bool{}
-	for i, source := range raw.Repositories {
+	for i := range raw.Repositories {
+		source := &raw.Repositories[i]
 		if !repositoryName.MatchString(source.Name) {
 			return nil, fmt.Errorf("repository %d has an invalid name %q", i+1, source.Name)
 		}
@@ -46,12 +47,18 @@ func readRepositorySeeds(path string) ([]repository, error) {
 			return nil, fmt.Errorf("repository %q is listed twice", source.Name)
 		}
 		seen[source.Name] = true
-		idle, approve := source.IdleMinutes, source.ApprovePublish
+		approve := source.ApprovePublish
+		var timeoutSeconds *int
+		if source.TimeoutSeconds != 0 {
+			v := source.TimeoutSeconds
+			timeoutSeconds = &v
+		}
 		input := repositoryInput{
 			Kind: source.Kind, URL: source.URL, DefaultBranch: source.DefaultBranch,
-			SetupCommand: source.SetupCommand, IdleMinutes: &idle, ApprovePublish: &approve, Credential: source.Credential,
+			SetupCommand: source.SetupCommand, TimeoutSeconds: timeoutSeconds, TimeoutMode: source.TimeoutMode,
+			ApprovePublish: &approve, Credential: source.Credential,
 		}
-		repo, validateErr := input.repository(source.Name, false)
+		repo, validateErr := input.repository(source.Name, false, defaultTimeoutSeconds, defaultTimeoutMode)
 		if validateErr != nil {
 			return nil, fmt.Errorf("repository %q: %w", source.Name, validateErr)
 		}
@@ -82,7 +89,8 @@ func (s *service) seedUntilDone(ctx context.Context, repositories []repository) 
 // seedRepositories stores externally supplied records that have no entry yet. Existing entries
 // are never changed, so a person's edits stay.
 func (s *service) seedRepositories(ctx context.Context, repositories []repository) error {
-	for _, repo := range repositories {
+	for i := range repositories {
+		repo := &repositories[i]
 		_, err := s.loadRepository(ctx, repo.Name)
 		if err == nil {
 			continue

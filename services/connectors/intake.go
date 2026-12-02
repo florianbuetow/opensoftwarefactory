@@ -17,26 +17,41 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const bindingPrefix = "intake-bindings"
+const (
+	bindingPrefix = "intake-bindings"
+	sourceFactory = "factory"
+)
 
 var (
 	intakeIDPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	workflowNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 )
 
-// IntakeBinding starts a pinned workflow version when a source workflow finishes with one of
-// the named outcomes.
+// GitHubIntakeFilter narrows a source:"github" intake binding to specific connected
+// repositories, normalized GitHub event types, optional labels, branches, and noise guards.
+type GitHubIntakeFilter struct {
+	IgnoreBots    *bool    `json:"ignore_bots,omitempty"`
+	IgnoreDrafts  *bool    `json:"ignore_drafts,omitempty"`
+	MentionHandle string   `json:"mention_handle,omitempty"`
+	Repositories  []string `json:"repositories"`
+	EventTypes    []string `json:"event_types"`
+	Labels        []string `json:"labels,omitempty"`
+	Branches      []string `json:"branches,omitempty"`
+}
+
+// IntakeBinding starts a pinned workflow version when a matching Factory or GitHub event arrives.
 type IntakeBinding struct {
-	ID              string   `json:"id"`
-	Revision        string   `json:"revision"`
-	Name            string   `json:"name"`
-	Source          string   `json:"source"`
-	SourceWorkflows []string `json:"source_workflows"`
-	Workflow        string   `json:"workflow"`
-	Description     string   `json:"description,omitempty"`
-	Outcomes        []string `json:"outcomes"`
-	WorkflowVersion int      `json:"workflow_version"`
-	Enabled         bool     `json:"enabled"`
+	GitHub          *GitHubIntakeFilter `json:"github,omitempty"`
+	ID              string              `json:"id"`
+	Revision        string              `json:"revision"`
+	Name            string              `json:"name"`
+	Source          string              `json:"source"`
+	Workflow        string              `json:"workflow"`
+	Description     string              `json:"description,omitempty"`
+	SourceWorkflows []string            `json:"source_workflows"`
+	Outcomes        []string            `json:"outcomes"`
+	WorkflowVersion int                 `json:"workflow_version"`
+	Enabled         bool                `json:"enabled"`
 }
 
 type bindingStatus struct {
@@ -64,27 +79,44 @@ func validateBinding(b *IntakeBinding) error {
 	if strings.TrimSpace(b.Name) == "" {
 		return errors.New("name is required")
 	}
-	if b.Source != "factory" {
-		return errors.New(`source must be "factory"`)
-	}
 	if !workflowNamePattern.MatchString(b.Workflow) || b.WorkflowVersion < 1 {
 		return errors.New("workflow must be a full grouped name and workflow_version must be positive")
 	}
-	if len(b.SourceWorkflows) == 0 || len(b.Outcomes) == 0 {
-		return errors.New("source_workflows and outcomes must be explicit non-empty filters")
-	}
-	for _, name := range b.SourceWorkflows {
-		if !workflowNamePattern.MatchString(name) {
-			return fmt.Errorf("invalid source workflow %q", name)
+	switch b.Source {
+	case sourceFactory:
+		if len(b.SourceWorkflows) == 0 || len(b.Outcomes) == 0 {
+			return errors.New("source_workflows and outcomes must be explicit non-empty filters")
 		}
-	}
-	validOutcome := map[string]bool{"completed": true, "failed": true, "cancelled": true, "blocked": true, "terminated": true, "timed_out": true}
-	for _, outcome := range b.Outcomes {
-		if !validOutcome[outcome] {
-			return fmt.Errorf("invalid outcome %q", outcome)
+		for _, name := range b.SourceWorkflows {
+			if !workflowNamePattern.MatchString(name) {
+				return fmt.Errorf("invalid source workflow %q", name)
+			}
 		}
+		validOutcome := map[string]bool{"completed": true, "failed": true, "cancelled": true, "blocked": true, "terminated": true, "timed_out": true}
+		for _, outcome := range b.Outcomes {
+			if !validOutcome[outcome] {
+				return fmt.Errorf("invalid outcome %q", outcome)
+			}
+		}
+		return nil
+	case kindGitHub:
+		if b.GitHub == nil || len(b.GitHub.Repositories) == 0 || len(b.GitHub.EventTypes) == 0 {
+			return errors.New("github.repositories and github.event_types must be explicit non-empty filters")
+		}
+		for _, repoName := range b.GitHub.Repositories {
+			if !repositoryName.MatchString(repoName) {
+				return fmt.Errorf("invalid github repository %q", repoName)
+			}
+		}
+		for _, eventType := range b.GitHub.EventTypes {
+			if !supportedGitHubEventTypes[eventType] {
+				return fmt.Errorf("invalid github event type %q", eventType)
+			}
+		}
+		return nil
+	default:
+		return errors.New(`source must be "factory" or "github"`)
 	}
-	return nil
 }
 
 func (s *service) loadBindings(ctx context.Context) ([]IntakeBinding, error) {
@@ -110,9 +142,12 @@ func (s *service) loadBindings(ctx context.Context) ([]IntakeBinding, error) {
 }
 
 func createsCycle(bindings []IntakeBinding, candidate *IntakeBinding) bool {
+	if candidate.Source != "" && candidate.Source != sourceFactory {
+		return false
+	}
 	edges := map[string][]string{}
 	add := func(b *IntakeBinding) {
-		if b.ID == candidate.ID && b.ID != "" && b.Revision != candidate.Revision {
+		if (b.Source != "" && b.Source != sourceFactory) || (b.ID == candidate.ID && b.ID != "" && b.Revision != candidate.Revision) {
 			return
 		}
 		for _, source := range b.SourceWorkflows {
@@ -238,9 +273,10 @@ func (s *service) saveIntakeBinding(w http.ResponseWriter, r *http.Request, id s
 	}
 	requestedRevision := b.Revision
 	b.Revision = ""
+	streamName := s.streamForBinding(b)
 	provisioned := false
 	if create {
-		if err = s.provisionBindingConsumer(r.Context(), id); err != nil {
+		if err = s.provisionBindingConsumer(r.Context(), b); err != nil {
 			s.fail(w, 503, fmt.Errorf("provisioning binding checkpoint: %w", err))
 			return
 		}
@@ -249,14 +285,14 @@ func (s *service) saveIntakeBinding(w http.ResponseWriter, r *http.Request, id s
 	revision, err := s.blobs.putConditionalJSON(r.Context(), bindingObject(id), b, requestedRevision, create)
 	if errors.Is(err, errPrecondition) {
 		if provisioned {
-			_ = s.js.DeleteConsumer(r.Context(), s.eventStream, durableBindingName(id))
+			_ = s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id))
 		}
 		s.fail(w, 412, errors.New("binding revision is stale"))
 		return
 	}
 	if err != nil {
 		if provisioned {
-			_ = s.js.DeleteConsumer(r.Context(), s.eventStream, durableBindingName(id))
+			_ = s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id))
 		}
 		s.fail(w, 503, err)
 		return
@@ -268,11 +304,19 @@ func (s *service) saveIntakeBinding(w http.ResponseWriter, r *http.Request, id s
 func (s *service) deleteIntakeBinding(w http.ResponseWriter, r *http.Request) {
 	s.bindingMu.Lock()
 	defer s.bindingMu.Unlock()
-	if err := s.blobs.delete(r.Context(), bindingObject(r.PathValue("id"))); err != nil {
+	id := r.PathValue("id")
+	streamName := s.eventStream
+	if data, _, err := s.blobs.getWithRevision(r.Context(), bindingObject(id)); err == nil {
+		var existing IntakeBinding
+		if json.Unmarshal(data, &existing) == nil {
+			streamName = s.streamForBinding(&existing)
+		}
+	}
+	if err := s.blobs.delete(r.Context(), bindingObject(id)); err != nil {
 		s.fail(w, 503, err)
 		return
 	}
-	if err := s.js.DeleteConsumer(r.Context(), s.eventStream, durableBindingName(r.PathValue("id"))); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if err := s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id)); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		s.fail(w, 503, err)
 		return
 	}
@@ -281,17 +325,23 @@ func (s *service) deleteIntakeBinding(w http.ResponseWriter, r *http.Request) {
 
 func (s *service) intakeBindingStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, _, err := s.blobs.getWithRevision(r.Context(), bindingObject(id)); errors.Is(err, errNotFound) {
+	data, _, err := s.blobs.getWithRevision(r.Context(), bindingObject(id))
+	if errors.Is(err, errNotFound) {
 		s.fail(w, 404, errors.New("binding not found"))
 		return
 	} else if err != nil {
 		s.fail(w, 503, err)
 		return
 	}
+	streamName := s.eventStream
+	var b IntakeBinding
+	if json.Unmarshal(data, &b) == nil {
+		streamName = s.streamForBinding(&b)
+	}
 	s.intakeMu.Lock()
 	status := s.intakeStatus[id]
 	s.intakeMu.Unlock()
-	if consumer, err := s.js.Consumer(r.Context(), s.eventStream, durableBindingName(id)); err == nil {
+	if consumer, err := s.js.Consumer(r.Context(), streamName, durableBindingName(id)); err == nil {
 		if info, infoErr := consumer.Info(r.Context()); infoErr == nil {
 			status.Pending = pendingEvents(info)
 		}
@@ -325,12 +375,12 @@ func (s *service) consumeBindings(ctx context.Context) {
 	}
 	for i := range bindings {
 		b := &bindings[i]
-		if err := s.provisionBindingConsumer(ctx, b.ID); err != nil {
+		if err := s.provisionBindingConsumer(ctx, b); err != nil {
 			s.setBindingError(b.ID, err)
 			continue
 		}
 		if !b.Enabled {
-			if consumer, err := s.js.Consumer(ctx, s.eventStream, durableBindingName(b.ID)); err == nil {
+			if consumer, err := s.js.Consumer(ctx, s.streamForBinding(b), durableBindingName(b.ID)); err == nil {
 				if info, infoErr := consumer.Info(ctx); infoErr == nil {
 					s.intakeMu.Lock()
 					st := s.intakeStatus[b.ID]
@@ -347,8 +397,23 @@ func (s *service) consumeBindings(ctx context.Context) {
 	}
 }
 
+func (s *service) streamForBinding(b *IntakeBinding) string {
+	if b != nil && b.Source == kindGitHub {
+		return s.githubEventStream
+	}
+	return s.eventStream
+}
+
+func bindingFilterSubjects(b *IntakeBinding) []string {
+	if b != nil && b.Source == kindGitHub {
+		return []string{"factory.github.>"}
+	}
+	return []string{"factory.workflow.started", "factory.workflow.finished"}
+}
+
 func (s *service) consumeBinding(ctx context.Context, b *IntakeBinding) error {
-	consumer, err := s.js.Consumer(ctx, s.eventStream, durableBindingName(b.ID))
+	streamName := s.streamForBinding(b)
+	consumer, err := s.js.Consumer(ctx, streamName, durableBindingName(b.ID))
 	if err != nil {
 		return err
 	}
@@ -357,16 +422,16 @@ func (s *service) consumeBinding(ctx context.Context, b *IntakeBinding) error {
 		return err
 	}
 	for msg := range batch.Messages() {
-		var event factoryEvent
-		if json.Unmarshal(msg.Data(), &event) != nil {
+		eventID, matched, ok := s.matchBindingMessage(b, msg.Data())
+		if !ok {
 			_ = msg.Term()
 			continue
 		}
-		if !bindingMatches(b, &event) {
+		if !matched {
 			_ = msg.Ack()
 			continue
 		}
-		if err := s.submitBinding(ctx, b, &event, msg.Data()); err != nil {
+		if err := s.submitBindingEvent(ctx, b, eventID, msg.Data()); err != nil {
 			_ = msg.NakWithDelay(time.Second)
 			return err
 		}
@@ -388,14 +453,30 @@ func (s *service) consumeBinding(ctx context.Context, b *IntakeBinding) error {
 	return nil
 }
 
-func (s *service) provisionBindingConsumer(ctx context.Context, id string) error {
-	name := durableBindingName(id)
-	if _, err := s.js.Consumer(ctx, s.eventStream, name); err == nil {
+func (s *service) matchBindingMessage(b *IntakeBinding, data []byte) (eventID string, matched, valid bool) {
+	if b.Source == kindGitHub {
+		var ev githubEvent
+		if json.Unmarshal(data, &ev) != nil || ev.SchemaVersion != 1 || ev.ID == "" {
+			return "", false, false
+		}
+		return ev.ID, githubBindingMatches(b, &ev), true
+	}
+	var ev factoryEvent
+	if json.Unmarshal(data, &ev) != nil {
+		return "", false, false
+	}
+	return ev.ID, bindingMatches(b, &ev), true
+}
+
+func (s *service) provisionBindingConsumer(ctx context.Context, b *IntakeBinding) error {
+	name := durableBindingName(b.ID)
+	streamName := s.streamForBinding(b)
+	if _, err := s.js.Consumer(ctx, streamName, name); err == nil {
 		return nil
 	} else if !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		return err
 	}
-	stream, err := s.js.Stream(ctx, s.eventStream)
+	stream, err := s.js.Stream(ctx, streamName)
 	if err != nil {
 		return err
 	}
@@ -407,12 +488,19 @@ func (s *service) provisionBindingConsumer(ctx context.Context, id string) error
 	if start == 0 {
 		start = 1
 	}
-	_, err = stream.CreateConsumer(ctx, bindingConsumerConfig(id, start))
+	_, err = stream.CreateConsumer(ctx, bindingConsumerConfigFor(b, start))
 	return err
 }
 
+func bindingConsumerConfigFor(b *IntakeBinding, start uint64) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable: durableBindingName(b.ID), AckPolicy: jetstream.AckExplicitPolicy, AckWait: 30 * time.Second,
+		FilterSubjects: bindingFilterSubjects(b), DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start,
+	}
+}
+
 func bindingConsumerConfig(id string, start uint64) jetstream.ConsumerConfig {
-	return jetstream.ConsumerConfig{Durable: durableBindingName(id), AckPolicy: jetstream.AckExplicitPolicy, AckWait: 30 * time.Second, FilterSubjects: []string{"factory.workflow.started", "factory.workflow.finished"}, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start}
+	return bindingConsumerConfigFor(&IntakeBinding{ID: id, Source: sourceFactory}, start)
 }
 
 func (s *service) setBindingError(id string, err error) {

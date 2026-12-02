@@ -18,18 +18,20 @@ import (
 import "opensoftwarefactory/orchestrator/pipeline"
 
 type fakeRunner struct {
-	started  []pipeline.Input
-	pending  []PendingDecision
-	decided  map[string]pipeline.Decision
-	decision error
-
+	decided        map[string]pipeline.Decision
+	completed      map[string]pipeline.Completion
+	failedSessions map[string]pipeline.SessionFailure
+	shutdowns      map[string]pipeline.ShutdownRequest
+	decision       error
+	completion     error
+	failSessionErr error
+	shutdownErr    error
+	started        []pipeline.Input
+	pending        []PendingDecision
 	sessions       []WaitingSession
 	teams          []RunningTeam
-	completed      map[string]pipeline.Completion
-	completion     error
-	failedSessions map[string]pipeline.SessionFailure
-	failSessionErr error
 	removed        []string
+	signaled       []string
 }
 
 func (f *fakeRunner) Teams(context.Context) ([]RunningTeam, error) { return f.teams, nil }
@@ -79,6 +81,22 @@ func (f *fakeRunner) Status(_ context.Context, trace string) (RunStatus, error) 
 }
 
 func (f *fakeRunner) Pending(context.Context) ([]PendingDecision, error) { return f.pending, nil }
+
+func (f *fakeRunner) SignalTeamMessage(_ context.Context, id string) error {
+	f.signaled = append(f.signaled, id)
+	return nil
+}
+
+func (f *fakeRunner) SignalShutdown(_ context.Context, id string, s pipeline.ShutdownRequest) error {
+	if f.shutdownErr != nil {
+		return f.shutdownErr
+	}
+	if f.shutdowns == nil {
+		f.shutdowns = map[string]pipeline.ShutdownRequest{}
+	}
+	f.shutdowns[id] = s
+	return nil
+}
 
 func (f *fakeRunner) Remove(_ context.Context, trace string) error {
 	f.removed = append(f.removed, trace)
@@ -261,11 +279,22 @@ func testOperationalLimits() pipeline.OperationalLimits {
 	}
 }
 
+func testTeamCommsSettings() teamCommsSettings {
+	return teamCommsSettings{
+		MaxAge:            168 * time.Hour,
+		MaxMsgsPerSubject: 10000,
+		MaxMessageBytes:   100000,
+		DefaultPullLimit:  10,
+		MaxPullLimit:      100,
+		PullBatchSize:     64,
+	}
+}
+
 func newTestServer(t *testing.T) (*httptest.Server, *fakeRunner, *memStore, *workflowStore) {
 	t.Helper()
 	workflows := storeWorkflows(t, sampleConfig)
 	runner, store := &fakeRunner{}, newMemStore()
-	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
+	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits(), commsConfig: testTeamCommsSettings()}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv, runner, store, workflows
@@ -673,9 +702,11 @@ func TestStartRunWritesRunRecord(t *testing.T) {
 	}
 }
 
+const testSampleTraceID = "5a13a94f78a14b72be7888278806b594"
+
 func TestDeleteRunRemovesHistoryAndArtifacts(t *testing.T) {
 	srv, runner, store, _ := newTestServer(t)
-	trace := "5a13a94f78a14b72be7888278806b594"
+	trace := testSampleTraceID
 	other := "9e8bd79396474d2d8d2d2d75fe44d000"
 	for _, id := range []string{"runs/" + trace + "/input", "runs/" + trace + "/intake", "runs/" + trace + "/route/fix"} {
 		_ = store.Put(context.Background(), id, []byte("x"), pipeline.Meta{TraceID: trace})

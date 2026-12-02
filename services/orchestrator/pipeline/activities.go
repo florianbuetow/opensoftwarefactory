@@ -59,7 +59,9 @@ type Activities struct {
 	Store Store
 	// Conditional is injected separately so the legacy Store contract remains unchanged.
 	Conditional ConditionalStore
-	HTTPClient  *http.Client
+	// Comms delivers team pub/sub messages and pull/notification cursors.
+	Comms      TeamComms
+	HTTPClient *http.Client
 	// LoadDefinitions returns every stored version of the configured workflows.
 	LoadDefinitions func() ([]Definition, error)
 	// DescribeAgent returns the description of a pinned agent for team.json, or "" when it
@@ -153,8 +155,22 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 // AgentExecutionSettings are the agent settings that must be fixed for one node execution.
 type AgentExecutionSettings struct {
 	Skills                    map[string]string `json:"skills,omitempty"`
+	PingPrompt                string            `json:"ping_prompt,omitempty"`
+	PingMode                  string            `json:"ping_mode,omitempty"`
+	Tools                     []string          `json:"tools,omitempty"`
 	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+	PingIntervalSeconds       int               `json:"ping_interval_seconds,omitempty"`
+}
+
+// HasPullMessages reports whether the agent carries the pull_messages MCP tool.
+func (s *AgentExecutionSettings) HasPullMessages() bool {
+	for _, ref := range s.Tools {
+		if ref == "pull_messages" || strings.HasSuffix(ref, "/pull_messages") || strings.HasSuffix(ref, "__pull_messages") {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveAgentSettingsRequest names the pinned agent whose node is about to start.

@@ -20,7 +20,13 @@ import (
 	"time"
 )
 
-var testConnectorRuntime = connectorRuntimeConfig{ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20, WorkPort: 8080, HelperPort: 8081, DevPodIdleMinutes: 30}
+var testConnectorRuntime = connectorRuntimeConfig{
+	ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20, WorkPort: 8080, HelperPort: 8081,
+	DevPodDefaultTimeoutSeconds: 1800, DevPodDefaultTimeoutMode: timeoutModeSinceLastUsage,
+	GitHubPollIntervalSeconds: 60, GitHubAPITimeoutSeconds: 30, GitHubTokenRefreshSkewSeconds: 300,
+	GitHubSyncLookbackSeconds: 300, GitHubIntentTTLSeconds: 600, GitHubMentionHandle: "@factory",
+	GitHubMaxActiveIntents: 1000, GitHubMaxUploadPackProbeBytes: 262144, GitHubMaxMCPBodyBytes: 8388608,
+}
 
 const (
 	testNamespace = "opensoftwarefactory-devpods"
@@ -421,7 +427,17 @@ func (w *world) start(registry string) *service {
 		sweep: time.Hour, startTimeout: 2 * time.Second, poll: 5 * time.Millisecond,
 		viewerMaxRows: testConnectorRuntime.ViewerMaxRows, viewerMaxBytes: testConnectorRuntime.ViewerMaxBytes,
 		workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort,
-		defaultIdleMinutes: testConnectorRuntime.DevPodIdleMinutes,
+		defaultTimeoutSeconds:         testConnectorRuntime.DevPodDefaultTimeoutSeconds,
+		defaultTimeoutMode:            testConnectorRuntime.DevPodDefaultTimeoutMode,
+		githubPollInterval:            time.Duration(testConnectorRuntime.GitHubPollIntervalSeconds) * time.Second,
+		githubAPITimeout:              time.Duration(testConnectorRuntime.GitHubAPITimeoutSeconds) * time.Second,
+		githubTokenRefreshSkew:        time.Duration(testConnectorRuntime.GitHubTokenRefreshSkewSeconds) * time.Second,
+		githubSyncLookback:            time.Duration(testConnectorRuntime.GitHubSyncLookbackSeconds) * time.Second,
+		githubIntentTTL:               time.Duration(testConnectorRuntime.GitHubIntentTTLSeconds) * time.Second,
+		githubMentionHandle:           testConnectorRuntime.GitHubMentionHandle,
+		githubMaxActiveIntents:        testConnectorRuntime.GitHubMaxActiveIntents,
+		githubMaxUploadPackProbeBytes: testConnectorRuntime.GitHubMaxUploadPackProbeBytes,
+		githubMaxMCPBodyBytes:         testConnectorRuntime.GitHubMaxMCPBodyBytes,
 	}
 	kubeURL, err := url.Parse(w.kube.srv.URL)
 	if err != nil {

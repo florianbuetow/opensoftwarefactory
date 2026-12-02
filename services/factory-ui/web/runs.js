@@ -504,6 +504,17 @@ const RunsLogic = (() => {
     renderDetail();
   }
 
+  async function stopRun(trace, mode) {
+    setSaveState(mode === "forced" ? "Force stopping…" : "Stopping…");
+    try {
+      await api("POST", `/api/orchestrator/runs/${encodeURIComponent(trace)}/shutdown`, { mode });
+      setSaveState(mode === "forced" ? "Force stop sent" : "Stop requested");
+      refresh();
+    } catch (e) {
+      setStatus(`Stop failed: ${e.message}`, "error");
+    }
+  }
+
   function runChip(trace, st) {
     const waiting = isWaiting(trace);
     if (st?.gone) return statusChip("idle", "Unknown", "Temporal has no history of this run; only its artifacts remain");
@@ -1083,7 +1094,12 @@ const RunsLogic = (() => {
             // The workflow the run used is a link to it: that version on the Workflows page.
             workflowName ? [h("span", { className: "sep" }, "·"), h("a", { className: "run-version", href: workflowHash(), title: version ? `Opens v${version} of ${titleCase(workflowName)} on Workflows` : `Opens ${titleCase(workflowName)} on Workflows` }, version ? `Workflow v${version}` : "Workflow")]
               : version ? [h("span", { className: "sep" }, "·"), h("span", { className: "run-version" }, `Workflow v${version}`)] : null,
-            h("span", { className: "sep" }, "·"), h("span", { className: "meta-pair" }, h("a", { href: `#artifacts?trace=${encodeURIComponent(trace)}` }, "View trace"), copyButton(trace, "trace ID")))),
+            h("span", { className: "sep" }, "·"), h("span", { className: "meta-pair" }, h("a", { href: `#artifacts?trace=${encodeURIComponent(trace)}` }, "View trace"), copyButton(trace, "trace ID")),
+            st.status === "Running" && !st.gone ? [
+              h("span", { className: "sep" }, "·"),
+              h("button", { type: "button", className: "secondary small", title: "Cooperative stop: finishes in-flight turns cleanly so downstream steps run", onclick: () => stopRun(trace, "cooperative") }, "Stop"),
+              h("button", { type: "button", className: "danger small", title: "Forced stop: cancels running work immediately without downstream steps", onclick: () => stopRun(trace, "forced") }, "Force stop"),
+            ] : null)),
         // A blocked run says why in the agent's words, as text: nothing failed.
         st.status === "Blocked" ? (st.blocked ? h("div", { className: "section" }, h("p", { className: "blocked-line" }, st.blocked)) : null)
           : st.error && st.status !== "Running" && !st.gone ? h("div", { className: "section" },

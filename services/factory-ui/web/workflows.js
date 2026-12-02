@@ -12,19 +12,21 @@
 
 const WorkflowLogic = (() => {
   const RESERVED_MEMBER = "workflow"; // the orchestrator's own end of the lead's task channel
+  const HUMAN_MEMBER = "human"; // reserved team member name for human participation
   const ONE_WAY = "one-way"; // third entry of a channel: only its first member sends
 
   // memberName: the last path segment of an agent or workflow name without its version
   // (demo/lead@v1 -> lead, ecc/ECC-plan@v1 -> ECC-plan), as the orchestrator names members.
   const memberName = (ref) => String(ref || "").split("@")[0].split("/").filter(Boolean).pop() || "";
 
-  // teamMembers lists a team step's members: the lead first, then the agents, then the workflows.
+  // teamMembers lists a team step's members: the lead first, then the agents, the workflows, and human.
   function teamMembers(s) {
     const members = [];
     if (s.agent) members.push({ name: memberName(s.agent), kind: "agent", ref: s.agent, lead: true });
     for (const ref of s.agents || []) members.push({ name: memberName(ref), kind: "agent", ref, lead: false });
     // A workflow member is named by its workflow without its groups and the pinned version.
     for (const ref of s.workflows || []) members.push({ name: memberName(ref), kind: "workflow", ref, lead: false });
+    if (s.human) members.push({ name: HUMAN_MEMBER, kind: "human", ref: HUMAN_MEMBER, lead: false });
     return members;
   }
 
@@ -37,19 +39,27 @@ const WorkflowLogic = (() => {
     return lead && lead.lead ? others.map((m) => [lead.name, m.name]) : [];
   }
 
+  const isGroupChannelSpec = (c) => Boolean(c && typeof c === "object" && !Array.isArray(c) && Array.isArray(c.members));
+
   // teamChannels: the channels a team runs with, each once: the stored ones, or the default.
   function teamChannels(s) {
-    const stored = Array.isArray(s.channels) ? s.channels.filter((c) => Array.isArray(c) && (c.length === 2 || c.length === 3)) : [];
-    if (!stored.length) return { pairs: defaultChannels(s), isDefault: true };
+    const raw = Array.isArray(s.channels) ? s.channels : [];
+    const storedPairs = raw.filter((c) => Array.isArray(c) && (c.length === 2 || c.length === 3));
+    const groups = raw.filter(isGroupChannelSpec).map((c) => ({
+      id: String(c.id || ""),
+      members: c.members.map(String),
+      ...(Array.isArray(c.senders) ? { senders: c.senders.map(String) } : {}),
+    }));
+    if (!storedPairs.length && !groups.length) return { pairs: defaultChannels(s), isDefault: true };
     const seen = new Set();
     const pairs = [];
-    for (const c of stored) {
+    for (const c of storedPairs) {
       const id = channelId(c[0], c[1]);
       if (seen.has(id)) continue;
       seen.add(id);
       pairs.push(c[2] === ONE_WAY ? [c[0], c[1], ONE_WAY] : [c[0], c[1]]);
     }
-    return { pairs, isDefault: false };
+    return { pairs, isDefault: false, ...(groups.length ? { groups } : {}) };
   }
 
   // toggleChannel adds the channel between two members, or removes it when it exists. The first
@@ -61,10 +71,11 @@ const WorkflowLogic = (() => {
 
   function toggleChannel(s, a, b) {
     if (!a || !b || a === b) return s.channels;
-    const { pairs } = teamChannels(s);
+    const { pairs, groups = [] } = teamChannels(s);
     const id = channelId(a, b);
     if (!pairs.some(([x, y]) => channelId(x, y) === id) && channelProblem(s, a, b)) return s.channels;
-    const next = pairs.some(([x, y]) => channelId(x, y) === id) ? pairs.filter(([x, y]) => channelId(x, y) !== id) : [...pairs, [a, b]];
+    const nextPairs = pairs.some(([x, y]) => channelId(x, y) === id) ? pairs.filter(([x, y]) => channelId(x, y) !== id) : [...pairs, [a, b]];
+    const next = [...nextPairs, ...groups];
     return next.length ? next : undefined;
   }
 
@@ -75,14 +86,24 @@ const WorkflowLogic = (() => {
   // sender is "". The first edit turns the default into stored channels. Returns the list to store.
   function setChannelDirection(s, a, b, sender) {
     const id = channelId(a, b);
-    return teamChannels(s).pairs.map((c) => (channelId(c[0], c[1]) !== id ? c : sender ? [sender, sender === c[0] ? c[1] : c[0], ONE_WAY] : [c[0], c[1]]));
+    const { pairs, groups = [] } = teamChannels(s);
+    const nextPairs = pairs.map((c) => (channelId(c[0], c[1]) !== id ? c : sender ? [sender, sender === c[0] ? c[1] : c[0], ONE_WAY] : [c[0], c[1]]));
+    return [...nextPairs, ...groups];
   }
 
   // pruneChannels drops stored channels that name someone who is no longer a member.
   function pruneChannels(s) {
     if (!Array.isArray(s.channels)) return undefined;
     const names = new Set(teamMembers(s).map((m) => m.name));
-    const next = s.channels.filter((c) => Array.isArray(c) && (c.length === 2 || c.length === 3) && c[0] !== c[1] && names.has(c[0]) && names.has(c[1]));
+    const next = [];
+    for (const c of s.channels) {
+      if (Array.isArray(c) && (c.length === 2 || c.length === 3) && c[0] !== c[1] && names.has(c[0]) && names.has(c[1])) {
+        next.push(c);
+      } else if (isGroupChannelSpec(c) && c.members.length >= 2 && new Set(c.members).size === c.members.length && c.members.every((m) => names.has(m))) {
+        const senders = Array.isArray(c.senders) ? c.senders.filter((m) => names.has(m)) : undefined;
+        next.push({ ...(c.id ? { id: c.id } : {}), members: [...c.members], ...(senders?.length ? { senders } : {}) });
+      }
+    }
     return next.length ? next : undefined;
   }
 
@@ -92,19 +113,51 @@ const WorkflowLogic = (() => {
     const members = teamMembers(s);
     if (!s.agent) problems.push("A team needs a lead agent");
     const byName = new Map();
-    for (const m of members) byName.set(m.name, [...(byName.get(m.name) || []), m.ref]);
-    for (const [name, refs] of byName) {
+    for (const m of members) byName.set(m.name, [...(byName.get(m.name) || []), m]);
+    for (const [name, list] of byName) {
+      const refs = list.map((m) => m.ref);
       if (!name) problems.push(`${refs[0] || "A member"} has no name`);
-      else if (refs.length > 1) problems.push(`Two members would be named ${name}: ${refs.join(" and ")}`);
+      else if (list.length > 1) problems.push(`Two members would be named ${name}: ${refs.join(" and ")}`);
       if (name === RESERVED_MEMBER) problems.push(`A member cannot be named ${RESERVED_MEMBER}: ${refs[0]}`);
+      if (name === HUMAN_MEMBER && list.some((m) => m.kind !== "human")) problems.push(`A member cannot be named ${HUMAN_MEMBER}: ${list.find((m) => m.kind !== "human").ref}`);
     }
+    const workflows = new Set((s.workflows || []).map(WorkflowRef.nameOf));
+    const declaredIds = new Set();
+    const entryMembers = new Map();
     for (const c of Array.isArray(s.channels) ? s.channels : []) {
+      if (isGroupChannelSpec(c)) {
+        if (c.members.length < 2) { problems.push("A group channel needs at least two members"); continue; }
+        if (new Set(c.members).size !== c.members.length) { problems.push("A channel cannot list the same member twice"); continue; }
+        for (const name of c.members) if (!byName.has(name)) problems.push(`A channel names ${name}, who is not a member`);
+        if (c.members.every((name) => workflows.has(name))) problems.push("A channel cannot connect only workflow members");
+        for (const sender of c.senders || []) if (!c.members.includes(sender)) problems.push(`Channel sender ${sender} is not a member of that channel`);
+        if (c.members.length > 2 && !c.id) problems.push("A group channel with more than two members needs an id");
+        const cid = c.id || (c.members.length === 2 ? channelId(c.members[0], c.members[1]) : "");
+        if (cid) {
+          if (declaredIds.has(cid)) problems.push(`Channel ${cid} is listed twice`);
+          declaredIds.add(cid);
+          entryMembers.set(cid, c.members);
+        }
+        continue;
+      }
       if (!Array.isArray(c) || c.length < 2 || c.length > 3) { problems.push("A channel connects exactly two members"); continue; }
       if (c.length === 3 && c[2] !== ONE_WAY) problems.push(`A channel is two-way or ${ONE_WAY}, not ${c[2]}`);
       if (c[0] === c[1]) problems.push(`A channel connects two different members, not ${c[0]} with itself`);
       for (const name of new Set(c.slice(0, 2))) if (!byName.has(name)) problems.push(`A channel names ${name}, who is not a member`);
       const problem = channelProblem(s, c[0], c[1]);
       if (problem) problems.push(problem);
+      const cid = channelId(c[0], c[1]);
+      declaredIds.add(cid);
+      entryMembers.set(cid, c.slice(0, 2));
+    }
+    if (!Array.isArray(s.channels) || !s.channels.length) {
+      for (const pair of defaultChannels(s)) entryMembers.set(channelId(pair[0], pair[1]), pair);
+    }
+    if (s.lead) entryMembers.set(`${memberName(s.agent)}--${RESERVED_MEMBER}`, [memberName(s.agent), RESERVED_MEMBER]);
+    if (s.entry_channel) {
+      const mList = entryMembers.get(s.entry_channel);
+      if (!mList) problems.push(`Entry channel ${s.entry_channel} is not a declared channel`);
+      else if (s.human && !mList.includes(HUMAN_MEMBER)) problems.push(`Entry channel ${s.entry_channel} must include human`);
     }
     return problems;
   }
@@ -182,7 +235,11 @@ const WorkflowLogic = (() => {
       if (s.service !== "team" || !(s.workflows || []).some((ref) => WorkflowRef.nameOf(ref) === from)) continue;
       s.workflows = s.workflows.map(follow);
       if (was === now) continue;
-      if (Array.isArray(s.channels)) s.channels = s.channels.map((c) => (Array.isArray(c) ? c.map((name, i) => (i < 2 && name === was ? now : name)) : c));
+      if (Array.isArray(s.channels)) s.channels = s.channels.map((c) => {
+        if (Array.isArray(c)) return c.map((name, i) => (i < 2 && name === was ? now : name));
+        if (isGroupChannelSpec(c)) return { ...c, members: c.members.map((n) => (n === was ? now : n)), ...(c.senders ? { senders: c.senders.map((n) => (n === was ? now : n)) } : {}) };
+        return c;
+      });
       // The member's place follows its new name, as the orchestrator stores it.
       if (s.member_positions && was in s.member_positions) {
         s.member_positions = Object.fromEntries(Object.entries(s.member_positions).map(([name, at]) => [name === was ? now : name, at]));
@@ -440,11 +497,11 @@ const WorkflowLogic = (() => {
   const RULE_TOOLS = ["write_file", "edit_file", "run_command"];
   // What each kind has beyond the fields of every step, and the fields only these kinds have.
   const POD_FIELDS = {
-    devpod: ["repository", "source_branch", "source_commit", "work_branch", "name", "protected", "rules", "timeout", "max_attempts"],
+    devpod: ["repository", "source_branch", "source_commit", "work_branch", "read_only", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "timeout", "max_attempts"],
     command: ["command", "timeout", "allow_failure"],
     "devpod-stop": [],
   };
-  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "name", "protected", "rules", "command", "allow_failure"];
+  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "read_only", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure"];
 
   // podSubtitle is the second line of a dev pod, command or stop tile.
   function podSubtitle(s) {
@@ -501,19 +558,27 @@ const WorkflowLogic = (() => {
     const before = () => [...new Set(deps.flatMap((dep) => [dep, ...ancestors(w, dep)]))].map((id) => byId.get(id)).filter(Boolean);
     if (s.service === "devpod") {
       const source = String(s.source_branch || "").trim(), commit = String(s.source_commit || "").trim(), work = String(s.work_branch || "").trim();
+      const expandEvent = (v) => String(v || "").replace(/\{event\.(?:source_branch|head_branch|base_branch)\}/g, "main").replace(/\{event\.pr_number\}/g, "42").replace(/\{event\.head_sha\}/g, "0123456");
       if (!s.repository) {
         if (source || work) problems.push("Source and work branches require a repository");
         if (commit) problems.push("Source commit requires a repository");
       } else {
         if (!source) problems.push("A dev pod needs a source branch");
-        if (commit && !/^[0-9a-fA-F]{7,64}$/.test(commit)) problems.push("Source commit must be a 7-64 character hexadecimal commit hash");
-        if (!work) problems.push("A dev pod needs a work branch");
-        else if (work === source) problems.push("The work branch must differ from the source branch");
+        if (commit && !/^[0-9a-fA-F]{7,64}$/.test(expandEvent(commit))) problems.push("Source commit must be a 7-64 character hexadecimal commit hash");
+        if (!s.read_only && !work) problems.push("A dev pod needs a work branch");
+        else if (!s.read_only && work === source) problems.push("The work branch must differ from the source branch");
       }
       const other = (w?.steps || []).find((o) => o !== s && o.id !== s.id && o.service === "devpod");
       if (other) problems.push(`A workflow has only one dev pod step, and ${name(other.id)} is another`);
       const node = before().find(isNode);
       if (node) problems.push(`A dev pod cannot come after the ${node.service} step ${name(node.id)}`);
+      if (s.timeout_seconds !== undefined && s.timeout_seconds !== null && s.timeout_seconds !== "" &&
+          (!Number.isInteger(s.timeout_seconds) || s.timeout_seconds < 1)) {
+        problems.push("Timeout must be a whole number of 1 or more minutes");
+      }
+      if (s.timeout_mode && s.timeout_mode !== "after_start" && s.timeout_mode !== "since_last_usage") {
+        problems.push(`Timeout mode must be after_start or since_last_usage, not ${s.timeout_mode}`);
+      }
       (Array.isArray(s.rules) ? s.rules : []).forEach((rule, i) => {
         if (!RULE_TOOLS.includes(rule?.tool)) problems.push(`Rule ${i + 1} needs a tool`);
         if (!String(rule?.message || "").trim()) problems.push(`Rule ${i + 1} needs a message that names the rule, the reason and the fix`);
@@ -576,7 +641,7 @@ const WorkflowLogic = (() => {
     NODE_KINDS, isNode, NODE_PARAMS, nodeSubtitle, dropForeignFields, paramValue, stepProblems, tileOutline,
     POD_KINDS, isPodKind, DEFAULT_WORK_BRANCH, RULE_TOOLS, podSubtitle, linesOf, ruleWith,
     REJECT_KINDS, ancestors, dependents, rejectRefusal, backEdgeTip, backEdgeRoute, REJECT_PORT_Y,
-    RESERVED_MEMBER, memberName, teamMembers, channelId, channelProblem, defaultChannels, teamChannels, toggleChannel, pruneChannels, MEMBER_H, ONE_WAY, channelSender, setChannelDirection,
+    RESERVED_MEMBER, HUMAN_MEMBER, memberName, teamMembers, channelId, channelProblem, defaultChannels, teamChannels, toggleChannel, pruneChannels, MEMBER_H, ONE_WAY, channelSender, setChannelDirection,
     teamProblems, memberTip, setLead, removeMember, nestedRefs, nestedNames, reachesWorkflow, nestableWorkflows, renameWorkflowRefs,
     newestRef, versionWord, versionOptions, storable, fingerprint, headState, runBlocker,
     rejectTargets, parseHash, formatHash, teamLayout, edgeRoute,
@@ -608,6 +673,7 @@ const WorkflowLogic = (() => {
     selected: null, dirty: false, saving: false, loaded: false,
     loadError: "", stale: true, agentRefs: [], agentsLoaded: false, inspectorOpen: true,
     repos: [], reposLoaded: false, reposError: "", // the Git repositories of the Connectors page, for a dev pod step
+    podDefaults: { timeoutSeconds: 1800, timeoutMode: "since_last_usage" },
     path: [], // references of the workflows the current one was opened through, root first
     teamOpen: null, // { workflow, step }: the team node opened on the canvas
   };
@@ -794,7 +860,12 @@ const WorkflowLogic = (() => {
   // A failure stays quiet: the field says why it offers nothing.
   async function loadRepositories() {
     try {
-      state.repos = ConnectorsLogic.repositories(await api("GET", "/api/connectors/git/repositories"));
+      const [repos, podConfig] = await Promise.all([
+        api("GET", "/api/connectors/git/repositories"),
+        api("GET", "/api/connectors/devpods/config"),
+      ]);
+      state.podDefaults = ConnectorsLogic.podConfig(podConfig);
+      state.repos = ConnectorsLogic.repositories(repos, state.podDefaults);
       state.reposLoaded = true;
       state.reposError = "";
     } catch (e) { state.reposError = `Cannot list the repositories: ${e.message}`; }
@@ -1625,7 +1696,7 @@ const WorkflowLogic = (() => {
       if ((v === "interactive" || v === "team") && !s.agent && state.agentRefs[0]) s.agent = state.agentRefs[0];
       if (v !== "gate") { delete s.question; delete s.on_reject; }
       if (SPECIAL.includes(v)) delete s.activity;
-      if (v !== "team") { delete s.workflows; delete s.channels; delete s.max_turns; delete s.member_positions; }
+      if (v !== "team") { delete s.workflows; delete s.channels; delete s.human; delete s.entry_channel; delete s.max_turns; delete s.member_positions; }
       if (v === "team") {
         // Further agents taken over from another kind stay only while their names differ.
         const names = new Set([L.memberName(s.agent)]);
@@ -1651,19 +1722,36 @@ const WorkflowLogic = (() => {
         s.repository = v;
         const repo = state.repos.find((r) => r.name === v);
         if (repo && !s.source_branch) s.source_branch = repo.defaultBranch;
-        if (!s.work_branch) s.work_branch = L.DEFAULT_WORK_BRANCH;
+        if (v === "{event.repository}" && !s.source_branch) s.source_branch = "{event.source_branch}";
+        if (!s.work_branch && !s.read_only) s.work_branch = L.DEFAULT_WORK_BRANCH;
       } else {
         delete s.repository;
         delete s.source_branch;
         delete s.source_commit;
         delete s.work_branch;
+        delete s.read_only;
       }
     },
     source_branch(s, v) { if (v) s.source_branch = v; else delete s.source_branch; },
     source_commit(s, v) { if (v) s.source_commit = v; else delete s.source_commit; },
     work_branch(s, v) { if (v) s.work_branch = v; else delete s.work_branch; },
+    read_only(s, on) {
+      if (on === true) { s.read_only = true; }
+      else {
+        delete s.read_only;
+        if (s.repository && !s.work_branch) s.work_branch = L.DEFAULT_WORK_BRANCH;
+      }
+    },
+    stop_on_exit(s, on) { if (on === true) { s.stop_on_exit = true; } else { delete s.stop_on_exit; } },
     name(s, v) { if (v) s.name = v; else delete s.name; },
     protected(s, v) { const paths = L.linesOf(v); if (paths.length) s.protected = paths; else delete s.protected; },
+    timeout_seconds(s, v) {
+      const n = L.paramValue(v);
+      if (n === undefined) delete s.timeout_seconds;
+      else if (n > 0) s.timeout_seconds = Number.isInteger(n * 60) ? n * 60 : Math.round(n * 60);
+      else s.timeout_seconds = n;
+    },
+    timeout_mode(s, v) { if (v) s.timeout_mode = v; else delete s.timeout_mode; },
     // A command step: one command, on one line.
     command(s, v) { v = v.replace(/\s*\n\s*/g, " "); if (v) s.command = v; else delete s.command; },
     allow_failure(s, on) { if (on === true) s.allow_failure = true; else delete s.allow_failure; },
@@ -1677,6 +1765,12 @@ const WorkflowLogic = (() => {
     workflow_version(s, v) { const n = Number(v); if (s.workflow && n > 0) s.workflow = WorkflowRef.format(WorkflowRef.nameOf(s.workflow), n); },
     on_reject(s, v) { if (v) s.on_reject = v; else { delete s.on_reject; delete s.max_rejections; } },
     max_turns(s, v) { const n = parseInt(v, 10); if (n > 0) s.max_turns = n; else delete s.max_turns; },
+    human(s, on) {
+      if (on === true) s.human = true;
+      else { delete s.human; delete s.entry_channel; }
+      applyTeam(s, s);
+    },
+    entry_channel(s, v) { const cleaned = String(v || "").trim(); if (cleaned) s.entry_channel = cleaned; else delete s.entry_channel; },
     // lead: another agent leads the team; a member that becomes the lead swaps places with the old one.
     lead(s, v) {
       if (!v) return;
@@ -1781,6 +1875,7 @@ const WorkflowLogic = (() => {
     }
     // A team's lead is one of the agents; its other members are chosen like an interactive step's agents.
     let lead = null;
+    const humanCheck = s.service === "team" ? h("input", { type: "checkbox", checked: s.human === true }) : null;
     if (s.service === "team") {
       lead = h("select", {}, s.agent ? null : h("option", { value: "" }, "No agent"),
         ...refs.map((r) => h("option", { value: r, selected: r === s.agent }, state.agentsLoaded && !state.agentRefs.includes(r) ? `${r} (missing)` : r)));
@@ -1798,11 +1893,36 @@ const WorkflowLogic = (() => {
     let repository = null;
     if (s.service === "devpod") {
       const names = state.repos.map((r) => r.name);
+      if (!names.includes("{event.repository}")) names.push("{event.repository}");
       if (s.repository && !names.includes(s.repository)) names.unshift(s.repository);
       repository = h("select", { title: state.reposError || undefined }, h("option", { value: "", selected: !s.repository }, "No repository"),
-        ...names.map((n) => h("option", { value: n, selected: n === s.repository }, state.reposLoaded && !state.repos.some((r) => r.name === n) ? `${n} (missing)` : n)));
+        ...names.map((n) => h("option", { value: n, selected: n === s.repository },
+          n === "{event.repository}" ? "From triggering event ({event.repository})" : (state.reposLoaded && !state.repos.some((r) => r.name === n) ? `${n} (missing)` : n))));
     }
+    const readOnlyPod = s.service === "devpod" ? h("input", { type: "checkbox", checked: s.read_only === true }) : null;
+    const stopOnExitPod = s.service === "devpod" ? h("input", { type: "checkbox", checked: s.stop_on_exit === true }) : null;
     const showBranches = !!(s.repository || s.source_branch || s.source_commit || s.work_branch);
+    let podTimeout = null;
+    let podTimeoutMode = null;
+    if (s.service === "devpod") {
+      const selectedRepo = state.repos.find((r) => r.name === s.repository);
+      const defaultSeconds = selectedRepo?.timeoutSeconds || state.podDefaults.timeoutSeconds;
+      const defaultMode = selectedRepo?.timeoutMode || state.podDefaults.timeoutMode;
+      const timeoutValue = s.timeout_seconds === undefined || s.timeout_seconds === null || s.timeout_seconds === ""
+        ? "" : s.timeout_seconds > 0 ? String(ConnectorsLogic.minutesFromSeconds(s.timeout_seconds)) : String(s.timeout_seconds);
+      const timeoutInput = input(timeoutValue, {
+        placeholder: String(ConnectorsLogic.minutesFromSeconds(defaultSeconds)),
+        inputMode: "numeric", size: 4, maxLength: 5,
+      });
+      timeoutInput.id = fid("timeout_seconds");
+      timeoutInput.dataset.field = "timeout_seconds";
+      podTimeout = h("div", { className: "field short" },
+        h("label", { htmlFor: timeoutInput.id, title: "Minutes before the dev pod automatically shuts down; saved in seconds" }, "Timeout"),
+        h("div", { className: "row unit-row" }, timeoutInput, h("span", { className: "unit", "aria-hidden": "true" }, "min")));
+      podTimeoutMode = h("select", {},
+        h("option", { value: "", selected: !s.timeout_mode }, `Default (${ConnectorsLogic.timeoutModeWord(defaultMode)})`),
+        ...ConnectorsLogic.TIMEOUT_MODES.map(([value, label]) => h("option", { value, selected: value === s.timeout_mode }, label)));
+    }
     // A command is one line of shell: its box wraps and grows with it, like a gate's question.
     const command = s.service === "command" ? h("textarea", { rows: 1, className: "code", value: s.command ?? "", placeholder: "Not set", spellcheck: false }) : null;
     const allowFailure = s.service === "command" ? h("input", { type: "checkbox", checked: s.allow_failure === true }) : null;
@@ -1845,7 +1965,13 @@ const WorkflowLogic = (() => {
         repository && showBranches ? field("Source branch", "source_branch", input(s.source_branch, { placeholder: "Not set", spellcheck: false }), false, "The branch the work starts from") : null,
         repository && showBranches ? field("Source commit", "source_commit", input(s.source_commit, { placeholder: "Latest", spellcheck: false }), false, "Optional commit hash on the source branch to base the work branch on") : null,
         repository && showBranches ? field("Work branch", "work_branch", input(s.work_branch, { placeholder: L.DEFAULT_WORK_BRANCH, spellcheck: false }), false, "The branch the agents commit to, never the source or the default branch; {trace_id} stands for the full trace ID") : null,
+        repository && readOnlyPod ? h("div", { className: "field check-field" },
+          h("label", { htmlFor: fid("read_only"), title: "Ticked, checks out the source branch or pull request read-only without creating or pushing a work branch" }, readOnlyPod, "Read-only")) : null,
         repository ? field("Name", "name", input(s.name, { placeholder: "No name", spellcheck: false }), false, "A later run with the same repository and name continues in the live dev pod of that name; without a name every run gets a new dev pod") : null,
+        podTimeout,
+        podTimeoutMode ? field("Timeout mode", "timeout_mode", podTimeoutMode, false, "When the pod timeout starts counting: since the last agent tool call or since the pod started") : null,
+        stopOnExitPod ? h("div", { className: "field check-field" },
+          h("label", { htmlFor: fid("stop_on_exit"), title: "Delete the dev pod automatically when the run finishes, cancels, or stops" }, stopOnExitPod, "Stop pod on exit")) : null,
         field("Service", "service", service, false, "agent runs an agent; gate waits for a person; interactive opens a chat session with its agents; route starts the workflow named in the route field of its input; workflow runs another workflow; team lets a lead agent and its members work together; merge waits for a result from every source and forwards them together; batch collects results and forwards them together once it holds its size; devpod starts a dev pod, optionally with a clone of a repository on a work branch; command runs one command in the dev pod without a model; devpod-stop deletes the dev pod; any other name is a Temporal task queue"),
         s.service === "merge" ? h("div", { className: "field-pair" },
           field("Capacity", "capacity", digits("capacity", String(state.editorDefaults.capacity)), true, "How many entries may wait for a missing source at the same time; one more fails the run"),
@@ -1864,6 +1990,9 @@ const WorkflowLogic = (() => {
         s.service === "team" ? h("div", { className: "field-pair" },
           field("Timeout", "timeout", input(s.timeout, { placeholder: state.editorDefaults.turn_timeout, size: 4, maxLength: 6 }), true, "How long one turn of a member may take, such as 5m or 15m"),
           field("Max turns", "max_turns", input(s.max_turns ?? "", { placeholder: String(state.editorDefaults.max_turns), size: 4, maxLength: 4, inputMode: "numeric" }), true, "How many turns the members may take together before the team fails")) : null,
+        humanCheck ? h("div", { className: "field check-field" },
+          h("label", { htmlFor: fid("human"), title: "Ticked, adds human as a participant in Human > Chats" }, humanCheck, "Human")) : null,
+        s.service === "team" && (s.human || s.entry_channel) ? field("Entry channel", "entry_channel", input(s.entry_channel, { placeholder: "Lead default", spellcheck: false }), false, "Optional channel receiving initial task inputs") : null,
         s.service === "gate" || s.service === "route" || s.service === "interactive" || s.service === "workflow" || s.service === "team" || node || L.isPodKind(s) ? null : h("div", { className: "field-pair" },
           s.service === "agent" ? null : field("Timeout", "timeout", input(s.timeout, { placeholder: "10m", size: 4, maxLength: 6 }), true, "How long one attempt may take, such as 30s or 10m"),
           field("Retries", "attempts", input(s.max_attempts ? s.max_attempts - 1 : "", { type: "number", min: 0, max: 99, placeholder: "0" }), true, "How often a failed attempt is retried"))),
@@ -1874,9 +2003,12 @@ const WorkflowLogic = (() => {
       protectedPaths ? h("div", { className: "field-wide" }, field("Protected paths", "protected", protectedPaths, false, "Files and folders the agent cannot change, one glob per line, such as tests/** or verify.sh")) : null,
       s.service === "devpod" ? rulesEditor(s) : null);
     if (allowFailure) { allowFailure.id = fid("allow_failure"); allowFailure.dataset.field = "allow_failure"; }
+    if (readOnlyPod) { readOnlyPod.id = fid("read_only"); readOnlyPod.dataset.field = "read_only"; }
+    if (stopOnExitPod) { stopOnExitPod.id = fid("stop_on_exit"); stopOnExitPod.dataset.field = "stop_on_exit"; }
+    if (humanCheck) { humanCheck.id = fid("human"); humanCheck.dataset.field = "human"; }
     // Name fields are as wide as their text, also while typing.
     const one = question || command; // the one sentence or line that wraps and grows
-    const fitted = [id, agent, activity, service, nested, nestedVersion, lead, onReject, repository, ...["source_branch", "source_commit", "work_branch", "name"].map((name) => form.querySelector(`[data-field="${name}"]`))].filter(Boolean);
+    const fitted = [id, agent, activity, service, nested, nestedVersion, lead, onReject, repository, podTimeoutMode, ...["source_branch", "source_commit", "work_branch", "name"].map((name) => form.querySelector(`[data-field="${name}"]`))].filter(Boolean);
     const grow = (el) => { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; };
     requestAnimationFrame(() => { for (const el of fitted) if (el.isConnected) fitWidth(el); if (one?.isConnected) grow(one); });
     form.addEventListener("input", (ev) => { if (fitted.includes(ev.target)) fitWidth(ev.target); if (ev.target === one) grow(one); });
@@ -2050,8 +2182,8 @@ const WorkflowLogic = (() => {
       focusMember(b);
     };
     const makeLead = (m) => { teamPick = null; edit((current) => applyTeam(current, { ...current, ...L.setLead(current, m.ref) })); focusMember(m.name); };
-    const remove = (m) => { teamPick = null; edit((current) => applyTeam(current, { ...current, ...L.removeMember(current, m.name) }), "Removed"); };
-    const leadBlocker = (m) => (m.lead ? "Leads the team already" : m.kind === "workflow" ? "A workflow cannot lead a team" : "");
+    const remove = (m) => { teamPick = null; edit((current) => (m.kind === "human" ? (delete current.human, delete current.entry_channel, applyTeam(current, current)) : applyTeam(current, { ...current, ...L.removeMember(current, m.name) })), "Removed"); };
+    const leadBlocker = (m) => (m.lead ? "Leads the team already" : m.kind === "workflow" ? "A workflow cannot lead a team" : m.kind === "human" ? "Human cannot lead a team" : "");
     const removeBlocker = (m) => (m.lead ? "A team needs its lead agent; Lead agent replaces it" : "");
 
     const lines = el("svg", { class: "team-lines", width: "100%", height, "aria-hidden": "true" });
@@ -2086,9 +2218,9 @@ const WorkflowLogic = (() => {
     }
 
     const tiles = members.map((m, i) => {
-      const gone = m.kind === "agent" ? state.agentsLoaded && !state.agentRefs.includes(m.ref) : missingWorkflow(m.ref);
+      const gone = m.kind === "agent" ? state.agentsLoaded && !state.agentRefs.includes(m.ref) : m.kind === "workflow" ? missingWorkflow(m.ref) : false;
       // A workflow member is named by its workflow; its second line names the pinned version.
-      const word = gone ? "Missing" : m.lead ? "Lead" : m.kind === "workflow" ? `Workflow ${L.versionWord(m.ref)}`.trim() : "";
+      const word = gone ? "Missing" : m.lead ? "Lead" : m.kind === "human" ? "Human" : m.kind === "workflow" ? `Workflow ${L.versionWord(m.ref)}`.trim() : "";
       const newer = m.kind === "workflow" && !gone ? pinNewest(WorkflowRef.nameOf(m.ref)) : "";
       const on = picked === m;
       const tile = h("button", {
@@ -2231,7 +2363,8 @@ const WorkflowLogic = (() => {
       // A workflow joins pinned to its newest version, once: a member is named by its workflow.
       const flows = nestable().filter((name) => !members.some((m) => m.kind === "workflow" && WorkflowRef.nameOf(m.ref) === name)).map(pinNewest)
         .map((ref) => [`${refLabel(ref)} (workflow)`, () => add("workflows", ref), "", `Adds the workflow ${refLabel(ref)} as a member`]);
-      const items = [...agents, ...(agents.length && flows.length ? ["-"] : []), ...flows];
+      const humanItem = !s.human ? [["Human (person)", () => edit((current) => { current.human = true; applyTeam(current, current); }), "", "Adds human as a team participant"]] : [];
+      const items = [...humanItem, ...(humanItem.length && (agents.length || flows.length) ? ["-"] : []), ...agents, ...(agents.length && flows.length ? ["-"] : []), ...flows];
       openMenu(ev, items.length ? items : [["Nothing left to add", () => {}, "", "Every agent and workflow is a member already", true]]);
     });
 
@@ -2614,7 +2747,7 @@ const WorkflowLogic = (() => {
     for (let n = 2; step(id); n++) id = `${s.id}-copy-${n}`;
     const copy = { id, service: s.service };
     for (const k of ["activity", "agent", "agents", "question", "timeout", "max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",
-      "repository", "source_branch", "source_commit", "work_branch", "name", "protected", "rules", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
+      "human", "entry_channel", "repository", "source_branch", "source_commit", "work_branch", "read_only", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
     copy.position = { x: s.position.x + 40, y: s.position.y + 40 };
     workflow().steps.push(copy);
     state.selected = id;

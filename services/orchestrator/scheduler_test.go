@@ -841,8 +841,8 @@ func TestScheduleReadFromAPICanBeSentBack(t *testing.T) {
 	_, read = call(http.MethodGet, "/api/schedules/"+view.ID, "", nil)
 	var current ScheduleView
 	_ = json.Unmarshal([]byte(read), &current)
-	typo := fmt.Sprintf(`{"revision":%q,"name":"Round trip","enabeld":true,"workflow":"ops/triage","workflow_version":1,"cron":"0 9 * * 1","timezone":"Europe/Berlin","input":{"mode":"empty"}}`, current.Revision)
-	if code, body := call(http.MethodPut, "/api/schedules/"+view.ID, typo, nil); code != http.StatusBadRequest || !strings.Contains(body, "enabeld") {
+	typo := fmt.Sprintf(`{"revision":%q,"name":"Round trip","extra_field":true,"workflow":"ops/triage","workflow_version":1,"cron":"0 9 * * 1","timezone":"Europe/Berlin","input":{"mode":"empty"}}`, current.Revision)
+	if code, body := call(http.MethodPut, "/api/schedules/"+view.ID, typo, nil); code != http.StatusBadRequest || !strings.Contains(body, "extra_field") {
 		t.Fatalf("put with a misspelled field = %d %s", code, body)
 	}
 }

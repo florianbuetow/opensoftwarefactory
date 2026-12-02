@@ -23,7 +23,8 @@ var (
 		"id", "service", "activity", "agent", "agents", "question", "workflow", "workflows", "channels", "max_turns",
 		"member_positions", "on_reject", "max_rejections", "repository", "source_branch", "work_branch", "name",
 		"protected", "rules", "command", "allow_failure", "depends_on", "timeout", "max_attempts", "capacity", "size",
-		"input_timeout", "position", "source_commit",
+		"input_timeout", "position", "source_commit", "timeout_seconds", "timeout_mode", "read_only",
+		"human", "entry_channel", "stop_on_exit",
 	}
 )
 

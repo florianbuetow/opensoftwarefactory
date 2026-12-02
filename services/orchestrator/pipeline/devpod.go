@@ -60,6 +60,8 @@ type DevPod struct {
 	SourceBranch string `json:"source_branch"`
 	SourceCommit string `json:"source_commit,omitempty"`
 	WorkBranch   string `json:"work_branch"`
+	PRNumber     int    `json:"pr_number,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
 }
 
 // DevPodOutput is the output document of a devpod step.
@@ -70,7 +72,9 @@ type DevPodOutput struct {
 	SourceCommit string `json:"source_commit,omitempty"`
 	WorkBranch   string `json:"work_branch"`
 	StartCommit  string `json:"start_commit"`
+	PRNumber     int    `json:"pr_number,omitempty"`
 	Reused       bool   `json:"reused"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
 }
 
 // CommandOutput is the output document of a command step.
@@ -83,14 +87,18 @@ type CommandOutput struct {
 
 // CreatePod is the body of POST /api/devpods.
 type CreatePod struct {
-	Repository   string   `json:"repository"`
-	SourceBranch string   `json:"source_branch"`
-	SourceCommit string   `json:"source_commit,omitempty"`
-	WorkBranch   string   `json:"work_branch"`
-	Name         string   `json:"name,omitempty"`
-	Run          string   `json:"run"`
-	Protected    []string `json:"protected,omitempty"`
-	Rules        []Rule   `json:"rules,omitempty"`
+	Repository     string   `json:"repository"`
+	SourceBranch   string   `json:"source_branch"`
+	SourceCommit   string   `json:"source_commit,omitempty"`
+	WorkBranch     string   `json:"work_branch"`
+	Name           string   `json:"name,omitempty"`
+	Run            string   `json:"run"`
+	TimeoutMode    string   `json:"timeout_mode,omitempty"`
+	Protected      []string `json:"protected,omitempty"`
+	Rules          []Rule   `json:"rules,omitempty"`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
+	PRNumber       int      `json:"pr_number,omitempty"`
+	ReadOnly       bool     `json:"read_only,omitempty"`
 }
 
 // CreatedPod is the answer to POST /api/devpods.
@@ -304,17 +312,21 @@ func connectorFailure(err error) error {
 // CreateDevPodRequest describes the dev pod a devpod step creates. Metadata names the run's
 // metadata object, which receives the pod.
 type CreateDevPodRequest struct {
-	TraceID      string   `json:"trace_id"`
-	Step         string   `json:"step"`
-	Repository   string   `json:"repository"`
-	SourceBranch string   `json:"source_branch"`
-	SourceCommit string   `json:"source_commit,omitempty"`
-	WorkBranch   string   `json:"work_branch"`
-	Name         string   `json:"name,omitempty"`
-	Protected    []string `json:"protected,omitempty"`
-	Artifact     string   `json:"artifact"`
-	Metadata     string   `json:"metadata"`
-	Rules        []Rule   `json:"rules,omitempty"`
+	TraceID        string   `json:"trace_id"`
+	Step           string   `json:"step"`
+	Repository     string   `json:"repository"`
+	SourceBranch   string   `json:"source_branch"`
+	SourceCommit   string   `json:"source_commit,omitempty"`
+	WorkBranch     string   `json:"work_branch"`
+	Name           string   `json:"name,omitempty"`
+	Artifact       string   `json:"artifact"`
+	Metadata       string   `json:"metadata"`
+	TimeoutMode    string   `json:"timeout_mode,omitempty"`
+	Protected      []string `json:"protected,omitempty"`
+	Rules          []Rule   `json:"rules,omitempty"`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
+	PRNumber       int      `json:"pr_number,omitempty"`
+	ReadOnly       bool     `json:"read_only,omitempty"`
 }
 
 // DevPodResult is the artifact of a devpod step and the pod it created.
@@ -331,7 +343,7 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 	if err != nil {
 		return DevPodResult{}, err
 	}
-	if req.Repository != "" && req.WorkBranch == req.SourceBranch {
+	if req.Repository != "" && !req.ReadOnly && req.WorkBranch == req.SourceBranch {
 		return DevPodResult{}, temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("the work branch %q must differ from the source branch", req.WorkBranch), "InvalidWorkBranch", nil,
 		)
@@ -339,7 +351,8 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 	sourceCommit := strings.ToLower(strings.TrimSpace(req.SourceCommit))
 	created, err := c.CreatePod(ctx, &CreatePod{
 		Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch, Name: req.Name,
-		Run: req.TraceID, Protected: req.Protected, Rules: req.Rules,
+		Run: req.TraceID, Protected: req.Protected, Rules: req.Rules, TimeoutSeconds: req.TimeoutSeconds, TimeoutMode: req.TimeoutMode,
+		PRNumber: req.PRNumber, ReadOnly: req.ReadOnly,
 	})
 	if err != nil {
 		return DevPodResult{}, connectorFailure(fmt.Errorf("creating the dev pod: %w", err))
@@ -356,11 +369,11 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 			created.StartCommit = strings.TrimSpace(head.Stdout)
 		}
 	}
-	pod := DevPod{ID: created.ID, Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch}
+	pod := DevPod{ID: created.ID, Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch, PRNumber: req.PRNumber, ReadOnly: req.ReadOnly}
 	meta := Meta{Creator: sessionCreator, TraceID: req.TraceID}
 	out := DevPodOutput{
 		Pod: pod.ID, Repository: pod.Repository, SourceBranch: pod.SourceBranch, SourceCommit: pod.SourceCommit,
-		WorkBranch: pod.WorkBranch, StartCommit: created.StartCommit, Reused: created.Reused,
+		WorkBranch: pod.WorkBranch, StartCommit: created.StartCommit, PRNumber: req.PRNumber, Reused: created.Reused, ReadOnly: req.ReadOnly,
 	}
 	err = a.putJSON(ctx, req.Artifact, out, meta)
 	if err != nil {
@@ -464,9 +477,11 @@ func (a *Activities) StopDevPod(ctx context.Context, req StopDevPodRequest) (Ste
 		return StepResult{}, connectorFailure(fmt.Errorf("deleting dev pod %q: %w", req.Pod, err))
 	}
 	out := map[string]any{"pod": req.Pod, "stopped": true}
-	err = a.putJSON(ctx, req.Artifact, out, Meta{Creator: sessionCreator, TraceID: req.TraceID})
-	if err != nil {
-		return StepResult{}, err
+	if req.Artifact != "" {
+		err = a.putJSON(ctx, req.Artifact, out, Meta{Creator: sessionCreator, TraceID: req.TraceID})
+		if err != nil {
+			return StepResult{}, err
+		}
 	}
 	return StepResult{Artifact: req.Artifact}, nil
 }

@@ -7,15 +7,24 @@ import { preflight, run, sweep } from "./e2e-ui.js";
 function factory({ failOneStep = false, deleteFails = false } = {}) {
   const calls = [];
   const runs = new Map([["stray", "test/waits-for-person"], ["theirs", "default/workflow-1"]]);
+  const shutdowns = new Map();
   let next = 0;
-  const call = async (method, route) => {
+  const call = async (method, route, body) => {
     calls.push(`${method} ${route}`);
-    if (route === "/api/orchestrator/workflows") return { workflows: [{ name: "test/one-step" }, { name: "test/waits-for-person" }, { name: "test/team-turn-timeout" }, { name: "default/workflow-1" }] };
+    if (route === "/api/orchestrator/workflows") return { workflows: [{ name: "test/one-step" }, { name: "test/waits-for-person" }, { name: "test/team-turn-timeout" }, { name: "test/persistent-shutdown" }, { name: "default/workflow-1" }] };
     const start = /^\/api\/orchestrator\/workflows\/(.+)\/runs$/.exec(route);
     if (method === "POST" && start) { const trace = `t${++next}`; runs.set(trace, decodeURIComponent(start[1])); return { trace_id: trace }; }
+    const sd = /^\/api\/orchestrator\/runs\/(.+)\/shutdown$/.exec(route);
+    if (method === "POST" && sd) {
+      const mode = body ? JSON.parse(body).mode : "cooperative";
+      shutdowns.set(sd[1], mode);
+      return { ok: true, mode };
+    }
     const status = /^\/api\/orchestrator\/runs\/(.+)$/.exec(route);
     if (method === "GET" && status) {
       const workflow = runs.get(status[1]);
+      if (shutdowns.get(status[1]) === "forced") return { status: "Cancelled" };
+      if (shutdowns.get(status[1]) === "cooperative") return { status: "Completed" };
       if (workflow === "test/team-turn-timeout") return { status: "Failed" };
       return { status: workflow === "test/one-step" ? (failOneStep ? "Failed" : "Completed") : "Running" };
     }
@@ -28,7 +37,7 @@ function factory({ failOneStep = false, deleteFails = false } = {}) {
     if (metadata && runs.get(metadata[1]) === "test/team-turn-timeout")
       return { failed_step: "review", failed_team_member: "echo", failed_agent: "test/echo@v1" };
     const list = /^\/api\/blobs\/list\/runs\/(.+)$/.exec(route);
-    if (list) return { objects: [{ id: `runs/${list[1]}/answer` }] };
+    if (list) return { objects: [{ id: `runs/${list[1]}/answer` }, { id: `runs/${list[1]}/watch` }, ...(shutdowns.get(list[1]) === "cooperative" ? [{ id: `runs/${list[1]}/cleanup` }] : [])] };
     if (method === "POST" && route === "/api/orchestrator/schedules") return { id: "sched-1" };
     if (method === "POST" && route === "/api/orchestrator/schedules/sched-1/run") { const trace = `t${++next}`; runs.set(trace, "test/one-step"); return { trace_id: trace }; }
     if (method === "GET" && route === "/api/orchestrator/schedules/sched-1/runs") {
@@ -48,6 +57,9 @@ test("the live check runs only the test workflows and leaves no test run behind"
   assert.deepEqual(started, [
     "POST /api/orchestrator/workflows/test%2Fone-step/runs",
     "POST /api/orchestrator/workflows/test%2Fwaits-for-person/runs",
+    "POST /api/orchestrator/runs/t2/shutdown",
+    "POST /api/orchestrator/workflows/test%2Fpersistent-shutdown/runs",
+    "POST /api/orchestrator/runs/t3/shutdown",
     "POST /api/orchestrator/workflows/test%2Fteam-turn-timeout/runs",
     "POST /api/orchestrator/schedules",
     "POST /api/orchestrator/schedules/sched-1/run",
@@ -73,12 +85,12 @@ test("preflight fails unless the factory is fully up, naming what is missing", a
     if (route in overrides) { const v = overrides[route]; if (v instanceof Error) throw v; return v; }
     if (route === "/healthz") return { status: "ok" };
     if (route === "/api/cluster/deployments") return { items: [{ metadata: { name: "orchestrator" }, spec: { replicas: 1 }, status: { readyReplicas: 1 } }] };
-    if (route === "/api/orchestrator/workflows") return { workflows: [{ name: "test/one-step" }, { name: "test/waits-for-person" }, { name: "test/team-turn-timeout" }] };
+    if (route === "/api/orchestrator/workflows") return { workflows: [{ name: "test/one-step" }, { name: "test/waits-for-person" }, { name: "test/team-turn-timeout" }, { name: "test/persistent-shutdown" }] };
     throw new Error(`unexpected ${method} ${route}`);
   };
   await preflight({ call: up() });
   await assert.rejects(preflight({ call: up({ "/healthz": new Error("fetch failed") }) }), /does not answer \(fetch failed\): start the factory with just start/);
   await assert.rejects(preflight({ call: up({ "/api/cluster/deployments": { items: [] } }) }), /reports no deployments/);
   await assert.rejects(preflight({ call: up({ "/api/cluster/deployments": { items: [{ metadata: { name: "agent" }, spec: { replicas: 1 }, status: {} }] } }) }), /not fully up; not ready: agent \(0\/1\)/);
-  await assert.rejects(preflight({ call: up({ "/api/orchestrator/workflows": { workflows: [{ name: "test/one-step" }] } }) }), /fixtures are not published \(test\/waits-for-person, test\/team-turn-timeout\): run just deploy/);
+  await assert.rejects(preflight({ call: up({ "/api/orchestrator/workflows": { workflows: [{ name: "test/one-step" }] } }) }), /fixtures are not published \(test\/waits-for-person, test\/team-turn-timeout, test\/persistent-shutdown\): run just deploy/);
 });

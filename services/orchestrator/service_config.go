@@ -29,6 +29,15 @@ type schedulerConfig struct {
 	MaxHistoryEntries *int    `yaml:"max_history_entries"`
 }
 
+type teamCommsConfig struct {
+	MaxAge            *string `yaml:"max_age"`
+	MaxMsgsPerSubject *int64  `yaml:"max_msgs_per_subject"`
+	MaxMessageBytes   *int    `yaml:"max_message_bytes"`
+	DefaultPullLimit  *int    `yaml:"default_pull_limit"`
+	MaxPullLimit      *int    `yaml:"max_pull_limit"`
+	PullBatchSize     *int    `yaml:"pull_batch_size"`
+}
+
 type pipelineConfig struct {
 	DefaultMaxTurns       *int    `yaml:"default_max_turns"`
 	MaxDepth              *int    `yaml:"max_depth"`
@@ -48,12 +57,22 @@ type serviceConfig struct {
 	Pipeline      pipelineConfig      `yaml:"pipeline"`
 	Recalculation recalculationConfig `yaml:"recalculation"`
 	Scheduler     schedulerConfig     `yaml:"scheduler"`
+	TeamComms     teamCommsConfig     `yaml:"team_comms"`
 }
 
 type schedulerSettings struct {
 	TickInterval      time.Duration
 	DueGraceWindow    time.Duration
 	MaxHistoryEntries int
+}
+
+type teamCommsSettings struct {
+	MaxAge            time.Duration
+	MaxMsgsPerSubject int64
+	MaxMessageBytes   int
+	DefaultPullLimit  int
+	MaxPullLimit      int
+	PullBatchSize     int
 }
 
 type pipelineSettings struct {
@@ -71,6 +90,7 @@ type pipelineSettings struct {
 
 type serviceSettings struct {
 	Scheduler              schedulerSettings
+	TeamComms              teamCommsSettings
 	Pipeline               pipelineSettings
 	MetadataSchemaVersion  int
 	MaxBodyBytes           int64
@@ -191,6 +211,30 @@ func (c *serviceConfig) schedulerMaxHistoryEntries() (int, error) {
 	return requiredPositive("scheduler.max_history_entries", c.Scheduler.MaxHistoryEntries)
 }
 
+func (c *serviceConfig) teamCommsMaxAge() (time.Duration, error) {
+	return requiredDuration("team_comms.max_age", c.TeamComms.MaxAge)
+}
+
+func (c *serviceConfig) teamCommsMaxMsgsPerSubject() (int64, error) {
+	return requiredPositive("team_comms.max_msgs_per_subject", c.TeamComms.MaxMsgsPerSubject)
+}
+
+func (c *serviceConfig) teamCommsMaxMessageBytes() (int, error) {
+	return requiredPositive("team_comms.max_message_bytes", c.TeamComms.MaxMessageBytes)
+}
+
+func (c *serviceConfig) teamCommsDefaultPullLimit() (int, error) {
+	return requiredPositive("team_comms.default_pull_limit", c.TeamComms.DefaultPullLimit)
+}
+
+func (c *serviceConfig) teamCommsMaxPullLimit() (int, error) {
+	return requiredPositive("team_comms.max_pull_limit", c.TeamComms.MaxPullLimit)
+}
+
+func (c *serviceConfig) teamCommsPullBatchSize() (int, error) {
+	return requiredPositive("team_comms.pull_batch_size", c.TeamComms.PullBatchSize)
+}
+
 func (c *serviceConfig) settings() (serviceSettings, error) {
 	var settings serviceSettings
 	var err error
@@ -241,6 +285,27 @@ func (c *serviceConfig) settings() (serviceSettings, error) {
 	}
 	if settings.Scheduler.MaxHistoryEntries, err = c.schedulerMaxHistoryEntries(); err != nil {
 		return serviceSettings{}, err
+	}
+	if settings.TeamComms.MaxAge, err = c.teamCommsMaxAge(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.TeamComms.MaxMsgsPerSubject, err = c.teamCommsMaxMsgsPerSubject(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.TeamComms.MaxMessageBytes, err = c.teamCommsMaxMessageBytes(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.TeamComms.DefaultPullLimit, err = c.teamCommsDefaultPullLimit(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.TeamComms.MaxPullLimit, err = c.teamCommsMaxPullLimit(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.TeamComms.PullBatchSize, err = c.teamCommsPullBatchSize(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.TeamComms.DefaultPullLimit > settings.TeamComms.MaxPullLimit {
+		return serviceSettings{}, errors.New("team_comms.default_pull_limit must not exceed team_comms.max_pull_limit")
 	}
 	if settings.Pipeline.DefaultCommandTimeout > settings.Pipeline.MaxCommandTimeout {
 		return serviceSettings{}, errors.New("pipeline.default_command_timeout must not exceed pipeline.max_command_timeout")

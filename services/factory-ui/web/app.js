@@ -20,6 +20,7 @@ const PAGES = [
   { name: "events", title: "Eventlog", icon: "eventlog", tip: "Workflow event history" },
   { name: "decisions", title: "Decisions", icon: "gate", tip: "Gates waiting for a person" },
   { name: "sessions", title: "Sessions", icon: "chat", tip: "Interactive sessions waiting for a person" },
+  { name: "chats", title: "Chats", icon: "chat", tip: "Live team chats waiting for a person" },
   { name: "agents", title: "Agents", icon: "agent", tip: "Versioned agent definitions" },
   { name: "policies", title: "Policies", icon: "policy", tip: "Versioned policies" },
   { name: "skills", title: "Skills", icon: "skill", tip: "Versioned skills" },
@@ -42,7 +43,7 @@ const NAV_GROUPS = [
   { name: "Main", icon: "metrics", pages: ["overview", "metrics", "cluster", "system-diagram"] },
   { name: "Automation", icon: "history", pages: ["intake", "schedules", "events"] },
   { name: "Factory", icon: "workflow", pages: ["workflows", "agents", "runs", "devpods", "evaluations"] },
-  { name: "Tasks", icon: "gate", pages: ["decisions", "sessions"] },
+  { name: "Human", icon: "gate", pages: ["decisions", "sessions", "chats"] },
   { name: "Connectors", icon: "connector", pages: ["connectors", "mcp-gateway", "tools"] },
   { name: "Context", icon: "memory", pages: ["policies", "skills", "artifacts"], planned: [{ before: "artifacts", title: "Memory", note: "Planned feature", icon: "memory" }] },
 ];
@@ -1427,6 +1428,32 @@ function showSessionsBadge() {
   document.dispatchEvent(new Event("sessionschange"));
 }
 
+// Active team conversations where Human is a participant, backed by JetStream NumPending.
+const chatsState = { chats: [], unreadTotal: 0, loaded: false, error: "" };
+
+async function refreshChats() {
+  try {
+    const res = await api("GET", "/api/orchestrator/chats");
+    chatsState.chats = res.chats || [];
+    chatsState.unreadTotal = Number(res.unread_total) || 0;
+    chatsState.loaded = true;
+    chatsState.error = "";
+  } catch (e) { chatsState.error = e.message; }
+  showChatsBadge();
+}
+
+function showChatsBadge() {
+  updateNavCounts();
+  const badge = $("chats-badge");
+  if (badge) {
+    badge.textContent = chatsState.unreadTotal || "";
+    badge.hidden = !chatsState.unreadTotal;
+    badge.title = `${chatsState.unreadTotal} unread chat message${chatsState.unreadTotal === 1 ? "" : "s"}`;
+  }
+  fitMenu();
+  document.dispatchEvent(new Event("chatschange"));
+}
+
 // The factory's services (the cluster's deployments), polled every 10 s with the gates: Overview
 // shows them, and the top bar marks a service that is not ready.
 const clusterHealth = { services: [], loaded: false, error: "" };
@@ -1509,6 +1536,10 @@ const PANELS = {
     { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
     { column: ".teamview-files", prop: "--col-detail", min: 0, max: 720, edge: "left" },
   ],
+  chats: [
+    { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
+    { column: ".chats-files", prop: "--col-detail", min: 0, max: 720, edge: "left" },
+  ],
   judges: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   tools: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   agents: [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
@@ -1533,7 +1564,7 @@ const widthKey = (tab, prop) => `factory.width.${tab}.${prop}`;
 
 const sidebarToggles = {};
 // Pages whose right column can be hidden with the detail toggle.
-const DETAIL_PANELS = { runs: ".run-detail", evaluations: ".evaluation-detail", decisions: ".decision-detail", sessions: ".session-files", teams: ".teamview-files", artifacts: ".content-panel", "mcp-gateway": ".mcp-test" };
+const DETAIL_PANELS = { runs: ".run-detail", evaluations: ".evaluation-detail", decisions: ".decision-detail", sessions: ".session-files", teams: ".teamview-files", chats: ".chats-files", artifacts: ".content-panel", "mcp-gateway": ".mcp-test" };
 const detailToggles = {}; // right-panel toggles for pages with a fixed right panel
 const pageToggles = {}; // extra header toggles per page, registered by the page
 // reserveToggles keeps the toggles from covering a panel header: the visible panel at the
@@ -1783,11 +1814,12 @@ function setPageActions(...nodes) {
 const pageHrefs = new Map();
 let navPopover = null, navTrigger = null;
 
-// The pages of the Tasks menu that count what waits for a person. The menu item carries the
-// counts, and so does each page's row in the open menu, so it is clear where the tasks wait.
+// The pages of the Human menu that count what waits for a person. The menu item carries the
+// counts, and so does each page's row in the open menu, so it is clear where work waits.
 const NAV_COUNTS = {
   decisions: { count: () => decisionsState.pending.length, noun: "gate" },
   sessions: { count: () => sessionsState.pending.length, noun: "session" },
+  chats: { count: () => chatsState.unreadTotal, noun: "unread chat" },
 };
 function setNavCount(badge, name) {
   const n = NAV_COUNTS[name].count();
@@ -1797,7 +1829,7 @@ function setNavCount(badge, name) {
   return badge;
 }
 // navCountBadge is the count on a page's row in the open menu, or null for a page that counts nothing.
-const navCountBadge = (name) => (NAV_COUNTS[name] ? setNavCount(h("span", { className: "badge", dataset: { count: name } }), name) : null);
+const navCountBadge = (name) => (NAV_COUNTS[name] ? setNavCount(h("span", { className: name === "chats" ? "badge badge-chats" : "badge", dataset: { count: name } }), name) : null);
 // updateNavCounts keeps the counts of an open menu in step with the menu item's.
 function updateNavCounts() {
   for (const link of navPopover?.children || []) for (const badge of link.children || []) if (badge.dataset?.count) setNavCount(badge, badge.dataset.count);
@@ -1874,7 +1906,11 @@ function buildRail() {
     const button = h("button", { type: "button", className: "nav-trigger", dataset: { group: group.name },
       "aria-haspopup": "menu", "aria-expanded": "false", onclick: (event) => openNavPopover(button, group, event?.detail === 0) },
       icon(group.icon), h("span", { className: "rail-label" }, group.name), icon("down", 12));
-    if (group.name === "Tasks") button.append(h("span", { id: "decisions-badge", className: "badge", hidden: true }), h("span", { id: "sessions-badge", className: "badge", hidden: true }));
+    if (group.name === "Human") button.append(
+      h("span", { id: "decisions-badge", className: "badge", hidden: true }),
+      h("span", { id: "sessions-badge", className: "badge", hidden: true }),
+      h("span", { id: "chats-badge", className: "badge badge-chats", hidden: true }),
+    );
     return button;
   }));
   document.addEventListener("pointerdown", (event) => {
@@ -1953,7 +1989,8 @@ function startApp() {
   refreshDecisions();
   refreshSessions();
   refreshClusterHealth();
-  setInterval(() => { if (!document.hidden) { refreshDecisions(); refreshSessions(); refreshClusterHealth(); } }, 10000);
+  refreshChats();
+  setInterval(() => { if (!document.hidden) { refreshDecisions(); refreshSessions(); refreshClusterHealth(); refreshChats(); } }, 10000);
 }
 
 window.addEventListener("DOMContentLoaded", startApp);

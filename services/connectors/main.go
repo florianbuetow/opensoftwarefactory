@@ -29,49 +29,66 @@ import (
 
 // config holds the settings read from the environment.
 type config struct {
-	podNamespace       string        // namespace of the dev pods
-	factoryNamespace   string        // namespace of the factory services
-	image              string        // image of both containers of a dev pod
-	pullPolicy         string        // image pull policy of a dev pod
-	sweep              time.Duration // how often idle pods are looked for
-	idleOverride       time.Duration // when > 0, replaces every repository's idle_minutes
-	holdTTL            time.Duration // when > 0, a hold ends this long after its last renewal
-	startTimeout       time.Duration // how long a new pod may take to answer
-	poll               time.Duration // pause between two looks at a starting pod
-	skillTimeout       int           // default limit for a skill script
-	skillOutputLines   int           // retained lines per skill script stream
-	skillOutputBytes   int           // retained bytes per skill script stream
-	skillArgsChars     int           // maximum characters in all skill call arguments
-	viewerMaxRows      int
-	viewerMaxBytes     int
-	workPort           int
-	helperPort         int
-	defaultIdleMinutes int
+	podNamespace                  string        // namespace of the dev pods
+	factoryNamespace              string        // namespace of the factory services
+	image                         string        // image of both containers of a dev pod
+	pullPolicy                    string        // image pull policy of a dev pod
+	defaultTimeoutMode            string        // dev pod default timeout mode
+	githubMentionHandle           string        // mention handle matched for GitHub intake events
+	sweep                         time.Duration // how often expired pods are looked for
+	idleOverride                  time.Duration // when > 0, overrides every pod's timeout duration in tests
+	holdTTL                       time.Duration // when > 0, a hold ends this long after its last renewal
+	startTimeout                  time.Duration // how long a new pod may take to answer
+	poll                          time.Duration // pause between two looks at a starting pod
+	githubPollInterval            time.Duration
+	githubAPITimeout              time.Duration
+	githubTokenRefreshSkew        time.Duration
+	githubSyncLookback            time.Duration
+	githubIntentTTL               time.Duration
+	skillTimeout                  int // default limit for a skill script
+	skillOutputLines              int // retained lines per skill script stream
+	skillOutputBytes              int // retained bytes per skill script stream
+	skillArgsChars                int // maximum characters in all skill call arguments
+	viewerMaxRows                 int
+	viewerMaxBytes                int
+	workPort                      int
+	helperPort                    int
+	defaultTimeoutSeconds         int
+	githubMaxActiveIntents        int
+	githubMaxUploadPackProbeBytes int
+	githubMaxMCPBodyBytes         int
 }
 
 type service struct {
-	kube            cluster
-	js              jetstream.JetStream
-	http            *http.Client // calls to factory services and GitHub
-	podHTTP         *http.Client // calls into dev pods; the time limit comes from the context
-	log             *slog.Logger
-	podURL          func(ip string, port int) string
-	resolve         func(host string) ([]string, error)
-	now             func() time.Time
-	intakeStatus    map[string]bindingStatus  // guarded by intakeMu
-	viewers         map[string]*viewerSession // guarded by viewerMu
-	pods            map[string]*devPod        // guarded by mu
-	conns           map[string]podConn        // guarded by mu
-	commands        map[string]cachedCommands // guarded by mu
-	registry        string
-	skillRegistry   string
-	githubAPI       string
-	gitHostURL      string
-	eventStream     string
-	orchestratorURL string
-	blobs           blobClient
-	cfg             config
+	kube              cluster
+	js                jetstream.JetStream
+	githubApp         *githubApp
+	http              *http.Client // calls to factory services and GitHub
+	podHTTP           *http.Client // calls into dev pods; the time limit comes from the context
+	log               *slog.Logger
+	podURL            func(ip string, port int) string
+	resolve           func(host string) ([]string, error)
+	now               func() time.Time
+	intakeStatus      map[string]bindingStatus       // guarded by intakeMu
+	viewers           map[string]*viewerSession      // guarded by viewerMu
+	pods              map[string]*devPod             // guarded by mu
+	conns             map[string]podConn             // guarded by mu
+	commands          map[string]cachedCommands      // guarded by mu
+	githubIntents     map[string]githubInstallIntent // guarded by githubMu
+	registry          string
+	skillRegistry     string
+	githubAPI         string
+	githubWebURL      string
+	githubGitBase     string
+	githubMCPURL      string
+	gitHostURL        string
+	eventStream       string
+	githubEventStream string
+	orchestratorURL   string
+	blobs             blobClient
+	cfg               config
 
+	githubMu  sync.Mutex
 	intakeMu  sync.Mutex
 	bindingMu sync.Mutex
 	viewerMu  sync.Mutex
@@ -108,7 +125,7 @@ func run() error {
 		defer cancel()
 		_ = shutdown(ctx)
 	}()
-	cfg := configFromEnv(runtimeConfig)
+	cfg := configFromEnv(&runtimeConfig)
 	kube, err := newKubeClient(env("KUBERNETES_API_URL", "https://kubernetes.default.svc"), cfg.podNamespace)
 	if err != nil {
 		return err
@@ -119,9 +136,18 @@ func run() error {
 	s.registry = strings.TrimRight(env("AGENT_REGISTRY_URL", "http://agent-registry:8080"), "/")
 	s.skillRegistry = strings.TrimRight(env("SKILL_REGISTRY_URL", "http://skill-registry:8080"), "/")
 	s.githubAPI = strings.TrimRight(env("GITHUB_API_URL", "https://api.github.com"), "/")
+	s.githubWebURL = strings.TrimRight(env("GITHUB_WEB_URL", "https://github.com"), "/")
+	s.githubGitBase = strings.TrimRight(os.Getenv("GITHUB_GIT_BASE_URL"), "/")
+	s.githubMCPURL = env("GITHUB_MCP_URL", "http://github-mcp:8082/mcp")
 	s.gitHostURL = strings.TrimRight(os.Getenv("GIT_HOST_URL"), "/")
 	s.orchestratorURL = strings.TrimRight(env("ORCHESTRATOR_URL", "http://orchestrator:8080"), "/")
 	s.eventStream = env("NATS_STREAM", "FACTORY_WORKFLOW_EVENTS")
+	s.githubEventStream = env("GITHUB_NATS_STREAM", "GITHUB_EVENTS")
+	app, err := loadGitHubAppFromEnv(s.githubAPI, client, s.now, cfg.githubTokenRefreshSkew)
+	if err != nil {
+		return fmt.Errorf("loading GitHub App configuration: %w", err)
+	}
+	s.githubApp = app
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	natsOpts, err := connectorNATSOptions()
@@ -141,7 +167,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	seedRepositories, err := readRepositorySeeds(env("CONNECTOR_SEED_FILE", "/seed/repositories.json"))
+	if streamErr := ensureGitHubEventStream(ctx, s.js, s.githubEventStream, log); streamErr != nil {
+		return streamErr
+	}
+	seedRepositories, err := readRepositorySeeds(env("CONNECTOR_SEED_FILE", "/seed/repositories.json"), runtimeConfig.DevPodDefaultTimeoutSeconds, runtimeConfig.DevPodDefaultTimeoutMode)
 	if err != nil {
 		return fmt.Errorf("reading repository seeds: %w", err)
 	}
@@ -149,6 +178,7 @@ func run() error {
 	go s.loadUntilDone(ctx)
 	go s.sweepLoop(ctx)
 	go s.runIntake(ctx)
+	go s.runGitHubPoller(ctx)
 	go s.runViewerCleanup(ctx)
 	if len(seedRepositories) > 0 {
 		go s.seedUntilDone(ctx, seedRepositories)
@@ -204,19 +234,24 @@ func validConnectorEventStream(cfg *jetstream.StreamConfig) bool {
 func newService(cfg *config, log *slog.Logger, client *http.Client, kube cluster) *service {
 	return &service{
 		cfg: *cfg, kube: kube, http: client, log: log,
-		podHTTP:      &http.Client{},
-		podURL:       func(ip string, port int) string { return "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) },
-		resolve:      net.LookupHost,
-		now:          time.Now,
-		pods:         map[string]*devPod{},
-		conns:        map[string]podConn{},
-		commands:     map[string]cachedCommands{},
-		intakeStatus: map[string]bindingStatus{},
-		viewers:      map[string]*viewerSession{},
+		podHTTP:           &http.Client{},
+		podURL:            func(ip string, port int) string { return "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) },
+		resolve:           net.LookupHost,
+		now:               time.Now,
+		pods:              map[string]*devPod{},
+		conns:             map[string]podConn{},
+		commands:          map[string]cachedCommands{},
+		intakeStatus:      map[string]bindingStatus{},
+		viewers:           map[string]*viewerSession{},
+		githubIntents:     map[string]githubInstallIntent{},
+		githubWebURL:      "https://github.com",
+		githubMCPURL:      "http://github-mcp:8082/mcp",
+		eventStream:       "FACTORY_WORKFLOW_EVENTS",
+		githubEventStream: "GITHUB_EVENTS",
 	}
 }
 
-func configFromEnv(runtime connectorRuntimeConfig) config {
+func configFromEnv(runtime *connectorRuntimeConfig) config {
 	factory := os.Getenv("FACTORY_NAMESPACE")
 	if factory == "" {
 		if data, err := os.ReadFile(serviceAccountDir + "/namespace"); err == nil {
@@ -227,24 +262,34 @@ func configFromEnv(runtime connectorRuntimeConfig) config {
 		factory = "opensoftwarefactory"
 	}
 	return config{
-		podNamespace:       env("DEVPOD_NAMESPACE", "opensoftwarefactory-devpods"),
-		factoryNamespace:   factory,
-		image:              env("DEVPOD_IMAGE", "opensoftwarefactory-devpod:local"),
-		pullPolicy:         env("DEVPOD_IMAGE_PULL_POLICY", "Never"),
-		sweep:              seconds("DEVPOD_SWEEP_SECONDS", 60),
-		idleOverride:       seconds("DEVPOD_IDLE_SECONDS", 0),
-		holdTTL:            seconds("DEVPOD_HOLD_SECONDS", 0),
-		startTimeout:       seconds("DEVPOD_START_SECONDS", 180),
-		poll:               time.Second,
-		skillTimeout:       positiveInt("SKILL_SCRIPT_TIMEOUT_SECONDS", 180),
-		skillOutputLines:   positiveInt("SKILL_OUTPUT_MAX_LINES", 1000),
-		skillOutputBytes:   positiveInt("SKILL_OUTPUT_MAX_BYTES", 10240),
-		skillArgsChars:     positiveInt("SKILL_ARGS_MAX_CHARS", 1000),
-		viewerMaxRows:      runtime.ViewerMaxRows,
-		viewerMaxBytes:     runtime.ViewerMaxBytes,
-		workPort:           runtime.WorkPort,
-		helperPort:         runtime.HelperPort,
-		defaultIdleMinutes: runtime.DevPodIdleMinutes,
+		podNamespace:                  env("DEVPOD_NAMESPACE", "opensoftwarefactory-devpods"),
+		factoryNamespace:              factory,
+		image:                         env("DEVPOD_IMAGE", "opensoftwarefactory-devpod:local"),
+		pullPolicy:                    env("DEVPOD_IMAGE_PULL_POLICY", "Never"),
+		sweep:                         seconds("DEVPOD_SWEEP_SECONDS", 60),
+		idleOverride:                  seconds("DEVPOD_IDLE_SECONDS", 0),
+		holdTTL:                       seconds("DEVPOD_HOLD_SECONDS", 0),
+		startTimeout:                  seconds("DEVPOD_START_SECONDS", 180),
+		poll:                          time.Second,
+		skillTimeout:                  positiveInt("SKILL_SCRIPT_TIMEOUT_SECONDS", 180),
+		skillOutputLines:              positiveInt("SKILL_OUTPUT_MAX_LINES", 1000),
+		skillOutputBytes:              positiveInt("SKILL_OUTPUT_MAX_BYTES", 10240),
+		skillArgsChars:                positiveInt("SKILL_ARGS_MAX_CHARS", 1000),
+		viewerMaxRows:                 runtime.ViewerMaxRows,
+		viewerMaxBytes:                runtime.ViewerMaxBytes,
+		workPort:                      runtime.WorkPort,
+		helperPort:                    runtime.HelperPort,
+		defaultTimeoutSeconds:         runtime.DevPodDefaultTimeoutSeconds,
+		defaultTimeoutMode:            runtime.DevPodDefaultTimeoutMode,
+		githubPollInterval:            time.Duration(runtime.GitHubPollIntervalSeconds) * time.Second,
+		githubAPITimeout:              time.Duration(runtime.GitHubAPITimeoutSeconds) * time.Second,
+		githubTokenRefreshSkew:        time.Duration(runtime.GitHubTokenRefreshSkewSeconds) * time.Second,
+		githubSyncLookback:            time.Duration(runtime.GitHubSyncLookbackSeconds) * time.Second,
+		githubIntentTTL:               time.Duration(runtime.GitHubIntentTTLSeconds) * time.Second,
+		githubMentionHandle:           runtime.GitHubMentionHandle,
+		githubMaxActiveIntents:        runtime.GitHubMaxActiveIntents,
+		githubMaxUploadPackProbeBytes: runtime.GitHubMaxUploadPackProbeBytes,
+		githubMaxMCPBodyBytes:         runtime.GitHubMaxMCPBodyBytes,
 	}
 }
 
@@ -277,7 +322,20 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("GET /api/git/repositories/{name}", s.getRepository)
 	mux.HandleFunc("PUT /api/git/repositories/{name}", s.putRepository)
 	mux.HandleFunc("DELETE /api/git/repositories/{name}", s.deleteRepository)
+	mux.HandleFunc("GET /api/git/repositories/{name}/sync", s.getGitHubRepoSync)
+	mux.HandleFunc("POST /api/git/repositories/{name}/sync", s.syncGitHubRepoNow)
+	mux.HandleFunc("GET /api/git/github/status", s.githubStatus)
+	mux.HandleFunc("POST /api/github/webhook", s.handleGitHubWebhook)
+	mux.HandleFunc("POST /api/git/github/public", s.importPublicGitHubRepo)
+	mux.HandleFunc("POST /api/git/github/app/start", s.githubAppStart)
+	mux.HandleFunc("GET /api/git/github/app/callback", s.githubAppCallback)
+	mux.HandleFunc("GET /api/git/github/installations/{id}/repositories", s.listGitHubInstallationRepos)
+	mux.HandleFunc("POST /api/git/github/app/select", s.selectGitHubAppRepo)
+	mux.HandleFunc("POST /api/github/mcp/{repo}", s.proxyGitHubMCP)
+	mux.HandleFunc("DELETE /api/github/mcp/{repo}", s.proxyGitHubMCP)
+	mux.HandleFunc("GET /api/github/mcp/{repo}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusMethodNotAllowed) })
 	mux.HandleFunc("GET /api/devpods", s.listPods)
+	mux.HandleFunc("GET /api/devpods/config", s.getDevPodConfig)
 	mux.HandleFunc("POST /api/devpods", s.createPod)
 	mux.HandleFunc("GET /api/devpods/{id}", s.getPod)
 	mux.HandleFunc("DELETE /api/devpods/{id}", s.deletePod)

@@ -301,10 +301,16 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 				if from == to {
 					continue
 				}
-				for _, channel := range step.Channels {
-					for k := 0; k < len(channel) && k < 2; k++ {
-						if channel[k] == from {
-							channel[k] = to
+				for ci := range step.Channels {
+					ch := &step.Channels[ci]
+					for k := range ch.Members {
+						if ch.Members[k] == from {
+							ch.Members[k] = to
+						}
+					}
+					for k := range ch.Senders {
+						if ch.Senders[k] == from {
+							ch.Senders[k] = to
 						}
 					}
 				}

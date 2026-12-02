@@ -40,7 +40,7 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 	}
 	helperMounts := []map[string]any{workspace}
 	volumes := []map[string]any{{"name": "workspace", "emptyDir": map[string]any{}}}
-	if repo != nil && repo.Credential != credentialNone {
+	if repo != nil && repo.Credential != credentialNone && repo.GitHubInstallationID == nil {
 		helperMounts = append(helperMounts, map[string]any{"name": "credential", "mountPath": "/credential", "readOnly": true})
 		volumes = append(volumes, map[string]any{"name": "credential", "secret": map[string]any{
 			"secretName": credentialSecret(repo.Name), "defaultMode": 0o400,

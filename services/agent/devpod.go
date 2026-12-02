@@ -22,6 +22,7 @@ var devPodIdentity = []string{"pod", "agent", "run"}
 
 // devPodCalls is the harness's control over the dev pod tool calls of one turn.
 type devPodCalls struct {
+	publishFailures map[string]string
 	pod, agent, run string
 	reason          string
 	blocked         bool
@@ -32,12 +33,46 @@ type devPodKey struct{}
 // withDevPod notes the dev pod of the run (empty when it has none), the agent reference with
 // its version and the run ID for the dev pod tool calls of a turn.
 func withDevPod(ctx context.Context, pod, agent, run string) context.Context {
-	return context.WithValue(ctx, devPodKey{}, &devPodCalls{pod: strings.TrimSpace(pod), agent: agent, run: run})
+	return context.WithValue(ctx, devPodKey{}, &devPodCalls{
+		pod: strings.TrimSpace(pod), agent: agent, run: run,
+		publishFailures: map[string]string{},
+	})
 }
 
 func devPodOf(ctx context.Context) *devPodCalls {
 	d, _ := ctx.Value(devPodKey{}).(*devPodCalls)
 	return d
+}
+
+func recordPublishResult(ctx context.Context, toolName string, failed bool, text string) {
+	if toolName != "push_branch" && toolName != "create_pull_request" {
+		return
+	}
+	d := devPodOf(ctx)
+	if d == nil {
+		return
+	}
+	if d.publishFailures == nil {
+		d.publishFailures = map[string]string{}
+	}
+	if failed {
+		d.publishFailures[toolName] = strings.TrimPrefix(strings.TrimSpace(text), "Error: ")
+		return
+	}
+	delete(d.publishFailures, toolName)
+}
+
+func unresolvedPublishError(ctx context.Context) error {
+	d := devPodOf(ctx)
+	if d == nil || len(d.publishFailures) == 0 {
+		return nil
+	}
+	for _, op := range []string{"push_branch", "create_pull_request"} {
+		if msg := strings.TrimSpace(d.publishFailures[op]); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+	}
+	return nil
 }
 
 // blockedReason returns the reason of a report_blocked call that succeeded in this turn.

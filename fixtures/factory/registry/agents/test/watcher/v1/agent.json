@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "test/watcher",
+  "description": "Test persistent watcher agent: answers once and waits for scheduled pings or shutdown. Used by the factory's own tests only.",
+  "unpack_inputs": true,
+  "models": ["qwen3-0.6b-mlx"],
+  "effort": "none",
+  "tools": [],
+  "max_turns": 1,
+  "timeout_seconds": 600,
+  "ping_interval_seconds": 60,
+  "ping_mode": "after_activity",
+  "ping_prompt": "Report brief status."
+}

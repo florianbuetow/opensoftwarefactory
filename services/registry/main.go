@@ -558,6 +558,32 @@ func validateModelSettings(agentJSON []byte) error {
 			}
 		}
 	}
+	var pingPrompt string
+	if raw, ok := settings["ping_prompt"]; ok {
+		if err := json.Unmarshal(raw, &pingPrompt); err != nil {
+			return fmt.Errorf("agent.json: ping_prompt must be a string, got %s", raw)
+		}
+	}
+	if raw, ok := settings["ping_interval_seconds"]; ok {
+		var interval int
+		if err := json.Unmarshal(raw, &interval); err != nil || interval < 0 {
+			return fmt.Errorf("agent.json: ping_interval_seconds must be a non-negative integer, got %s", raw)
+		}
+		if interval > 0 && strings.TrimSpace(pingPrompt) == "" {
+			return fmt.Errorf("agent.json: ping_prompt is required when ping_interval_seconds is positive")
+		}
+	}
+	if raw, ok := settings["ping_mode"]; ok {
+		var mode string
+		if err := json.Unmarshal(raw, &mode); err != nil {
+			return fmt.Errorf("agent.json: ping_mode must be a string, got %s", raw)
+		}
+		switch mode {
+		case "", "after_activity", "fixed":
+		default:
+			return fmt.Errorf("agent.json: ping_mode must be \"after_activity\" or \"fixed\", got %q", mode)
+		}
+	}
 	return nil
 }
 

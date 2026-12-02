@@ -126,7 +126,7 @@ func TestTeamWorkflowMemberRunsThePinnedVersionUnderItsPlainName(t *testing.T) {
 	_ = store.Put(ctx, "runs/p3/input", []byte("Build a parser."), Meta{})
 	step := teamStep()
 	step.Workflows = []string{"echo@v1"}
-	step.Channels = [][]string{{"lead", "coder"}, {"lead", "echo"}}
+	step.Channels = []ChannelSpec{{Members: []string{"lead", "coder"}}, {Members: []string{"lead", "echo"}}}
 	def := Definition{Name: "solo", Steps: []Step{step}}
 	if err := Validate(&def); err != nil {
 		t.Fatal(err)
@@ -143,10 +143,8 @@ func TestTeamWorkflowMemberRunsThePinnedVersionUnderItsPlainName(t *testing.T) {
 	if !store.has("runs/p3/build.echo.r1.1/say") || store.has("runs/p3/build.echo.r1.1/shout") {
 		t.Error("the workflow member did not run its pinned version")
 	}
-	var member teamMemberFile
-	_, _ = f.a.getJSON(ctx, "teams/p3/build/members/echo.json", &member)
-	if member.Member != echoMember || member.Agent != "echo@v1" {
-		t.Errorf("member file %+v", member)
+	if pulled, _, curErr := f.a.Comms.ConsumerCursor(ctx, "p3", "teams/p3/build", echoMember, "echo--lead"); curErr != nil || pulled == 0 {
+		t.Errorf("workflow member pull cursor = %d, err = %v", pulled, curErr)
 	}
 }
 

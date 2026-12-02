@@ -23,14 +23,17 @@ type WorkflowVersion struct {
 // AgentSettings are the settings of an agent that shape its output, as the agent registry
 // held them when the run started. Temperature is left out when the agent sets none.
 type AgentSettings struct {
+	Skills                    map[string]string `json:"skills,omitempty"`
+	Temperature               *float64          `json:"temperature,omitempty"`
 	Model                     string            `json:"model"`
 	Effort                    string            `json:"effort"`
-	Temperature               *float64          `json:"temperature,omitempty"`
-	Skills                    map[string]string `json:"skills,omitempty"`
+	PingPrompt                string            `json:"ping_prompt,omitempty"`
+	PingMode                  string            `json:"ping_mode,omitempty"`
 	Tools                     []string          `json:"tools"`
 	MaxTurns                  int               `json:"max_turns"`
 	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+	PingIntervalSeconds       int               `json:"ping_interval_seconds,omitempty"`
 }
 
 // agentError stands in for the settings of an agent that could not be read.
@@ -90,17 +93,19 @@ func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Defini
 
 // agentDefinition is the part of an agent's agent.json the orchestrator reads.
 type agentDefinition struct {
-	Description string   `json:"description"`
-	Models      []string `json:"models"`
-	Effort      string   `json:"effort"`
-	Temperature *float64 `json:"temperature"`
-	Tools       []string `json:"tools"`
-	Skills      []string `json:"skills"`
-	MaxTurns    int      `json:"max_turns"`
-	// MaxRetries is the name the limit had before max_turns: the model calls after the first one.
-	MaxRetries                int `json:"max_retries"`
-	TimeoutSeconds            int `json:"timeout_seconds"`
-	SkillScriptTimeoutSeconds int `json:"skill_script_timeout_seconds"`
+	Temperature               *float64 `json:"temperature"`
+	Description               string   `json:"description"`
+	Effort                    string   `json:"effort"`
+	PingPrompt                string   `json:"ping_prompt"`
+	PingMode                  string   `json:"ping_mode"`
+	Models                    []string `json:"models"`
+	Tools                     []string `json:"tools"`
+	Skills                    []string `json:"skills"`
+	MaxTurns                  int      `json:"max_turns"`
+	MaxRetries                int      `json:"max_retries"`
+	TimeoutSeconds            int      `json:"timeout_seconds"`
+	SkillScriptTimeoutSeconds int      `json:"skill_script_timeout_seconds"`
+	PingIntervalSeconds       int      `json:"ping_interval_seconds"`
 }
 
 // agentRegistry reads pinned agents from the agent registry.
@@ -182,6 +187,7 @@ func (r agentRegistry) settings(ctx context.Context, ref string) (AgentSettings,
 	out := AgentSettings{
 		Effort: def.Effort, Temperature: def.Temperature, Tools: def.Tools, MaxTurns: turns,
 		TimeoutSeconds: def.TimeoutSeconds, SkillScriptTimeoutSeconds: def.SkillScriptTimeoutSeconds,
+		PingPrompt: def.PingPrompt, PingIntervalSeconds: def.PingIntervalSeconds, PingMode: def.PingMode,
 	}
 	if len(def.Models) > 0 {
 		out.Model = def.Models[0]

@@ -40,7 +40,7 @@ function setup() {
   document.body = new Element("body");
   const context = { document, window: { innerWidth: 1200, addEventListener() {} }, activeTab: "metrics",
     h: (tag, props, ...children) => new Element(tag, props, children), icon: () => new Element("span"), $: () => rail,
-    Map, location: { hash: "#metrics" }, decisionsState: { pending: [{}, {}] }, sessionsState: { pending: [] } };
+    Map, location: { hash: "#metrics" }, decisionsState: { pending: [{}, {}] }, sessionsState: { pending: [] }, chatsState: { unreadTotal: 3 } };
   vm.createContext(context);
   vm.runInContext(`${definitions}\n${navigation}\nglobalThis.nav = { buildRail, openNavPopover, closeNavPopover, updateNavCounts, groups: NAV_GROUPS, pages: PAGES, getPopover: () => navPopover };`, context);
   context.nav.buildRail();
@@ -54,31 +54,32 @@ test("each page has one navigation group and groups open by click", () => {
   const grouped = Array.from(context.nav.groups.flatMap((group) => group.pages));
   assert.deepEqual(grouped.slice().sort(), pages.slice().sort());
   assert.equal(new Set(grouped).size, pages.length);
-  assert.deepEqual(rail.children.map((button) => button.dataset.group), ["Main", "Automation", "Factory", "Tasks", "Connectors", "Context"]);
+  assert.deepEqual(rail.children.map((button) => button.dataset.group), ["Main", "Automation", "Factory", "Human", "Connectors", "Context"]);
 
   const popover = context.nav.getPopover();
   rail.children[1].onclick();
   assert.deepEqual(popover.children.map((item) => item.dataset.page), ["intake", "schedules", "events"]);
   assert.deepEqual(popover.children.map((item) => item.children[1].children[0]), ["Triggers", "Schedules", "Eventlog"]);
 
-  const tasks = rail.children[3];
-  tasks.onclick();
+  const human = rail.children[3];
+  human.onclick();
   assert.equal(popover.hidden, false);
-  assert.equal(tasks.attrs["aria-expanded"], "true");
-  assert.deepEqual(popover.children.map((link) => link.dataset.page), ["decisions", "sessions"]);
-  // Each Tasks page carries its own count of what waits, hidden at none, and follows the polls while the menu is open.
+  assert.equal(human.attrs["aria-expanded"], "true");
+  assert.deepEqual(popover.children.map((link) => link.dataset.page), ["decisions", "sessions", "chats"]);
+  // Each Human page carries its own count of what waits, hidden at none, and follows the polls while the menu is open.
   const counts = () => popover.children.map((link) => { const b = link.children.find((c) => c?.dataset?.count); return [b.dataset.count, b.textContent, b.hidden, b.title]; });
-  assert.deepEqual(counts(), [["decisions", "2", false, "2 gates waiting"], ["sessions", "", true, "0 sessions waiting"]]);
+  assert.deepEqual(counts(), [["decisions", "2", false, "2 gates waiting"], ["sessions", "", true, "0 sessions waiting"], ["chats", "3", false, "3 unread chats waiting"]]);
   context.decisionsState.pending = [];
   context.sessionsState.pending = [{}];
+  context.chatsState.unreadTotal = 0;
   context.nav.updateNavCounts();
-  assert.deepEqual(counts(), [["decisions", "", true, "0 gates waiting"], ["sessions", "1", false, "1 session waiting"]]);
+  assert.deepEqual(counts(), [["decisions", "", true, "0 gates waiting"], ["sessions", "1", false, "1 session waiting"], ["chats", "", true, "0 unread chats waiting"]]);
   listeners.focusin({ target: rail });
   assert.equal(popover.hidden, true);
-  tasks.onclick();
+  human.onclick();
   listeners.keydown({ key: "Escape", preventDefault() {} });
   assert.equal(popover.hidden, true);
-  assert.equal(document.activeElement, tasks);
+  assert.equal(document.activeElement, human);
 
   rail.children[5].onclick();
   assert.deepEqual(popover.children.map((item) => item.dataset.page || item.className), ["policies", "skills", "nav-planned", "artifacts"]);

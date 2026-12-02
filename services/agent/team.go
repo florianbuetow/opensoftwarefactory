@@ -17,18 +17,42 @@ import (
 	"go.temporal.io/sdk/temporal"
 )
 
+// teamTurnMessage is an auto-delivered message passed in TeamTurnRequest for agents that
+// receive messages automatically without calling pull_messages.
+type teamTurnMessage struct {
+	Channel string `json:"channel"`
+	From    string `json:"from"`
+	Text    string `json:"text"`
+	Sent    string `json:"sent"`
+	Seq     uint64 `json:"seq"`
+}
+
+// teamChannelSummary is a compact unpulled notification for agents using pull_messages.
+type teamChannelSummary struct {
+	Channel   string   `json:"channel"`
+	Members   []string `json:"members"`
+	Senders   []string `json:"senders,omitempty"`
+	LatestSeq uint64   `json:"latest_seq"`
+	Unread    int      `json:"unread"`
+	CanSend   bool     `json:"can_send"`
+}
+
 // TeamTurnRequest is the input of the TeamTurn activity: one turn of one member of a team.
 type TeamTurnRequest struct {
-	TraceID string            `json:"trace_id"`
-	StepID  string            `json:"step_id"`
-	Team    string            `json:"team"`
-	Member  string            `json:"member"`
-	Agent   string            `json:"agent"`
-	Skills  map[string]string `json:"skills,omitempty"`
-	// DevPod is the run's dev pod; empty when the run has none.
-	DevPod                    string `json:"dev_pod,omitempty"`
-	TimeoutSeconds            int    `json:"timeout_seconds,omitempty"`
-	SkillScriptTimeoutSeconds int    `json:"skill_script_timeout_seconds,omitempty"`
+	Skills                    map[string]string    `json:"skills,omitempty"`
+	TraceID                   string               `json:"trace_id"`
+	StepID                    string               `json:"step_id"`
+	Team                      string               `json:"team"`
+	Member                    string               `json:"member"`
+	Agent                     string               `json:"agent"`
+	DevPod                    string               `json:"dev_pod,omitempty"`
+	Ping                      string               `json:"ping,omitempty"`
+	ShutdownMarker            string               `json:"shutdown_marker,omitempty"`
+	Messages                  []teamTurnMessage    `json:"messages,omitempty"`
+	Comms                     []teamChannelSummary `json:"comms,omitempty"`
+	TimeoutSeconds            int                  `json:"timeout_seconds,omitempty"`
+	SkillScriptTimeoutSeconds int                  `json:"skill_script_timeout_seconds,omitempty"`
+	PullEnabled               bool                 `json:"pull_enabled,omitempty"`
 }
 
 // TeamTurnResult reports how many model calls the turn made; 0 when nothing was unread.
@@ -50,29 +74,42 @@ type teamFile struct {
 	Channels []teamChannel `json:"channels"`
 }
 
-// teamChannel is a chat between two members. From names the only member that may send on a
-// one-way channel; it is empty when both may send.
+// teamChannel is a chat between two or more members. Senders lists the members that may send
+// (empty means all members); From is kept for two-member one-way compatibility.
 type teamChannel struct {
 	ID      string   `json:"id"`
 	From    string   `json:"from,omitempty"`
+	Senders []string `json:"senders,omitempty"`
 	Members []string `json:"members"`
 }
 
 // sends reports whether the member may send on the channel.
-func (c teamChannel) sends(member string) bool {
+func (c *teamChannel) sends(member string) bool {
+	has := false
+	for _, m := range c.Members {
+		if m == member {
+			has = true
+			break
+		}
+	}
+	if !has {
+		return false
+	}
+	if len(c.Senders) > 0 {
+		for _, s := range c.Senders {
+			if s == member {
+				return true
+			}
+		}
+		return false
+	}
 	return c.From == "" || c.From == member
-}
-
-// teamQueue is <team>/channels/<channel-id>/<sender>.json: the messages one member of a
-// channel sent to the other. A queue that does not exist yet is empty.
-type teamQueue struct {
-	Messages []teamMessage `json:"messages"`
 }
 
 type teamMessage struct {
 	Text string `json:"text"`
 	Sent string `json:"sent"`
-	Seq  int    `json:"seq"`
+	Seq  uint64 `json:"seq"`
 }
 
 // teamMemberLog is <team>/members/<name>.json: the member's own history and how far it
@@ -82,7 +119,7 @@ type teamMemberLog struct {
 	Agent       string            `json:"agent"`
 	Model       string            `json:"model,omitempty"`
 	Temperature *float64          `json:"temperature,omitempty"`
-	Read        map[string]int    `json:"read"`
+	Read        map[string]uint64 `json:"read"`
 	Messages    []json.RawMessage `json:"messages"`
 	// Events holds one entry per model call and per tool call of every turn and only grows.
 	Events []TurnEvent `json:"events,omitempty"`
@@ -101,7 +138,7 @@ func invalidTeamTurn(format string, args ...any) error {
 }
 
 // otherSide returns the member on the other end of a channel.
-func (c teamChannel) otherSide(member string) (string, bool) {
+func (c *teamChannel) otherSide(member string) (string, bool) {
 	if len(c.Members) != 2 {
 		return "", false
 	}
@@ -117,12 +154,25 @@ func (c teamChannel) otherSide(member string) (string, bool) {
 // memberChannels lists the channels of a member. The lead always has its channel to the
 // workflow, where the task and gate rejections arrive, also when team.json does not list it.
 func (t teamFile) memberChannels(member string) []teamChannel {
-	var out []teamChannel
+	out := make([]teamChannel, 0, len(t.Channels))
 	hasWorkflow := false
 	for _, c := range t.Channels {
-		if other, ok := c.otherSide(member); ok {
-			out = append(out, c)
-			hasWorkflow = hasWorkflow || other == teamWorkflowMember
+		in := false
+		for _, m := range c.Members {
+			if m == member {
+				in = true
+				break
+			}
+		}
+		if !in {
+			continue
+		}
+		out = append(out, c)
+		for _, m := range c.Members {
+			if m == teamWorkflowMember {
+				hasWorkflow = true
+				break
+			}
 		}
 	}
 	if member == t.Lead && !hasWorkflow {
@@ -145,7 +195,7 @@ func (t teamFile) description(member string) string {
 
 // teamNote is appended to the system prompt on a member's first turn. It is explicit
 // because small local models run team members.
-func teamNote(team string, t teamFile, member string, channels []teamChannel) string {
+func teamNote(team string, t teamFile, member string, channels []teamChannel, pullMode bool) string {
 	isLead := member == t.Lead
 	var b strings.Builder
 	b.WriteString("\n\n## Team work\n")
@@ -158,31 +208,50 @@ func teamNote(team string, t teamFile, member string, channels []teamChannel) st
 	b.WriteString("Tool names may carry a prefix such as `factory__`. Use the tool whose name ends with the name given here.\n")
 
 	b.WriteString("\n### Your channels\n")
-	b.WriteString("A channel is a chat between you and exactly one other member. These are all your channels:\n")
+	b.WriteString("These are all your channels:\n")
 	workflowChannel := ""
 	for _, c := range channels {
-		other, _ := c.otherSide(member)
-		switch {
-		case !c.sends(member):
-			fmt.Fprintf(&b, "- channel `%s` <- receives from `%s` only; you cannot send on it.", c.ID, other)
-		case c.From != "":
-			fmt.Fprintf(&b, "- channel `%s` -> reaches `%s`; `%s` cannot answer on it.", c.ID, other, other)
-		default:
-			fmt.Fprintf(&b, "- channel `%s` -> reaches `%s`.", c.ID, other)
+		if len(c.Members) == 2 {
+			other, _ := c.otherSide(member)
+			switch {
+			case !c.sends(member):
+				fmt.Fprintf(&b, "- channel `%s` <- receives from `%s` only; you cannot send on it.", c.ID, other)
+			case c.From != "":
+				fmt.Fprintf(&b, "- channel `%s` -> reaches `%s`; `%s` cannot answer on it.", c.ID, other, other)
+			default:
+				fmt.Fprintf(&b, "- channel `%s` -> reaches `%s`.", c.ID, other)
+			}
+			if d := t.description(other); d != "" {
+				b.WriteString(" " + d)
+			}
+			b.WriteString("\n")
+			if other == teamWorkflowMember {
+				workflowChannel = c.ID
+			}
+			continue
 		}
-		if d := t.description(other); d != "" {
-			b.WriteString(" " + d)
+		var others []string
+		for _, m := range c.Members {
+			if m != member {
+				others = append(others, "`"+m+"`")
+			}
 		}
-		b.WriteString("\n")
-		if other == teamWorkflowMember {
-			workflowChannel = c.ID
+		if c.sends(member) {
+			fmt.Fprintf(&b, "- channel `%s` -> group channel with %s.\n", c.ID, strings.Join(others, ", "))
+		} else {
+			fmt.Fprintf(&b, "- channel `%s` <- read-only group channel with %s; you cannot send on it.\n", c.ID, strings.Join(others, ", "))
 		}
 	}
 	b.WriteString("You can only talk to the members listed here.\n")
 
 	b.WriteString("\n### Receiving messages\n")
-	b.WriteString("Every incoming message is a user message that starts with the line `[Message from <name> on channel <channel id>]`. " +
-		"The rest is the text that member sent you. Messages arrive on their own; do not wait or poll for them.\n")
+	if pullMode {
+		b.WriteString("New activity arrives as a `[Comms update]` notification naming the channels with unpulled messages. " +
+			"Call `pull_messages(channel=...)` to fetch and acknowledge up to 10 messages from any channel you want to read.\n")
+	} else {
+		b.WriteString("Every incoming message is a user message that starts with the line `[Message from <name> on channel <channel id>]`. " +
+			"The rest is the text that member sent you. Messages arrive on their own; do not wait or poll for them.\n")
+	}
 
 	b.WriteString("\n### Sending messages\n")
 	b.WriteString("To answer or instruct a member, call the tool send_message with `channel` = the channel id from the list above and `text` = your message. " +
@@ -197,7 +266,7 @@ func teamNote(team string, t teamFile, member string, channels []teamChannel) st
 	if workflowChannel != "" {
 		fmt.Fprintf(&b, "Do not send messages on channel `%s`; `workflow` does not answer.\n", workflowChannel)
 	}
-	b.WriteString("If you have the tools list_channels and read_messages, they show your channels and let you re-read a channel.\n")
+	b.WriteString("If you have the tools list_channels and pull_messages, they show your channels and pull unpulled messages.\n")
 
 	b.WriteString("\n### Shared files\n")
 	fmt.Fprintf(&b, "All members share one set of files. Work with them using the tools list_session_files, read_session_file, "+
@@ -259,6 +328,8 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	if req == nil {
 		return result, invalidTeamTurn("team turn request is missing")
 	}
+	stopHB := startHeartbeat(ctx, "running")
+	defer stopHB()
 	if !segmentPattern.MatchString(req.TraceID) {
 		return result, invalidTeamTurn("trace_id is missing or invalid")
 	}
@@ -325,27 +396,29 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		return result, invalidTeamTurn("member %q of team %q already belongs to agent %s", req.Member, req.Team, history.Agent)
 	}
 	if history.Read == nil {
-		history.Read = map[string]int{}
+		history.Read = map[string]uint64{}
 	}
 
-	// Collect what the other side of each channel sent after the read marker: the marker is the
-	// highest seq of the other side's queue this member has been given.
-	var unread []unreadTeamMessage
+	// Collect messages delivered in this turn from orchestrator (auto-deliver mode) plus any
+	// compact Comms notifications (pull_messages mode) or scheduled ping trigger.
+	channelOrder := make(map[string]int, len(channels))
 	for i, c := range channels {
-		other, _ := c.otherSide(req.Member)
-		var queue teamQueue
-		if queueErr := s.teamGetJSON(ctx, req.Team+"/channels/"+c.ID+"/"+other+".json", &queue); errors.As(queueErr, &missing) {
-			continue
-		} else if queueErr != nil {
-			return result, fmt.Errorf("reading channel %q: %w", c.ID, queueErr)
-		}
-		for _, m := range queue.Messages {
-			if m.Seq > history.Read[c.ID] {
-				unread = append(unread, unreadTeamMessage{channel: c.ID, from: other, order: i, teamMessage: m})
-			}
-		}
+		channelOrder[c.ID] = i
 	}
-	if len(unread) == 0 {
+	unread := make([]unreadTeamMessage, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		if m.Seq <= history.Read[m.Channel] {
+			continue
+		}
+		unread = append(unread, unreadTeamMessage{
+			channel:     m.Channel,
+			from:        m.From,
+			order:       channelOrder[m.Channel],
+			teamMessage: teamMessage{Text: m.Text, Sent: m.Sent, Seq: m.Seq},
+		})
+	}
+	hasPing := strings.TrimSpace(req.Ping) != ""
+	if len(unread) == 0 && len(req.Comms) == 0 && !hasPing {
 		return result, nil
 	}
 	sort.SliceStable(unread, func(i, j int) bool {
@@ -377,10 +450,12 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 			return result, skillErr
 		}
 		prompt += skillNote
-		if addErr := turn.add(map[string]string{"role": roleSystem, "content": prompt + teamNote(req.Team, team, req.Member, channels)}); addErr != nil {
+		pullMode := req.PullEnabled || hasTool(def.Tools, teamPullTool)
+		if addErr := turn.add(map[string]string{"role": roleSystem, "content": prompt + teamNote(req.Team, team, req.Member, channels, pullMode)}); addErr != nil {
 			return result, addErr
 		}
 	}
+	addedUserMsg := false
 	for i, m := range unread {
 		content := fmt.Sprintf("[Message from %s on channel %s]\n%s", m.from, m.channel, m.Text)
 		if i == 0 && firstTurn && strings.TrimSpace(req.DevPod) != "" {
@@ -390,8 +465,36 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 			return result, addErr
 		}
 		history.Read[m.channel] = max(history.Read[m.channel], m.Seq)
+		addedUserMsg = true
+	}
+	if len(req.Comms) > 0 {
+		var cb strings.Builder
+		cb.WriteString("[Comms update]\nUnpulled messages are waiting. Call `pull_messages` to inspect what you need:")
+		for _, c := range req.Comms {
+			senders := strings.Join(c.Senders, ", ")
+			fmt.Fprintf(&cb, "\n- channel `%s` (%d unread, from: %s)", c.Channel, c.Unread, senders)
+		}
+		if !addedUserMsg && firstTurn && strings.TrimSpace(req.DevPod) != "" {
+			cb.WriteString(devPodNote(def.Commands))
+		}
+		if addErr := turn.add(map[string]string{"role": roleUser, "content": cb.String()}); addErr != nil {
+			return result, addErr
+		}
+		addedUserMsg = true
+	}
+	if hasPing {
+		content := "[Scheduled ping]\n" + strings.TrimSpace(req.Ping)
+		if !addedUserMsg && firstTurn && strings.TrimSpace(req.DevPod) != "" {
+			content += devPodNote(def.Commands)
+		}
+		if addErr := turn.add(map[string]string{"role": roleUser, "content": content}); addErr != nil {
+			return result, addErr
+		}
 	}
 	delivered = len(unread)
+	if delivered == 0 && len(req.Comms) > 0 {
+		delivered = len(req.Comms)
+	}
 	before := len(turn.Messages)
 	// From here on the history is stored whatever happens, so no message is delivered twice.
 	defer func() {
@@ -422,6 +525,7 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 
 	turnCtx = withTeamTurnTools(withDevPod(turnCtx, req.DevPod, ref, req.TraceID), req.Team, req.Member, s.Settings.TeamRefusedSendsLimit)
 	turnCtx = withSkills(turnCtx, req.Skills, req.SkillScriptTimeoutSeconds)
+	turnCtx = withShutdownMarkers(turnCtx, req.ShutdownMarker, req.Team+"/shutdown.json", stepShutdownMarker(req.TraceID, req.StepID))
 	reply, err := s.chatTurn(turnCtx, ref, &def, &turn, log)
 	if reason, ok := blockedReason(turnCtx); ok {
 		result.Blocked = reason
@@ -454,6 +558,9 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 			return result, agentActivityError(turnCtx, err)
 		}
 	}
+	if pubErr := unresolvedPublishError(turnCtx); pubErr != nil {
+		return result, agentActivityError(turnCtx, pubErr)
+	}
 	return result, nil
 }
 
@@ -471,7 +578,19 @@ func (s *Service) saveTeamMember(ctx context.Context, memberID string, history *
 	return nil
 }
 
-const teamSendTool = "send_message"
+const (
+	teamSendTool = "send_message"
+	teamPullTool = "pull_messages"
+)
+
+func hasTool(tools []string, name string) bool {
+	for _, ref := range tools {
+		if tool, err := parseConfiguredTool(ref); err == nil && tool.name == name {
+			return true
+		}
+	}
+	return false
+}
 
 // turnMessage is the part of a stored message the harness inspects after a turn.
 type turnMessage struct {
@@ -613,7 +732,7 @@ func (s *Service) runTurnTool(ctx context.Context, routes map[string]toolRoute, 
 	}
 	var identity map[string]string
 	switch route.name {
-	case "list_channels", teamSendTool, "read_messages", "finish_team":
+	case "list_channels", teamSendTool, teamPullTool, "finish_team":
 		identity = map[string]string{"team": t.team, "member": t.member}
 	case "list_session_files", "read_session_file", "search_session_files", "write_session_file":
 		identity = map[string]string{"session": t.team}

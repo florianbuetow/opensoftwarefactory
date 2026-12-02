@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,10 +72,11 @@ type Step struct {
 	Question string   `yaml:"question,omitempty" json:"question,omitempty"`
 	// Workflow names the workflow version a workflow step runs as a child run, such as build@v2.
 	Workflow string `yaml:"workflow,omitempty" json:"workflow,omitempty"`
-	// Workflows, Channels, and MaxTurns configure a team step; Agent is its lead agent and
-	// Agents are its other agent members. Workflows names pinned versions, such as docs@v1.
-	Workflows []string   `yaml:"workflows,omitempty" json:"workflows,omitempty"`
-	Channels  [][]string `yaml:"channels,omitempty" json:"channels,omitempty"`
+	// Workflows, Channels, Human, EntryChannel, and MaxTurns configure a team step; Agent is its
+	// lead agent and Agents are its other agent members. Workflows names pinned versions, such as docs@v1.
+	Workflows    []string      `yaml:"workflows,omitempty" json:"workflows,omitempty"`
+	Channels     []ChannelSpec `yaml:"channels,omitempty" json:"channels,omitempty"`
+	EntryChannel string        `yaml:"entry_channel,omitempty" json:"entry_channel,omitempty"`
 	// MemberPositions keeps where the editor shows the members of a team step, by member name:
 	// x in percent of the panel width, y in pixels. It has no effect on a run.
 	MemberPositions map[string]Point `yaml:"member_positions,omitempty" json:"member_positions,omitempty"`
@@ -92,23 +94,26 @@ type Step struct {
 	Name         string   `yaml:"name,omitempty" json:"name,omitempty"`
 	Protected    []string `yaml:"protected,omitempty" json:"protected,omitempty"`
 	Rules        []Rule   `yaml:"rules,omitempty" json:"rules,omitempty"`
+	TimeoutMode  string   `yaml:"timeout_mode,omitempty" json:"timeout_mode,omitempty"`
 	// Command and AllowFailure configure a command step: the command it runs in the run's
 	// dev pod, and whether an exit code other than 0 lets the run go on.
 	Command   string   `yaml:"command,omitempty" json:"command,omitempty"`
 	Timeout   string   `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Position  *Point   `yaml:"position,omitempty" json:"position,omitempty"`
 	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
-	MaxTurns  int      `yaml:"max_turns,omitempty" json:"max_turns,omitempty"`
-	// MaxRejections is the number of rejections a gate with on_reject sends back. The
-	// captured configured default applies when it is 0; a rejection beyond it ends the run.
-	MaxRejections int `yaml:"max_rejections,omitempty" json:"max_rejections,omitempty"`
 	// Capacity, Size, and InputTimeout configure merge and batch steps: the waiting entries a
 	// merge may hold, the items a batch collects, and the seconds either waits for input.
-	Capacity     int   `yaml:"capacity,omitempty" json:"capacity,omitempty"`
-	Size         int   `yaml:"size,omitempty" json:"size,omitempty"`
-	InputTimeout int   `yaml:"input_timeout,omitempty" json:"input_timeout,omitempty"`
-	MaxAttempts  int32 `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
-	AllowFailure bool  `yaml:"allow_failure,omitempty" json:"allow_failure,omitempty"`
+	TimeoutSeconds int   `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	MaxTurns       int   `yaml:"max_turns,omitempty" json:"max_turns,omitempty"`
+	MaxRejections  int   `yaml:"max_rejections,omitempty" json:"max_rejections,omitempty"`
+	Capacity       int   `yaml:"capacity,omitempty" json:"capacity,omitempty"`
+	Size           int   `yaml:"size,omitempty" json:"size,omitempty"`
+	InputTimeout   int   `yaml:"input_timeout,omitempty" json:"input_timeout,omitempty"`
+	MaxAttempts    int32 `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
+	AllowFailure   bool  `yaml:"allow_failure,omitempty" json:"allow_failure,omitempty"`
+	ReadOnly       bool  `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	Human          bool  `yaml:"human,omitempty" json:"human,omitempty"`
+	StopOnExit     bool  `yaml:"stop_on_exit,omitempty" json:"stop_on_exit,omitempty"`
 }
 
 // Point is a step's position in the graphical editor.
@@ -200,6 +205,7 @@ type Result struct {
 // StepRequest is the activity input every service receives. DevPod is the ID of the run's
 // dev pod, empty when the step works without one.
 type StepRequest struct {
+	Skills                    map[string]string `json:"skills,omitempty"`
 	TraceID                   string            `json:"trace_id"`
 	ExecutionID               string            `json:"execution_id,omitempty"`
 	ParentExecutionID         string            `json:"parent_execution_id,omitempty"`
@@ -208,12 +214,13 @@ type StepRequest struct {
 	Agent                     string            `json:"agent,omitempty"`
 	OutputArtifact            string            `json:"output_artifact"`
 	DevPod                    string            `json:"dev_pod,omitempty"`
-	Skills                    map[string]string `json:"skills,omitempty"`
 	ProducerTraceID           string            `json:"producer_trace_id,omitempty"`
 	TargetTraceID             string            `json:"target_trace_id,omitempty"`
 	TargetExecutionID         string            `json:"target_execution_id,omitempty"`
 	MappingVersion            string            `json:"mapping_version,omitempty"`
 	BindingRevision           string            `json:"binding_revision,omitempty"`
+	Ping                      string            `json:"ping,omitempty"`
+	ShutdownMarker            string            `json:"shutdown_marker,omitempty"`
 	Inputs                    []Item            `json:"inputs"`
 	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
@@ -413,12 +420,39 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 	var held *DevPod
 	res, err := runPipeline(ctx, in, &held)
 	if held != nil {
-		releasePod(ctx, in, held)
+		if hasStopOnExitPod(&in.Definition) {
+			stopPod(ctx, in, held)
+		} else {
+			releasePod(ctx, in, held)
+		}
 	}
 	if in.Depth == 0 {
 		finishRun(ctx, in, &res, err)
 	}
 	return res, err
+}
+
+func hasStopOnExitPod(def *Definition) bool {
+	for i := range def.Steps {
+		if def.Steps[i].Service == DevPodService && def.Steps[i].StopOnExit {
+			return true
+		}
+	}
+	return false
+}
+
+func stopPod(ctx workflow.Context, in *Input, pod *DevPod) {
+	dctx, cancel := workflow.NewDisconnectedContext(ctx)
+	defer cancel()
+	dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
+		TaskQueue:           TaskQueue,
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+	})
+	stop := StopDevPodRequest{TraceID: in.TraceID, Pod: pod.ID}
+	if err := workflow.ExecuteActivity(dctx, StopDevPodActivity, stop).Get(dctx, nil); err != nil {
+		workflow.GetLogger(ctx).Warn("stopping the dev pod on exit failed", "trace_id", in.TraceID, "pod", pod.ID, "error", err)
+	}
 }
 
 // releasePod tells the connector service that the run which created the dev pod is over. It
@@ -565,6 +599,11 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 	// dropped, and the step then runs again. cancels stops the child workflows in flight.
 	gen := map[string]int{}
 	cancels := map[string]workflow.CancelFunc{}
+	forceCancels := map[string]workflow.CancelFunc{}
+	coopStopped := map[string]bool{}
+	persistentWake := map[string]workflow.Channel{}
+	teamWorkflowIDs := map[string]string{}
+	childWorkflowIDs := map[string]string{}
 	// kept counts how often a step's results were kept as <step>.round-<n> before it ran
 	// again; extra holds the items a rejection adds to the inputs of the step it goes back
 	// to; holds keeps a step from running again while its earlier results are being kept.
@@ -784,6 +823,102 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 		c.Receive(ctx, nil)
 		if failure == nil {
 			failure = ctx.Err()
+		}
+	})
+
+	shutdowns := workflow.GetSignalChannel(ctx, ShutdownSignal)
+	selector.AddReceive(shutdowns, func(c workflow.ReceiveChannel, _ bool) {
+		var sd ShutdownRequest
+		c.Receive(ctx, &sd)
+		mode := sd.Mode
+		if mode == "" {
+			mode = ShutdownCooperative
+		}
+		logger.Info("shutdown signal received", "step", sd.Step, "mode", mode, "requested_by", sd.RequestedBy)
+		if mode == ShutdownForced {
+			if sd.Step != "" {
+				coopStopped[sd.Step] = true
+				if w := persistentWake[sd.Step]; w != nil {
+					w.SendAsync(struct{}{})
+				}
+				if cancelFn := forceCancels[sd.Step]; cancelFn != nil {
+					cancelFn()
+				}
+				if cancelFn := cancels[sd.Step]; cancelFn != nil {
+					cancelFn()
+				}
+				if _, waiting := gates[sd.Step]; waiting {
+					delete(gates, sd.Step)
+					pending--
+					if failure == nil {
+						failure = workflow.ErrCanceled
+					}
+				}
+				if _, waiting := sessions[sd.Step]; waiting {
+					delete(sessions, sd.Step)
+					pending--
+					if failure == nil {
+						failure = workflow.ErrCanceled
+					}
+				}
+				return
+			}
+			for id, on := range started {
+				if on {
+					coopStopped[id] = true
+				}
+			}
+			for _, w := range persistentWake {
+				if w != nil {
+					w.SendAsync(struct{}{})
+				}
+			}
+			cancel()
+			if failure == nil {
+				failure = workflow.ErrCanceled
+			}
+			return
+		}
+		if sd.Step != "" {
+			coopStopped[sd.Step] = true
+			if w := persistentWake[sd.Step]; w != nil {
+				w.SendAsync(struct{}{})
+			}
+			if wfID := teamWorkflowIDs[sd.Step]; wfID != "" {
+				signalChild := sd
+				workflow.Go(ctx, func(ctx workflow.Context) {
+					_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
+				})
+			}
+			if wfID := childWorkflowIDs[sd.Step]; wfID != "" {
+				signalChild := ShutdownRequest{Mode: mode, RequestedBy: sd.RequestedBy, Reason: sd.Reason}
+				workflow.Go(ctx, func(ctx workflow.Context) {
+					_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
+				})
+			}
+			return
+		}
+		for id, on := range started {
+			if on {
+				coopStopped[id] = true
+			}
+		}
+		for _, w := range persistentWake {
+			if w != nil {
+				w.SendAsync(struct{}{})
+			}
+		}
+		for _, wfID := range teamWorkflowIDs {
+			signalChild := sd
+			workflow.Go(ctx, func(ctx workflow.Context) {
+				_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
+			})
+		}
+		for _, wfID := range childWorkflowIDs {
+			signalChild := sd
+			workflow.Go(ctx, func(ctx workflow.Context) {
+				_ = workflow.SignalExternalWorkflow(ctx, wfID, "", ShutdownSignal, signalChild).Get(ctx, nil)
+			})
 		}
 	})
 
@@ -1090,10 +1225,20 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				gates[s.ID] = gate
 				continue
 			case DevPodService:
+				resolved, resolveErr := resolveDevPodStep(s, in)
+				if resolveErr != nil {
+					pending--
+					if failure == nil {
+						failure = fmt.Errorf("step %q failed: %w", s.ID, resolveErr)
+					}
+					continue
+				}
 				create := CreateDevPodRequest{
-					TraceID: in.TraceID, Step: s.ID, Repository: s.Repository, SourceBranch: s.SourceBranch,
-					SourceCommit: s.SourceCommit, WorkBranch: WorkBranchName(s.WorkBranch, in.TraceID),
+					TraceID: in.TraceID, Step: s.ID, Repository: resolved.Repository, SourceBranch: resolved.SourceBranch,
+					SourceCommit: resolved.SourceCommit, WorkBranch: resolved.WorkBranch,
 					Name: s.Name, Protected: s.Protected, Rules: s.Rules,
+					TimeoutSeconds: s.TimeoutSeconds, TimeoutMode: s.TimeoutMode,
+					PRNumber: resolved.PRNumber, ReadOnly: s.ReadOnly,
 					Artifact: output, Metadata: ArtifactID(RunPrefix(in.TraceID), MetadataFile),
 				}
 				// The answer comes once the clone and the setup command are done.
@@ -1239,16 +1384,19 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			case WorkflowService:
 				stepCtx, cancelStep := workflow.WithCancel(ctx)
 				cancels[s.ID] = cancelStep
+				childID := workflow.GetInfo(ctx).WorkflowExecution.ID + "/" + name
+				childWorkflowIDs[s.ID] = childID
 				nested := startNested(stepCtx, ownCtx, &nestedRun{
 					TraceID: in.TraceID, Name: s.Workflow, Inputs: stepInputs,
 					Prefix: output, Depth: in.Depth + 1, Run: run, DevPod: podOf(s.ID),
-					WorkflowID: workflow.GetInfo(ctx).WorkflowExecution.ID + "/" + name,
+					WorkflowID: childID,
 					Intake:     in.Intake, ResolveAgentSettings: in.ResolveAgentSettings,
 					Limits: in.Limits,
 				})
 				selector.AddFuture(nested, func(f workflow.Future) {
 					pending--
 					delete(cancels, s.ID)
+					delete(childWorkflowIDs, s.ID)
 					cancelStep()
 					if gen[s.ID] != g {
 						started[s.ID] = false
@@ -1280,8 +1428,10 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				delete(rejections, s.ID)
 				stepCtx, cancelStep := workflow.WithCancel(ctx)
 				cancels[s.ID] = cancelStep
+				teamWFID := workflow.GetInfo(ctx).WorkflowExecution.ID + "/" + name
+				teamWorkflowIDs[s.ID] = teamWFID
 				childCtx := workflow.WithChildOptions(stepCtx, workflow.ChildWorkflowOptions{
-					WorkflowID: workflow.GetInfo(ctx).WorkflowExecution.ID + "/" + name,
+					WorkflowID: teamWFID,
 					TaskQueue:  TaskQueue,
 					Memo:       map[string]any{"workflow": in.Definition.Name, "trace_id": in.TraceID, "team": team.Team},
 					// A team that runs again waits until its cancelled earlier run has closed.
@@ -1291,6 +1441,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					pending--
 					delete(teams, team.Step)
 					delete(cancels, team.Step)
+					delete(teamWorkflowIDs, team.Step)
 					cancelStep()
 					if gen[team.Step] != g {
 						started[team.Step] = false
@@ -1352,9 +1503,12 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			if attempts == 0 {
 				attempts = 1 // no retries unless the step sets max_attempts
 			}
-			actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			stepCtx, cancelStep := workflow.WithCancel(ctx)
+			forceCancels[s.ID] = cancelStep
+			actx := workflow.WithActivityOptions(stepCtx, workflow.ActivityOptions{
 				TaskQueue:           s.Service,
 				StartToCloseTimeout: timeout,
+				HeartbeatTimeout:    30 * time.Second,
 				RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: attempts},
 			})
 			activity := s.Activity
@@ -1362,8 +1516,20 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				activity = DefaultActivity
 			}
 			id := s.ID
-			selector.AddFuture(workflow.ExecuteActivity(actx, activity, req), func(f workflow.Future) {
+			var fut workflow.Future
+			if s.Service == AgentService && settings.PingIntervalSeconds > 0 {
+				req.ShutdownMarker = RunPrefix(in.TraceID) + "/shutdown.json"
+				wake := workflow.NewBufferedChannel(stepCtx, 8)
+				persistentWake[id] = wake
+				fut = startPersistentAgent(stepCtx, actx, activity, &req, &settings, func() bool { return coopStopped[id] }, wake)
+			} else {
+				fut = workflow.ExecuteActivity(actx, activity, req)
+			}
+			selector.AddFuture(fut, func(f workflow.Future) {
 				pending--
+				delete(forceCancels, id)
+				delete(persistentWake, id)
+				cancelStep()
 				if gen[id] != g {
 					started[id] = false
 					return
@@ -1524,4 +1690,163 @@ func inputs(s *Step, runInputs []Item, outputs map[string][]Item) []Item {
 		list = append(list, outputs[d]...)
 	}
 	return list
+}
+
+type resolvedDevPodStep struct {
+	Repository   string
+	SourceBranch string
+	SourceCommit string
+	WorkBranch   string
+	PRNumber     int
+}
+
+type intakeEventTemplateData struct {
+	Repository    string `json:"repository"`
+	SourceBranch  string `json:"source_branch"`
+	HeadBranch    string `json:"head_branch"`
+	BaseBranch    string `json:"base_branch"`
+	HeadSHA       string `json:"head_sha"`
+	DefaultBranch string `json:"default_branch"`
+	PRNumber      int    `json:"pr_number"`
+	Number        int    `json:"number"`
+}
+
+func resolveDevPodStep(s *Step, in *Input) (resolvedDevPodStep, error) {
+	traceID := ""
+	if in != nil {
+		traceID = in.TraceID
+	}
+	out := resolvedDevPodStep{
+		Repository:   s.Repository,
+		SourceBranch: s.SourceBranch,
+		SourceCommit: s.SourceCommit,
+		WorkBranch:   WorkBranchName(s.WorkBranch, traceID),
+	}
+	var vars intakeEventTemplateData
+	hasEvent := false
+	if in != nil && in.Intake != nil && len(in.Intake.Event) > 0 {
+		if json.Unmarshal(in.Intake.Event, &vars) == nil {
+			hasEvent = true
+		}
+	}
+	prNum := vars.PRNumber
+	if prNum == 0 {
+		prNum = vars.Number
+	}
+	prNumStr := ""
+	if prNum > 0 {
+		prNumStr = strconv.Itoa(prNum)
+	}
+	sourceBranchVal := vars.SourceBranch
+	if sourceBranchVal == "" {
+		sourceBranchVal = vars.HeadBranch
+	}
+	if sourceBranchVal == "" {
+		sourceBranchVal = vars.DefaultBranch
+	}
+	replacements := []string{
+		"{event.repository}", vars.Repository,
+		"{event.source_branch}", sourceBranchVal,
+		"{event.head_branch}", vars.HeadBranch,
+		"{event.base_branch}", vars.BaseBranch,
+		"{event.pr_number}", prNumStr,
+		"{event.head_sha}", vars.HeadSHA,
+	}
+	expand := func(raw, fieldName string, required bool) (string, error) {
+		if !strings.Contains(raw, "{event.") {
+			return raw, nil
+		}
+		if !hasEvent {
+			return "", fmt.Errorf("devpod step references %s template %q, which requires an intake event", fieldName, raw)
+		}
+		val := strings.NewReplacer(replacements...).Replace(raw)
+		if strings.Contains(val, "{event.") {
+			return "", fmt.Errorf("devpod step references unsupported template in %s: %q", fieldName, raw)
+		}
+		if required && strings.TrimSpace(val) == "" {
+			return "", fmt.Errorf("intake event does not provide a value for %s (%q)", fieldName, raw)
+		}
+		return val, nil
+	}
+	var err error
+	if out.Repository, err = expand(out.Repository, "repository", out.Repository != ""); err != nil {
+		return out, err
+	}
+	if out.SourceBranch, err = expand(out.SourceBranch, "source_branch", s.Repository != ""); err != nil {
+		return out, err
+	}
+	if out.SourceCommit, err = expand(out.SourceCommit, "source_commit", false); err != nil {
+		return out, err
+	}
+	if out.WorkBranch, err = expand(out.WorkBranch, "work_branch", !s.ReadOnly && s.Repository != ""); err != nil {
+		return out, err
+	}
+	if s.ReadOnly && out.Repository != "" && strings.TrimSpace(out.WorkBranch) == "" {
+		out.WorkBranch = out.SourceBranch
+	}
+	if prNum > 0 && (strings.Contains(s.SourceBranch, "{event.head_branch}") || strings.Contains(s.SourceBranch, "{event.source_branch}") || strings.Contains(s.SourceBranch, "{event.pr_number}")) {
+		out.PRNumber = prNum
+	}
+	return out, nil
+}
+
+// startPersistentAgent runs a standalone persistent agent step in a loop governed by its
+// ping interval/mode until cooperative shutdown is signalled (exiting cleanly into downstream
+// workflow nodes) or ctx is cancelled by a forced stop.
+func startPersistentAgent(ctx, actx workflow.Context, activityName string, req *StepRequest, settings *AgentExecutionSettings, coopStopped func() bool, wake workflow.ReceiveChannel) workflow.Future {
+	initial := *req
+	fut, setter := workflow.NewFuture(ctx)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		interval := time.Duration(settings.PingIntervalSeconds) * time.Second
+		pingText := strings.TrimSpace(settings.PingPrompt)
+		if pingText == "" {
+			pingText = "Scheduled ping check-in."
+		}
+		turnStart := workflow.Now(ctx)
+		var out StepResult
+		err := workflow.ExecuteActivity(actx, activityName, initial).Get(ctx, &out)
+		for err == nil && out.Blocked == "" && !coopStopped() {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+				break
+			}
+			waitDur := interval
+			if settings.PingMode == pingModeFixed {
+				elapsed := workflow.Now(ctx).Sub(turnStart)
+				if elapsed < interval {
+					waitDur = interval - elapsed
+				} else {
+					waitDur = 0
+				}
+			}
+			if waitDur > 0 {
+				tCtx, tCancel := workflow.WithCancel(ctx)
+				sel := workflow.NewSelector(ctx)
+				sel.AddFuture(workflow.NewTimer(tCtx, waitDur), func(workflow.Future) {})
+				sel.AddReceive(wake, func(c workflow.ReceiveChannel, _ bool) {
+					var sig any
+					for c.ReceiveAsync(&sig) {
+					}
+				})
+				sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
+					c.Receive(ctx, nil)
+				})
+				sel.Select(ctx)
+				tCancel()
+			}
+			if ctx.Err() != nil {
+				err = ctx.Err()
+				break
+			}
+			if coopStopped() {
+				break
+			}
+			pingReq := initial
+			pingReq.Ping = pingText
+			turnStart = workflow.Now(ctx)
+			err = workflow.ExecuteActivity(actx, activityName, pingReq).Get(ctx, &out)
+		}
+		setter.Set(out, err)
+	})
+	return fut
 }

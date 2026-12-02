@@ -65,8 +65,10 @@ const TeamsLogic = (() => {
     return [...members].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   }
   // A one-way channel (team.json names its only sender as "from") reads "sender → receiver".
+  // Group channels (>2 members) show "#<id> · members".
   function channelLabel(channel, lead = "") {
     const members = channelMembers(channel, lead);
+    if (members.length > 2) return `#${channel?.id || members.join(", ")}`;
     const from = String(channel?.from || "");
     return members.includes(from) ? `${from} → ${members.find((m) => m !== from)}` : members.join(" ↔ ");
   }
@@ -96,7 +98,15 @@ const TeamsLogic = (() => {
     const lead = String(team?.lead || "");
     const byId = new Map();
     for (const c of Array.isArray(team?.channels) ? team.channels : []) {
-      if (c && c.id) byId.set(String(c.id), { id: String(c.id), members: channelMembers(c, lead), ...(c.from ? { from: String(c.from) } : {}), count: 0 });
+      if (c && c.id) byId.set(String(c.id), {
+        id: String(c.id),
+        members: channelMembers(c, lead),
+        ...(c.from ? { from: String(c.from) } : {}),
+        ...(Array.isArray(c.senders) ? { senders: c.senders.map(String) } : {}),
+        ...(c.can_send !== undefined ? { can_send: Boolean(c.can_send) } : {}),
+        ...(c.unread !== undefined ? { unread: Number(c.unread) } : {}),
+        count: 0,
+      });
     }
     for (const log of logs) {
       if (!log || !log.id) continue;
@@ -114,7 +124,13 @@ const TeamsLogic = (() => {
   function members(team) {
     const lead = String(team?.lead || "");
     const list = (Array.isArray(team?.members) ? team.members : []).filter((m) => m && m.name)
-      .map((m) => ({ name: String(m.name), kind: m.kind === "workflow" ? "workflow" : "agent", ref: String(m.ref || ""), description: String(m.description || ""), lead: String(m.name) === lead }));
+      .map((m) => ({
+        name: String(m.name),
+        kind: m.kind === "workflow" ? "workflow" : m.kind === "human" ? "human" : "agent",
+        ref: String(m.ref || ""),
+        description: String(m.description || ""),
+        lead: String(m.name) === lead,
+      }));
     return [...list.filter((m) => m.lead), ...list.filter((m) => !m.lead)];
   }
 
@@ -485,7 +501,7 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     });
     const active = state.controller?.activeTab() || "";
     const problem = state.error && !state.loaded ? state.error : "";
-    const key = JSON.stringify([list, people, active, problem, state.loaded]);
+    const key = JSON.stringify([list, people, active, problem, state.loaded, running]);
     if (!force && key === state.listKey) return;
     state.listKey = key;
 
@@ -493,6 +509,7 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     channelList.replaceChildren(...list.map((c) => {
       const li = h("li", { role: "option", tabIndex: 0, "aria-selected": String(active === tabId(c.id)) },
         h("div", { className: "row-title", dataset: { full: c.label } }, c.label),
+        c.unread ? h("span", { className: "badge badge-chats", title: `${c.unread} unread` }, String(c.unread)) : null,
         h("span", { className: "teamview-count", title: `${c.count} message${c.count === 1 ? "" : "s"}` }, String(c.count)));
       const pick = () => {
         const want = TeamsLogic.teamHash(state.team, c.id);
@@ -507,6 +524,20 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       li.addEventListener("contextmenu", (ev) => ev.preventDefault()); // a row without actions shows no menu
       return li;
     }));
+    const trace = TeamsLogic.traceOf(state.team), step = TeamsLogic.stepOf(state.team);
+    const stopStep = async (mode) => {
+      try {
+        await api("POST", `/api/orchestrator/runs/${encodeURIComponent(trace)}/steps/${encodeURIComponent(step)}/shutdown`, { mode });
+        setSaveState(mode === "forced" ? "Force stop sent" : "Stop requested");
+        refreshTeams();
+        loadTeam(state.team);
+      } catch (e) {
+        setStatus(`Stop failed: ${e.message}`, "error");
+      }
+    };
+    const controls = running && trace && step ? [h("li", { className: "teamview-controls" },
+      h("button", { type: "button", className: "secondary small", title: "Cooperative stop: finishes in-flight team turns cleanly so downstream steps run", onclick: () => stopStep("cooperative") }, "Stop"),
+      h("button", { type: "button", className: "danger small", title: "Forced stop: cancels the team immediately", onclick: () => stopStep("forced") }, "Force stop"))] : [];
     membersTitle.hidden = !people.length;
     const focused = memberList.contains(document.activeElement) ? document.activeElement.dataset.member : "";
     memberList.replaceChildren(...people.map((m) => {
@@ -515,6 +546,7 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
         "aria-selected": String(active === `member:${m.name}`), title: [m.ref, m.description].filter(Boolean).join(" · ") },
         h("div", { className: "row-title", dataset: { full: m.name } }, m.name),
         m.lead ? h("span", { className: "teamview-count" }, "Lead") : null,
+        m.kind === "human" ? h("span", { className: "teamview-count" }, "Human") : null,
         m.kind === "workflow" ? h("span", { className: "teamview-count" }, "Workflow") : null,
         m.failure ? statusChip("failed", "Failed", m.failure.error || `Turn ${m.failure.turn} failed`) : null);
       row.addEventListener("click", () => openMember(m.name));
@@ -524,7 +556,7 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
         if (event.key === "ArrowUp") { event.preventDefault(); row.previousElementSibling?.focus(); }
       });
       return row;
-    }));
+    }), ...controls);
     if (focused) [...memberList.children].find((row) => row.dataset.member === focused)?.focus();
   }
 
@@ -539,7 +571,28 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     let v = views.get(id);
     if (!v) {
       const history = h("div", { className: "chat-history", role: "log", tabIndex: 0 });
-      v = { id, history, pane: h("div", { className: "chat-pane", role: "tabpanel" }, history), nodes: [], key: null, atEnd: true };
+      const composer = h("form", { className: "teamview-composer", hidden: true });
+      const input = h("textarea", { rows: 2, placeholder: "Message as human…" });
+      const sendBtn = h("button", { type: "submit", className: "primary" }, "Send");
+      composer.append(input, sendBtn);
+      composer.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const text = input.value.trim();
+        if (!text || !state.team) return;
+        sendBtn.disabled = true;
+        try {
+          await api("POST", "/api/orchestrator/teams/messages", { team: state.team, channel: id, from: "human", text });
+          await api("POST", "/api/orchestrator/teams/ack", { team: state.team, member: "human", channel: id });
+          input.value = "";
+          if (typeof refreshChats === "function") refreshChats();
+          await load(false);
+        } catch (err) {
+          setStatus(err.message, "error");
+        } finally {
+          sendBtn.disabled = false;
+        }
+      });
+      v = { id, history, composer, pane: h("div", { className: "chat-pane", role: "tabpanel" }, history, composer), nodes: [], key: null, atEnd: true };
       history.addEventListener("scroll", () => {
         if (history.clientHeight) v.atEnd = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
       });
@@ -621,6 +674,8 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       return v.nodes[i]?.key === k ? v.nodes[i] : { key: k, node: messageNode(v, m) };
     });
     const failureNode = failure ? h("div", { className: "team-failure", title: failure.error || undefined }, statusChip("failed"), h("span", {}, reason)) : null;
+    const ch = channels().find((c) => c.id === v.id);
+    if (v.composer) v.composer.hidden = !(state.info?.human && !state.finished && ch?.can_send);
     v.history.replaceChildren(...[failureNode, ...(v.nodes.length ? v.nodes.map((n) => n.node) : [emptyPanel("No messages yet")])].filter(Boolean));
     if (stick) toEnd(v);
   }
@@ -629,10 +684,15 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     const channel = channels().find((c) => c.id === id);
     if (!channel || !state.controller) return false;
     const v = view(id);
-    v.history.setAttribute("aria-label", `Messages between ${channel.members.join(" and ")}`);
+    v.history.setAttribute("aria-label", `Messages in ${channel.label}`);
     renderView(v);
     state.opened = true;
     state.controller.openView(tabId(id), channel.label, v.pane);
+    if (channel.unread > 0 && state.team) {
+      api("POST", "/api/orchestrator/teams/ack", { team: state.team, member: "human", channel: id })
+        .then(() => { if (typeof refreshChats === "function") refreshChats(); })
+        .catch(() => {});
+    }
     return true;
   }
 
@@ -689,12 +749,22 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
     try {
       // Whether the team runs is asked beside the read, never before it: a slow orchestrator must not hold up the blobstore.
       if (ask) refreshTeams().then(() => { if (state.generation === generation) state.controller?.renderMeta(); });
-      // finished.json is looked for in the listing, not fetched: a team that has not finished has none.
-      const [info, listing, root] = await Promise.all([readJSON(`${team}/team.json`), listPrefix(`${team}/channels`), listPrefix(team)]);
+      let jsChannels = null;
+      try {
+        jsChannels = await api("GET", `/api/orchestrator/teams/channels?team=${encodeURIComponent(team)}`);
+      } catch {
+        jsChannels = null;
+      }
+      if (state.generation !== generation) return;
+
+      const [info, listing, root] = await Promise.all([
+        jsChannels ? Promise.resolve(jsChannels) : readJSON(`${team}/team.json`),
+        listPrefix(`${team}/channels`),
+        listPrefix(team),
+      ]);
       const own = root.objects || [];
-      const finished = TeamsLogic.hasFinished(team, own.map((x) => x.id));
+      const finished = Boolean(info?.finished) || TeamsLogic.hasFinished(team, own.map((x) => x.id));
       const { dirs, files: whole } = TeamsLogic.channelSources(listing);
-      // A directory that cannot be listed now keeps the queues read before.
       const listed = await pool(dirs, 4, async (id) => {
         try { return TeamsLogic.queueSources(id, await listObjects(`${team}/channels/${id}`)); } catch { return null; }
       });
@@ -715,10 +785,22 @@ const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
       for (const x of read) if (x?.doc) state.docs.set(x.object, x);
       const present = new Set(stored.map((x) => x.object));
       for (const object of [...state.docs.keys()]) if (!present.has(object)) state.docs.delete(object);
-      // The channels as shown: one stored whole as it is, one stored as queues merged into one chat.
+
       const logs = new Map();
-      for (const x of whole) if (state.docs.has(x.object)) logs.set(x.id, { log: { ...state.docs.get(x.object).doc, id: x.id } });
-      dirs.forEach((id, i) => logs.set(id, { log: TeamsLogic.channelLog(id, queues[i].map((q) => state.docs.get(q.object)).filter(Boolean).map((q) => ({ ...q.doc, from: q.doc.from || q.sender }))) }));
+      if (jsChannels && Array.isArray(jsChannels.channels)) {
+        const fetched = await pool(jsChannels.channels, 4, async (ch) => {
+          try {
+            const res = await api("GET", `/api/orchestrator/teams/messages?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(ch.id)}`);
+            return { id: ch.id, log: { id: ch.id, members: ch.members, messages: res.messages || [] } };
+          } catch { return null; }
+        });
+        if (state.generation !== generation) return;
+        for (const item of fetched) if (item && item.log.messages.length) logs.set(item.id, { log: item.log });
+      }
+      for (const x of whole) if (!logs.has(x.id) && state.docs.has(x.object)) logs.set(x.id, { log: { ...state.docs.get(x.object).doc, id: x.id } });
+      dirs.forEach((id, i) => {
+        if (!logs.has(id)) logs.set(id, { log: TeamsLogic.channelLog(id, queues[i].map((q) => state.docs.get(q.object)).filter(Boolean).map((q) => ({ ...q.doc, from: q.doc.from || q.sender }))) });
+      });
       state.logs = logs;
       if (info) state.info = info;
       state.finished = finished;

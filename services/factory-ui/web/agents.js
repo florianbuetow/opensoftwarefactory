@@ -153,6 +153,12 @@ function agentFields(area, areas = {}) {
   const skills = h("button", { type: "button", "aria-haspopup": "dialog" }, "No skills");
   const scriptTimeout = h("input", { inputMode: "numeric", autocomplete: "off", placeholder: "180" });
   const timeoutSeconds = h("input", { inputMode: "numeric", autocomplete: "off", placeholder: "600" });
+  const pingIntervalMinutes = h("input", { inputMode: "decimal", autocomplete: "off", placeholder: "0" });
+  const pingMode = h("select", {},
+    h("option", { value: "after_activity" }, "After activity"),
+    h("option", { value: "fixed" }, "Fixed cadence"),
+  );
+  const pingPrompt = h("textarea", { rows: 2, placeholder: "Scheduled ping check-in", spellcheck: false, autocomplete: "off" });
   const selectedSkills = (config) => Array.isArray(config?.skills) ? config.skills.filter((ref) => typeof ref === "string") : [];
   skills.onclick = () => chooseAgentSkills(selectedSkills(read()), (refs) => {
     write((config) => { if (refs.length) config.skills = refs; else delete config.skills; });
@@ -210,7 +216,7 @@ function agentFields(area, areas = {}) {
   const box = h("div", { className: "file-fields" });
   function refresh() {
     const d = read();
-    for (const c of [model, effort, temperature, turns, tools, policies, skills, scriptTimeout, timeoutSeconds, unpack, commands, ...texts]) { c.disabled = !d; c.title = d ? "" : "Needs valid JSON in agent.json"; }
+    for (const c of [model, effort, temperature, turns, tools, policies, skills, scriptTimeout, timeoutSeconds, pingIntervalMinutes, pingMode, pingPrompt, unpack, commands, ...texts]) { c.disabled = !d; c.title = d ? "" : "Needs valid JSON in agent.json"; }
     if (!d) return;
     renderModel(Array.isArray(d.models) ? d.models[0] || "" : "");
     renderEffort(typeof d.effort === "string" ? d.effort : "");
@@ -226,6 +232,12 @@ function agentFields(area, areas = {}) {
     skills.title = skillRefs.join("\n");
     if (document.activeElement !== scriptTimeout) scriptTimeout.value = d.skill_script_timeout_seconds ?? "";
     if (document.activeElement !== timeoutSeconds) timeoutSeconds.value = d.timeout_seconds ?? "";
+    if (document.activeElement !== pingIntervalMinutes) {
+      const secs = Number(d.ping_interval_seconds);
+      pingIntervalMinutes.value = Number.isFinite(secs) && secs > 0 ? String(Number((secs / 60).toFixed(4))) : "";
+    }
+    pingMode.value = d.ping_mode === "fixed" ? "fixed" : "after_activity";
+    if (document.activeElement !== pingPrompt) pingPrompt.value = d.ping_prompt ?? "";
     unpack.checked = d.unpack_inputs === true;
     if (document.activeElement !== description) description.value = d.description ?? "";
     if (document.activeElement !== commands) { commands.value = commandLines(d.commands).join("\n"); growCommands(); }
@@ -251,6 +263,28 @@ function agentFields(area, areas = {}) {
     if (!timeoutSeconds.value.trim()) delete d.timeout_seconds;
     else d.timeout_seconds = /^\d+$/.test(timeoutSeconds.value) && Number.isSafeInteger(Number(timeoutSeconds.value))
       ? Number(timeoutSeconds.value) : timeoutSeconds.value;
+  }));
+  // Intervals are configured in seconds in JSON and shown in minutes in the UI.
+  pingIntervalMinutes.addEventListener("input", () => write((d) => {
+    const raw = pingIntervalMinutes.value.trim();
+    if (!raw) {
+      delete d.ping_interval_seconds;
+      return;
+    }
+    const mins = Number(raw);
+    if (Number.isFinite(mins) && mins > 0) {
+      d.ping_interval_seconds = Math.max(1, Math.round(mins * 60));
+    } else if (mins === 0) {
+      delete d.ping_interval_seconds;
+    }
+  }));
+  pingMode.addEventListener("change", () => write((d) => {
+    if (pingMode.value === "fixed") d.ping_mode = "fixed";
+    else delete d.ping_mode;
+  }));
+  pingPrompt.addEventListener("input", () => write((d) => {
+    if (pingPrompt.value.trim()) d.ping_prompt = pingPrompt.value;
+    else delete d.ping_prompt;
   }));
   description.addEventListener("input", () => write((d) => { d.description = description.value; }));
   unpack.addEventListener("change", () => write((d) => { d.unpack_inputs = unpack.checked; }));
@@ -437,6 +471,10 @@ function agentFields(area, areas = {}) {
       field("Description", description, "What the agent is for, in a few words", "description"),
       field("Timeout", timeoutSeconds, "Time limit for one attempt or turn, in seconds", "timeout-seconds", h("span", { "aria-hidden": "true" }, "s")),
       unpackField),
+    group("Ping",
+      field("Interval", pingIntervalMinutes, "Minutes between scheduled pings (stored as seconds in agent.json)", "ping-interval", h("span", { "aria-hidden": "true" }, "min")),
+      field("Cadence", pingMode, "After activity resets the timer after each turn; Fixed fires from turn start and coalesces while busy", "ping-mode"),
+      field("Ping prompt", pingPrompt, "Prompt sent when a scheduled ping fires", "ping-prompt")),
     group("Dev pod", commandsField),
   );
   refresh();

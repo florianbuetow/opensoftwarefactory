@@ -28,19 +28,20 @@ import (
 
 // StepRequest is the activity input every service receives.
 type StepRequest struct {
-	TraceID           string `json:"trace_id"`
-	Workflow          string `json:"workflow"`
-	StepID            string `json:"step_id"`
-	Agent             string `json:"agent,omitempty"`
-	OutputArtifact    string `json:"output_artifact"`
-	ProducerTraceID   string `json:"producer_trace_id,omitempty"`
-	TargetTraceID     string `json:"target_trace_id,omitempty"`
-	TargetExecutionID string `json:"target_execution_id,omitempty"`
-	ExecutionID       string `json:"execution_id,omitempty"`
-	ParentExecutionID string `json:"parent_execution_id,omitempty"`
-	// DevPod is the run's dev pod; empty when the run has none.
-	DevPod                    string            `json:"dev_pod,omitempty"`
 	Skills                    map[string]string `json:"skills,omitempty"`
+	TraceID                   string            `json:"trace_id"`
+	Workflow                  string            `json:"workflow"`
+	StepID                    string            `json:"step_id"`
+	Agent                     string            `json:"agent,omitempty"`
+	OutputArtifact            string            `json:"output_artifact"`
+	ProducerTraceID           string            `json:"producer_trace_id,omitempty"`
+	TargetTraceID             string            `json:"target_trace_id,omitempty"`
+	TargetExecutionID         string            `json:"target_execution_id,omitempty"`
+	ExecutionID               string            `json:"execution_id,omitempty"`
+	ParentExecutionID         string            `json:"parent_execution_id,omitempty"`
+	DevPod                    string            `json:"dev_pod,omitempty"`
+	Ping                      string            `json:"ping,omitempty"`
+	ShutdownMarker            string            `json:"shutdown_marker,omitempty"`
 	Inputs                    []InputItem       `json:"inputs"`
 	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
@@ -74,28 +75,22 @@ type StepResult struct {
 
 // Definition is the agent.json of a pinned agent version.
 type Definition struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Models      []string `json:"models"`
-	Effort      string   `json:"effort"`
-	Tools       []string `json:"tools"`
-	// Temperature is an optional model setting. It is sent only when set.
-	Temperature *float64 `json:"temperature,omitempty"`
-	// UnpackInputs is required. With true the first user message holds the content of every
-	// input; with false it lists only the references. It is nil when agent.json lacks it.
-	UnpackInputs   *bool           `json:"unpack_inputs"`
-	OutputContract *OutputContract `json:"output_contract,omitempty"`
-	// Commands lists the command patterns the agent may run in a dev pod. The connector service
-	// enforces them; here they are only named in the dev pod note.
-	Commands      []string `json:"commands,omitempty"`
-	SchemaVersion int      `json:"schema_version"`
-	// MaxTurns is the number of model calls one attempt may make; each tool round needs one.
-	MaxTurns int `json:"max_turns"`
-	// MaxRetries is the name the limit had before max_turns: the model calls after the first
-	// one. Stored versions are never rewritten, so a version that carries it keeps its limit.
-	MaxRetries int `json:"max_retries"`
-	// TimeoutSeconds is the required execution time limit for one attempt or turn, in seconds.
-	TimeoutSeconds int `json:"timeout_seconds"`
+	Temperature         *float64        `json:"temperature"`
+	UnpackInputs        *bool           `json:"unpack_inputs"`
+	OutputContract      *OutputContract `json:"output_contract,omitempty"`
+	Name                string          `json:"name"`
+	Description         string          `json:"description"`
+	Effort              string          `json:"effort"`
+	PingPrompt          string          `json:"ping_prompt,omitempty"`
+	PingMode            string          `json:"ping_mode,omitempty"`
+	Models              []string        `json:"models"`
+	Tools               []string        `json:"tools"`
+	Commands            []string        `json:"commands,omitempty"`
+	SchemaVersion       int             `json:"schema_version"`
+	MaxTurns            int             `json:"max_turns"`
+	MaxRetries          int             `json:"max_retries"`
+	TimeoutSeconds      int             `json:"timeout_seconds"`
+	PingIntervalSeconds int             `json:"ping_interval_seconds,omitempty"`
 }
 
 // turns is the number of model calls one attempt may make: max_turns, or for a version stored
@@ -546,11 +541,82 @@ func validName(name string) bool {
 	return true
 }
 
+func startHeartbeat(ctx context.Context, note string) func() {
+	if !activity.IsActivity(ctx) {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	activity.RecordHeartbeat(ctx, note)
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				activity.RecordHeartbeat(ctx, note)
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(done) }) }
+}
+
+func stepShutdownMarker(traceID, stepID string) string {
+	traceID = strings.TrimSpace(traceID)
+	stepID = strings.TrimSpace(stepID)
+	if traceID == "" || stepID == "" {
+		return ""
+	}
+	return "runs/" + traceID + "/steps/" + stepID + "/shutdown.json"
+}
+
+type shutdownMarkersKey struct{}
+
+func withShutdownMarkers(ctx context.Context, markers ...string) context.Context {
+	var cleaned []string
+	for _, m := range markers {
+		if m = strings.TrimSpace(m); m != "" {
+			cleaned = append(cleaned, m)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, shutdownMarkersKey{}, cleaned)
+}
+
+func shutdownMarkersFromContext(ctx context.Context) []string {
+	v, _ := ctx.Value(shutdownMarkersKey{}).([]string)
+	return v
+}
+
+func (s *Service) shutdownRequested(ctx context.Context, markers ...string) bool {
+	if s.Store == nil {
+		return false
+	}
+	for _, marker := range markers {
+		marker = strings.TrimSpace(marker)
+		if marker == "" {
+			continue
+		}
+		if _, err := s.Store.Get(ctx, marker); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Process runs the step's agent and stores its final answer and run record.
 func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepResult, retErr error) {
 	if req == nil {
 		return StepResult{}, temporal.NewNonRetryableApplicationError("step request is missing", "InvalidStepRequest", nil)
 	}
+	stopHB := startHeartbeat(ctx, "running")
+	defer stopHB()
 	executionID := req.ExecutionID
 	if activity.IsActivity(ctx) {
 		executionID = activity.GetInfo(ctx).WorkflowExecution.RunID
@@ -710,6 +776,9 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	if err != nil {
 		return StepResult{}, err
 	}
+	if strings.TrimSpace(req.Ping) != "" {
+		user += "\n\n[Scheduled ping]\n" + strings.TrimSpace(req.Ping)
+	}
 	if strings.TrimSpace(req.DevPod) != "" {
 		user += devPodNote(def.Commands)
 	}
@@ -748,8 +817,12 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	calls := 0
 	answer := ""
 	done := false
+	stopInjected := false
 	blocked := ""
 	for calls < maxCalls && !done {
+		if ctx.Err() != nil {
+			return StepResult{}, translateAgentTimeout(ctx, ctx.Err())
+		}
 		calls++
 		record.ModelCalls = calls
 		record.Messages = messages
@@ -860,9 +933,20 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 				break
 			}
 		}
+		if !done && !stopInjected && s.shutdownRequested(ctx, req.ShutdownMarker, stepShutdownMarker(req.TraceID, req.StepID)) {
+			stopInjected = true
+			messages = append(messages, map[string]string{
+				"role":    roleUser,
+				"content": "[Shutdown requested]\nA cooperative shutdown was requested for this run or step. Finish any essential wrap-up cleanly and return your final response now.",
+			})
+			record.Messages = messages
+		}
 	}
 	if !done {
 		return StepResult{}, fmt.Errorf("agent %s gave no final answer within its turn limit (max_turns=%d)", ref, maxCalls)
+	}
+	if pubErr := unresolvedPublishError(ctx); pubErr != nil {
+		return StepResult{}, pubErr
 	}
 
 	if len(record.Events) > 0 {
@@ -1324,6 +1408,9 @@ func (s *Service) runTool(ctx context.Context, routes map[string]toolRoute, tc t
 	text, failed, err = route.client.callTool(ctx, route.name, args)
 	if err != nil {
 		return "", false, err
+	}
+	if devPod {
+		recordPublishResult(ctx, route.name, failed, text)
 	}
 	if failed {
 		text = "Error: " + text

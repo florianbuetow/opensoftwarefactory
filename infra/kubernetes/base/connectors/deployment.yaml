@@ -32,6 +32,9 @@ spec:
           envFrom:
             - secretRef:
                 name: factory-events-consumer
+            - secretRef:
+                name: github-app
+                optional: true
           env:
             - name: NATS_URL
               value: nats://jetstream:4222
@@ -41,6 +44,8 @@ spec:
               value: http://blobstore:8080
             - name: GIT_HOST_URL
               value: http://git-host:8080
+            - name: GITHUB_MCP_URL
+              value: http://github-mcp:8082/mcp
             - name: AGENT_REGISTRY_URL
               value: http://agent-registry:8080
             - name: SKILL_REGISTRY_URL

@@ -630,6 +630,40 @@ class HttpTest(HelperCase):
         self.assertIn("not allowed here", answer["error"])
         self.assertEqual(call("/push", {"branch": "agent/work-1"}, "")[0], 401)
 
+    def test_operation_scoped_token_is_used_and_scrubbed(self):
+        op_token = "ghs_operation_secret_987"
+        config, secrets = githelper.auth("https://github.com/acme/claims.git", op_token)
+        self.assertIn(op_token, secrets)
+        self.assertEqual(config[0][0], "http.https://github.com/.extraHeader")
+        # Passing a token override to /clone works without CREDENTIAL_FILE and never writes it to git config or state.
+        res = githelper.clone({"url": self.origin, "source_branch": "main", "work_branch": "agent/op-tok", "token": op_token})
+        self.assertTrue(res["ok"], res)
+        self.assertNotIn(op_token, json.dumps(githelper.load_state()))
+        self.assertNotIn(op_token, run("git", "config", "--list", cwd=self.workspace))
+
+    def test_read_only_clone_and_push_refusal(self):
+        res = githelper.clone({"url": self.origin, "source_branch": "main", "read_only": True})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["start_commit"], self.first)
+        self.assertEqual(run("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=self.workspace), "main")
+        self.refused(githelper.push, {"branch": "main"}, "read-only")
+
+    def test_pr_head_clone_via_refs_pull(self):
+        seed = os.path.join(self.base, "pr-seed")
+        run("git", "clone", "-q", self.origin, seed, cwd=self.base)
+        run("git", "checkout", "-q", "-b", "fork-pr", cwd=seed)
+        with open(os.path.join(seed, "pr_file.txt"), "w") as handle:
+            handle.write("pr change\n")
+        run("git", "add", "-A", cwd=seed)
+        run("git", "commit", "-q", "-m", "PR commit", cwd=seed)
+        pr_sha = run("git", "rev-parse", "HEAD", cwd=seed)
+        run("git", "push", "-q", "origin", f"{pr_sha}:refs/pull/42/head", cwd=seed)
+
+        res = githelper.clone({"url": self.origin, "source_branch": "main", "work_branch": "pr-42", "pr_number": 42, "read_only": True})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["start_commit"], pr_sha)
+        self.assertTrue(os.path.exists(os.path.join(self.workspace, "pr_file.txt")))
+
 
 if __name__ == "__main__":
     unittest.main()

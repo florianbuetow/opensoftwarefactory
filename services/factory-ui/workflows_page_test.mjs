@@ -92,9 +92,10 @@ function orchestrator() {
       return structuredClone(definition);
     }
     // The connector service lists the Git repositories as a bare array.
+    if (path === "/api/connectors/devpods/config") return { default_timeout_seconds: 1800, default_timeout_mode: "since_last_usage" };
     if (path === "/api/connectors/git/repositories") return [
-      { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", default_branch: "main", setup_command: "", idle_minutes: 30, approve_publish: false, credential: "none" },
-      { name: "site", kind: "github", url: "https://github.com/acme/site.git", default_branch: "trunk", setup_command: "", idle_minutes: 30, approve_publish: true, credential: "read-write" },
+      { name: "claims-build", kind: "plain", url: "http://git-host:8080/claims-build.git", default_branch: "main", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: false, credential: "none" },
+      { name: "site", kind: "github", url: "https://github.com/acme/site.git", default_branch: "trunk", setup_command: "", timeout_seconds: 1800, timeout_mode: "since_last_usage", approve_publish: true, credential: "read-write" },
     ];
     const rest = path.replace("/api/orchestrator/workflows", "");
     const [, name, kind, n] = rest.split("/").map(decodeURIComponent);
@@ -888,7 +889,7 @@ test("a team's workflow member is pinned, named by its workflow, and can move to
   const menus = [];
   ui.context.openMenu = (_ev, items) => menus.push(items);
   await fire(find(ui.byId("inspector"), (n) => n.title === "Add member"), "click");
-  assert.deepEqual(plain(menus.at(-1).filter(Array.isArray).map((item) => item[0])), ["Demo v3 (workflow)"], "inner is a member already, at whatever version");
+  assert.deepEqual(plain(menus.at(-1).filter(Array.isArray).map((item) => item[0])), ["Human (person)", "Demo v3 (workflow)"], "inner is a member already, at whatever version");
   // The member's menu opens the pinned version or moves the pin to the newest.
   await fire(member(), "contextmenu");
   const labels = plain(menus.at(-1).filter(Array.isArray).map((item) => item[0]));
@@ -1085,11 +1086,13 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   const ui = page();
   ship(ui);
   await ui.open("/ship/pod");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Repository", "Source branch", "Source commit", "Work branch", "Name", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
-  assert.deepEqual(panelField(ui, "repository").children.map((o) => o.textContent), ["No repository", "claims-build", "site"], "filled from the connectors API with No repository first");
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Repository", "Source branch", "Source commit", "Work branch", "Read-only", "Name", "Timeout", "Timeout mode", "Stop pod on exit", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
+  assert.deepEqual(panelField(ui, "repository").children.map((o) => o.textContent), ["No repository", "claims-build", "site", "From triggering event ({event.repository})"], "filled from the connectors API with No repository first");
   assert.equal(panelField(ui, "work_branch").value, "agent/pay-{trace_id}");
   assert.equal(panelField(ui, "work_branch").placeholder, "agent/{trace_id}", "the default");
   assert.equal(panelField(ui, "name").placeholder, "No name");
+  assert.equal(panelField(ui, "timeout_seconds").placeholder, "30");
+  assert.equal(panelField(ui, "timeout_mode").children[0].textContent, "Default (Since last usage)");
   assert.match(find(ui.byId("inspector"), (n) => n.tag === "label" && n.textContent === "Name").title, /continues in the live dev pod/);
   assert.equal(panelField(ui, "protected").value, "tests/**");
   assert.equal(panelField(ui, "rule-0-tool").children.find((o) => o.selected).textContent, "write_file");
@@ -1098,6 +1101,9 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   assert.deepEqual(panelProblems(ui), []);
 
   await change(ui, "name", "claims");
+  await change(ui, "timeout_seconds", "45");
+  await change(ui, "timeout_mode", "after_start");
+  assert.equal(panelField(ui, "timeout_seconds").value, "45", "displayed back in minutes while stored in seconds");
   await change(ui, "protected", "tests/**\n\n  verify.sh  \n");
   // A rule is edited field by field; an empty path or pattern is left out.
   const rule = async (field, value) => { const control = panelField(ui, field); control.value = value; await fire(control, "change"); };
@@ -1114,7 +1120,7 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   assert.deepEqual(storedStep(ui, "pod"), {
     id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-{trace_id}", protected: ["tests/**", "verify.sh"],
     rules: [{ tool: "run_command", matches: "secret", message: "Blocked by R1" }, { tool: "write_file", matches: "rm -rf", message: "Blocked by R2" }],
-    position: { x: 0, y: 40 }, name: "claims",
+    position: { x: 0, y: 40 }, name: "claims", timeout_seconds: 2700, timeout_mode: "after_start",
   });
   // Removing every rule and path stores neither.
   for (const n of [2, 1]) { await find(ui.byId("inspector"), (b) => b.title === `Remove rule ${n}`).onclick(); await settle(); }
@@ -1164,6 +1170,20 @@ test("a new dev pod starts without a repository, and choosing one brings its def
   assert.deepEqual(panelProblems(ui), []);
   await saveNow(ui);
   assert.deepEqual(storedStep(ui, "dev-pod-1"), { id: "dev-pod-1", service: "devpod", position: { x: 268, y: 40 } });
+
+  // Event-driven read-only pod accepts {event.repository}, {event.head_branch}, {event.head_sha}, and work_branch == source_branch.
+  await change(ui, "repository", "{event.repository}");
+  assert.equal(panelField(ui, "source_branch").value, "{event.source_branch}");
+  await change(ui, "source_branch", "{event.head_branch}");
+  await change(ui, "source_commit", "{event.head_sha}");
+  const ro = panelField(ui, "read_only");
+  ro.checked = true;
+  await fire(find(ui.byId("inspector"), (n) => n.className === "step-form"), "change", { target: ro });
+  await change(ui, "work_branch", "{event.head_branch}");
+  assert.deepEqual(panelProblems(ui), []);
+  await saveNow(ui);
+  assert.equal(storedStep(ui, "dev-pod-1").read_only, true);
+  assert.equal(storedStep(ui, "dev-pod-1").repository, "{event.repository}");
 });
 
 test("the node panel of a command has Command, Timeout and Allow failure; a stop step nothing but its ID", async () => {

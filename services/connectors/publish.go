@@ -240,7 +240,27 @@ func (plainProvider) read(context.Context, *repository, *pullRequest) (map[strin
 
 func (plainProvider) comment(context.Context, *repository, *pullRequest, string) error { return nil }
 
-// githubProvider calls the GitHub REST API with the repository's token.
+func (s *service) repoToken(ctx context.Context, repo *repository) (string, error) {
+	if repo == nil {
+		return "", nil
+	}
+	if repo.GitHubInstallationID != nil {
+		if s.githubApp == nil {
+			return "", fmt.Errorf("the repository %s uses a GitHub App installation, but GitHub App is not configured", repo.Name)
+		}
+		return s.githubApp.installationToken(ctx, *repo.GitHubInstallationID)
+	}
+	if repo.Credential == credentialNone {
+		return "", nil
+	}
+	secret, err := s.kube.Secret(ctx, credentialSecret(repo.Name))
+	if err != nil || secret["token"] == "" {
+		return "", fmt.Errorf("the repository %s has no token for GitHub", repo.Name)
+	}
+	return secret["token"], nil
+}
+
+// githubProvider calls the GitHub REST API with the repository's token or App installation token.
 type githubProvider struct{ s *service }
 
 func (g githubProvider) call(ctx context.Context, repo *repository, method, path string, in, out any) (err error) {
@@ -248,8 +268,11 @@ func (g githubProvider) call(ctx context.Context, repo *repository, method, path
 	if err != nil {
 		return err
 	}
-	secret, err := g.s.kube.Secret(ctx, credentialSecret(repo.Name))
-	if err != nil || secret["token"] == "" {
+	token, err := g.s.repoToken(ctx, repo)
+	if err != nil {
+		return err
+	}
+	if token == "" {
 		return fmt.Errorf("the repository %s has no token for GitHub", repo.Name)
 	}
 	var body io.Reader
@@ -264,13 +287,13 @@ func (g githubProvider) call(ctx context.Context, repo *repository, method, path
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+secret["token"])
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", githubMediaType)
+	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := g.s.http.Do(req)
+	resp, err := noRedirectClient(g.s.http).Do(req)
 	if err != nil {
 		return errors.New("GitHub is not reachable")
 	}
@@ -284,7 +307,7 @@ func (g githubProvider) call(ctx context.Context, repo *repository, method, path
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(data, &failure)
-		return fmt.Errorf("GitHub answered %s: %s", resp.Status, failure.Message)
+		return fmt.Errorf("GitHub answered %s: %s", resp.Status, scrubSecret(failure.Message, token))
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -336,6 +359,9 @@ func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, er
 	const noPullRequest = "refused: this dev pod has no pull request yet. Call create_pull_request with a title and a body first. If you did that already and were told a person must approve, the pull request is created after the approval; call create_pull_request again to change its title or body"
 	switch in.Tool {
 	case "push_branch":
+		if p.ReadOnly {
+			return nil, errors.New("refused: this dev pod is read-only, so branches cannot be pushed")
+		}
 		err = pushAllowed(repo)
 		if err != nil {
 			return nil, err
@@ -345,6 +371,9 @@ func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, er
 		}
 		return s.push(ctx, p, repo)
 	case "create_pull_request":
+		if p.ReadOnly {
+			return nil, errors.New("refused: this dev pod is read-only, so pull requests cannot be opened. Use get_pull_request or comment_on_pull_request instead")
+		}
 		title, body := strings.TrimSpace(in.text("title")), in.text("body")
 		if title == "" {
 			return nil, errors.New("refused: create_pull_request needs a title. Pass a short title that says what the change does, and the description as body")
@@ -363,6 +392,9 @@ func (s *service) gitTool(ctx context.Context, p *devPod, in toolInput) (any, er
 		}
 		return s.createPullRequest(ctx, p, repo, in.Run, in.Agent, title, body)
 	case "update_pull_request":
+		if p.ReadOnly {
+			return nil, errors.New("refused: this dev pod is read-only, so pull requests cannot be edited")
+		}
 		if p.PullRequest == nil {
 			return nil, errors.New(noPullRequest)
 		}
@@ -433,13 +465,23 @@ func pushAllowed(repo *repository) error {
 
 // push makes git-helper push the work branch.
 func (s *service) push(ctx context.Context, p *devPod, repo *repository) (any, error) {
-	out, err := s.helper(ctx, p.ID, "/push", map[string]any{"branch": p.WorkBranch})
+	req := map[string]any{"branch": p.WorkBranch}
+	var opToken string
+	if repo.GitHubInstallationID != nil {
+		var tokErr error
+		opToken, tokErr = s.repoToken(ctx, repo)
+		if tokErr != nil {
+			return nil, fmt.Errorf("push_branch failed: %w", tokErr)
+		}
+		req["token"] = opToken
+	}
+	out, err := s.helper(ctx, p.ID, "/push", req)
 	if err != nil {
 		hint := ""
 		if repo.Credential == credentialNone {
 			hint = " The repository has no credential that may write; your commits stay in the dev pod, and create_pull_request can still hand them over as a patch."
 		}
-		return nil, fmt.Errorf("push_branch failed: the branch %q was not pushed to %s.%s Git said: %v", p.WorkBranch, repo.URL, hint, err)
+		return nil, fmt.Errorf("push_branch failed: the branch %q was not pushed to %s.%s Git said: %s", p.WorkBranch, repo.URL, hint, scrubSecret(err.Error(), opToken))
 	}
 	pushed, err := s.change(ctx, p.ID, func(p *devPod) error { p.Pushed = true; return nil })
 	if err != nil {

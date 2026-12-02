@@ -131,6 +131,8 @@ type Runner interface {
 	Complete(ctx context.Context, workflowID string, c pipeline.Completion) error
 	FailSession(ctx context.Context, workflowID string, failure pipeline.SessionFailure) error
 	Teams(ctx context.Context) ([]RunningTeam, error)
+	SignalTeamMessage(ctx context.Context, workflowID string) error
+	SignalShutdown(ctx context.Context, workflowID string, s pipeline.ShutdownRequest) error
 	Remove(ctx context.Context, traceID string) error
 }
 
@@ -144,6 +146,7 @@ type server struct {
 	workflows *workflowStore
 	blobs     pipeline.Store
 	runner    Runner
+	comms     pipeline.TeamComms
 	// agents reads the settings of a pinned agent for the run metadata. It may be nil.
 	agents                 func(ctx context.Context, ref string) (AgentSettings, error)
 	logger                 *slog.Logger
@@ -157,6 +160,7 @@ type server struct {
 	metadataSchemaVersion  int
 	recalculationBatchSize int
 	limits                 pipeline.OperationalLimits
+	commsConfig            teamCommsSettings
 }
 
 func (s *server) withScheduler(fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -201,6 +205,15 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/chat", s.postSessionChat)
 	mux.HandleFunc("POST /api/sessions/complete", s.postSessionComplete)
 	mux.HandleFunc("GET /api/teams", s.getTeams)
+	mux.HandleFunc("GET /internal/teams/channels", s.getInternalTeamChannels)
+	mux.HandleFunc("POST /internal/teams/pull", s.postInternalTeamPull)
+	mux.HandleFunc("GET /api/teams/channels", s.getTeamChannels)
+	mux.HandleFunc("GET /api/teams/messages", s.getTeamMessages)
+	mux.HandleFunc("POST /api/teams/messages", s.postTeamMessage)
+	mux.HandleFunc("POST /api/teams/ack", s.postTeamAck)
+	mux.HandleFunc("GET /api/chats", s.getChats)
+	mux.HandleFunc("POST /api/runs/{trace}/shutdown", s.shutdownRun)
+	mux.HandleFunc("POST /api/runs/{trace}/steps/{step}/shutdown", s.shutdownStep)
 	return mux
 }
 

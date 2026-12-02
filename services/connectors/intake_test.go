@@ -20,6 +20,19 @@ func TestBindingValidationRequiresPinnedGroupedDestination(t *testing.T) {
 	if err := validateBinding(&b); err == nil {
 		t.Fatal("implicit source filter accepted")
 	}
+
+	gh := IntakeBinding{
+		ID: "gh-mentions", Name: "GH Mentions", Source: "github",
+		Workflow: "apps/fix", WorkflowVersion: 1,
+		GitHub: &GitHubIntakeFilter{Repositories: []string{"claims"}, EventTypes: []string{"mention.factory"}},
+	}
+	if err := validateBinding(&gh); err != nil {
+		t.Fatalf("valid github binding rejected: %v", err)
+	}
+	gh.GitHub.EventTypes = []string{"not.an.event"}
+	if err := validateBinding(&gh); err == nil {
+		t.Fatal("invalid github event type accepted")
+	}
 }
 
 func TestBindingCycleDetectionUsesFullGroupedNames(t *testing.T) {

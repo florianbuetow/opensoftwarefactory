@@ -56,44 +56,67 @@ func (s *syncStore) has(id string) bool {
 // unread messages and advances its read markers, send posts into a channel, and finish
 // writes finished.json.
 type fakeMembers struct {
-	a     *Activities
-	turns map[string]int
-	mu    sync.Mutex
+	a         *Activities
+	turns     map[string]int
+	delivered map[string][]TeamTurnMessage
+	mu        sync.Mutex
 }
 
-// delivered is a message as a member receives it: with the sender, which the queue names.
+// delivered is a message as a member receives it: with the sender and seq.
 type delivered struct {
 	From string
 	TeamMessage
 }
 
-func (f *fakeMembers) take(ctx context.Context, team, member string) []delivered {
-	var manifest TeamManifest
-	_, _ = f.a.getJSON(ctx, team+"/team.json", &manifest)
-	file := teamMemberFile{Member: member, Read: map[string]int{}}
-	_, _ = f.a.getJSON(ctx, team+"/members/"+member+".json", &file)
-	var out []delivered
-	for _, c := range manifest.Channels {
-		if !contains(c.Members, member) {
-			continue
-		}
-		for _, m := range unread(f.queue(ctx, team, c.ID, c.other(member)), file.Read[c.ID]) {
-			out = append(out, delivered{TeamMessage: m, From: c.other(member)})
-			file.Read[c.ID] = m.Seq
-		}
+func (f *fakeMembers) saveDelivered(team, member string, msgs []TeamTurnMessage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.delivered == nil {
+		f.delivered = map[string][]TeamTurnMessage{}
 	}
-	_ = f.a.putJSON(ctx, team+"/members/"+member+".json", file, Meta{})
+	f.delivered[team+"\x00"+member] = append([]TeamTurnMessage(nil), msgs...)
+}
+
+func (f *fakeMembers) take(_ context.Context, team, member string) []delivered {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := team + "\x00" + member
+	msgs := f.delivered[key]
+	delete(f.delivered, key)
+	out := make([]delivered, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, delivered{From: m.From, TeamMessage: TeamMessage{Seq: m.Seq, Text: m.Text, Sent: m.Sent}})
+	}
 	return out
 }
 
 func (f *fakeMembers) queue(ctx context.Context, team, channel, sender string) TeamQueue {
+	var manifest TeamManifest
+	_, _ = f.a.getJSON(ctx, team+"/team.json", &manifest)
 	var queue TeamQueue
-	_, _ = f.a.getJSON(ctx, queueID(team, channel, sender), &queue)
+	queue.Channel, queue.From = channel, sender
+	for _, c := range manifest.Channels {
+		if c.ID == channel {
+			queue.To = c.other(sender)
+			break
+		}
+	}
+	msgs, _, err := f.a.Comms.ListMessages(ctx, manifest.TraceID, team, channel, 0, 0)
+	if err != nil {
+		return queue
+	}
+	for _, m := range msgs {
+		if m.From == sender {
+			queue.Messages = append(queue.Messages, TeamMessage{Seq: m.Seq, Text: m.Text, Sent: m.Sent})
+		}
+	}
 	return queue
 }
 
 func (f *fakeMembers) send(ctx context.Context, team, from, to, text string) {
-	_ = f.a.postMessage(ctx, team, TeamChannel{ID: ChannelID(from, to), Members: []string{from, to}}, from, text, Meta{}, false, "")
+	var manifest TeamManifest
+	_, _ = f.a.getJSON(ctx, team+"/team.json", &manifest)
+	_, _ = f.a.Comms.Publish(ctx, manifest.TraceID, team, ChannelID(from, to), from, text, false, 0)
 }
 
 func (f *fakeMembers) finish(ctx context.Context, team, summary string, files ...string) {
@@ -118,8 +141,9 @@ func teamEnv(t *testing.T, definitions []Definition, turn func(ctx context.Conte
 	env := s.NewTestWorkflowEnvironment()
 	store := newSyncStore()
 	a := &Activities{
-		Store: store, LoadDefinitions: func() ([]Definition, error) { return definitions, nil },
-		DescribeAgent: func(_ context.Context, ref string) string { return "about " + ref },
+		Store: store, Comms: NewMemComms(),
+		LoadDefinitions: func() ([]Definition, error) { return definitions, nil },
+		DescribeAgent:   func(_ context.Context, ref string) string { return "about " + ref },
 		LoadAgentSettings: func(_ context.Context, ref string) (AgentExecutionSettings, error) {
 			if ref == "demo/coder@v1" {
 				return AgentExecutionSettings{TimeoutSeconds: 900}, nil
@@ -135,6 +159,7 @@ func teamEnv(t *testing.T, definitions []Definition, turn func(ctx context.Conte
 		return []byte("echoed: " + string(in[0])), nil
 	}), activity.RegisterOptions{Name: DefaultActivity})
 	env.RegisterActivityWithOptions(func(ctx context.Context, req TeamTurnRequest) (map[string]int, error) {
+		f.saveDelivered(req.Team, req.Member, req.Messages)
 		return map[string]int{"model_calls": 1}, turn(ctx, f, &req)
 	}, activity.RegisterOptions{Name: TeamTurnActivity})
 	return env, store, f
@@ -224,24 +249,22 @@ func TestTeamRunsAgentAndWorkflowMembersUntilTheLeadFinishes(t *testing.T) {
 		t.Error("the input was not copied into the workspace")
 	}
 	// The workflow member ran as a child run on the lead's message and replied with its output.
-	// Each side of the channel has its own queue, counted from 1.
+	// Each message carries its stream sequence and WriteTeamOutput archives channels to Blobstore.
 	echo := f.queue(ctx, "teams/t1/build", "echo--lead", "echo")
-	if len(echo.Messages) != 1 || echo.From != echoMember || echo.To != leadMember || echo.Messages[0].Text != "echoed: ping" || echo.Messages[0].Seq != 1 {
+	if len(echo.Messages) != 1 || echo.From != echoMember || echo.To != leadMember || echo.Messages[0].Text != "echoed: ping" || echo.Messages[0].Seq < 1 {
 		t.Fatalf("echo queue %+v", echo)
 	}
-	if asked := f.queue(ctx, "teams/t1/build", "echo--lead", "lead"); len(asked.Messages) != 1 || asked.Messages[0].Text != "ping" || asked.Messages[0].Seq != 1 {
+	if asked := f.queue(ctx, "teams/t1/build", "echo--lead", "lead"); len(asked.Messages) != 1 || asked.Messages[0].Text != "ping" || asked.Messages[0].Seq < 1 {
 		t.Fatalf("lead queue %+v", asked)
 	}
-	if store.has("teams/t1/build/channels/echo--lead.json") || store.has("teams/t1/build/channels/lead--workflow.json") {
-		t.Error("a channel is stored as one queue per sender, not as one file")
+	if !store.has("teams/t1/build/channels/echo--lead.json") || !store.has("teams/t1/build/channels/lead--workflow.json") {
+		t.Error("expected WriteTeamOutput to snapshot channel logs into Blobstore")
 	}
 	if string(store.m["runs/t1/build.echo.r1.1/input"]) != "ping" || !store.has("runs/t1/build.echo.r1.1/say") {
 		t.Error("the workflow member's run did not store its artifacts beside the team step")
 	}
-	var member teamMemberFile
-	_, _ = f.a.getJSON(ctx, "teams/t1/build/members/echo.json", &member)
-	if member.Member != echoMember || member.Read["echo--lead"] != 1 {
-		t.Fatalf("workflow member file %+v", member)
+	if pulled, _, curErr := f.a.Comms.ConsumerCursor(ctx, "t1", "teams/t1/build", echoMember, "echo--lead"); curErr != nil || pulled == 0 {
+		t.Fatalf("workflow member pull cursor = %d, err = %v", pulled, curErr)
 	}
 	if f.turns["coder"] != 1 {
 		t.Errorf("turns %v", f.turns)
@@ -360,7 +383,7 @@ func TestGateOnRejectSendsTheReasonBackToTheTeamAndReopens(t *testing.T) {
 		t.Fatalf("last record %+v", last)
 	}
 	task := f.queue(ctx, "teams/t5/build", "lead--workflow", WorkflowSender)
-	if len(task.Messages) != 2 || task.Messages[1].Seq != 2 ||
+	if len(task.Messages) != 2 || task.Messages[1].Seq <= task.Messages[0].Seq ||
 		task.Messages[1].Text != "Review round 1: the review gate \"Review\" rejected the team's result.\n\n**Rejected by:** flo\n\n**Reason:**\n\nhandle empty input\n\nIncorporate this with your team, then finish the team again." {
 		t.Fatalf("task channel %+v", task)
 	}
@@ -470,7 +493,7 @@ func TestMemberNamesAndChannels(t *testing.T) {
 	if got := s.TeamChannels(); len(got) != 2 || got[0].ID != coderLeadChannel || got[1].ID != "lead--reviewer" {
 		t.Errorf("default channels %+v", got)
 	}
-	s.Channels = [][]string{{"reviewer", "coder"}}
+	s.Channels = []ChannelSpec{{Members: []string{"reviewer", "coder"}}}
 	if got := s.TeamChannels(); len(got) != 1 || got[0].ID != "coder--reviewer" || got[0].Members[0] != coderMember {
 		t.Errorf("configured channels %+v", got)
 	}
@@ -479,7 +502,7 @@ func TestMemberNamesAndChannels(t *testing.T) {
 func TestValidateTeamAndWorkflowSteps(t *testing.T) {
 	team := Step{
 		ID: "team", Service: TeamService, Agent: "demo/lead@v1", Agents: []string{"demo/coder@v1"}, Workflows: []string{"docs"},
-		Channels: [][]string{{"lead", "coder"}, {"coder", "docs"}},
+		Channels: []ChannelSpec{{Members: []string{"lead", "coder"}}, {Members: []string{"coder", "docs"}}},
 	}
 	gate := Step{ID: "review", Service: GateService, DependsOn: []string{"team"}, OnReject: "team"}
 	node := Step{ID: "nested", Service: WorkflowService, Workflow: "inner", DependsOn: []string{"review"}}
@@ -495,16 +518,21 @@ func TestValidateTeamAndWorkflowSteps(t *testing.T) {
 		def  *Definition
 		want string
 	}{
-		"no lead":             {change(func(a, _, _ *Step) { a.Agent = "" }), "needs a lead agent"},
-		"bad agent":           {change(func(a, _, _ *Step) { a.Agents = []string{"coder"} }), "not an agent"},
-		"duplicate member":    {change(func(a, _, _ *Step) { a.Agents = []string{"demo/coder@v1", "other/coder@v2"} }), `two members named "coder"`},
-		"lead twice":          {change(func(a, _, _ *Step) { a.Agents = []string{"demo/lead@v1"} }), `two members named "lead"`},
-		"reserved member":     {change(func(a, _, _ *Step) { a.Workflows = []string{"workflow"} }), "reserved"},
-		"unknown in channel":  {change(func(a, _, _ *Step) { a.Channels = [][]string{{"lead", "tester"}} }), `"tester", which is not a member`},
-		"self channel":        {change(func(a, _, _ *Step) { a.Channels = [][]string{{"lead", "lead"}} }), "two different members"},
-		"channel twice":       {change(func(a, _, _ *Step) { a.Channels = [][]string{{"lead", "coder"}, {"coder", "lead"}} }), "twice"},
-		"channel case":        {change(func(a, _, _ *Step) { a.Workflows = []string{"Docs"}; a.Channels = [][]string{{"lead", "docs"}} }), `has a channel to "docs", but the member is named "Docs"`},
-		"member in two cases": {change(func(a, _, _ *Step) { a.Channels = [][]string{{"lead", "Lead"}} }), `has a channel to "Lead", but the member is named "lead"`},
+		"no lead":            {change(func(a, _, _ *Step) { a.Agent = "" }), "needs a lead agent"},
+		"bad agent":          {change(func(a, _, _ *Step) { a.Agents = []string{"coder"} }), "not an agent"},
+		"duplicate member":   {change(func(a, _, _ *Step) { a.Agents = []string{"demo/coder@v1", "other/coder@v2"} }), `two members named "coder"`},
+		"lead twice":         {change(func(a, _, _ *Step) { a.Agents = []string{"demo/lead@v1"} }), `two members named "lead"`},
+		"reserved member":    {change(func(a, _, _ *Step) { a.Workflows = []string{"workflow"} }), "reserved"},
+		"unknown in channel": {change(func(a, _, _ *Step) { a.Channels = []ChannelSpec{{Members: []string{"lead", "tester"}}} }), `"tester", which is not a member`},
+		"self channel":       {change(func(a, _, _ *Step) { a.Channels = []ChannelSpec{{Members: []string{"lead", "lead"}}} }), "two different members"},
+		"channel twice": {change(func(a, _, _ *Step) {
+			a.Channels = []ChannelSpec{{Members: []string{"lead", "coder"}}, {Members: []string{"coder", "lead"}}}
+		}), "twice"},
+		"channel case": {change(func(a, _, _ *Step) {
+			a.Workflows = []string{"Docs"}
+			a.Channels = []ChannelSpec{{Members: []string{"lead", "docs"}}}
+		}), `has a channel to "docs", but the member is named "Docs"`},
+		"member in two cases": {change(func(a, _, _ *Step) { a.Channels = []ChannelSpec{{Members: []string{"lead", "Lead"}}} }), `has a channel to "Lead", but the member is named "lead"`},
 		"negative turns":      {change(func(a, _, _ *Step) { a.MaxTurns = -1 }), "max_turns"},
 		"on_reject unknown":   {change(func(_, b, _ *Step) { b.OnReject = "gone" }), "on_reject must name an agent, interactive, team, or workflow step"},
 		"on_reject no team":   {change(func(_, b, _ *Step) { b.OnReject = "other"; b.DependsOn = []string{"team", "other"} }), "on_reject must name an agent, interactive, team, or workflow step"},
@@ -657,7 +685,7 @@ func TestRejectionMakesDependentTeamsWorkAgain(t *testing.T) {
 
 func TestOpenTeamTellsARerunFromARetry(t *testing.T) {
 	store := newSyncStore()
-	a := &Activities{Store: store}
+	a := &Activities{Store: store, Comms: NewMemComms()}
 	ctx := context.Background()
 	_ = store.Put(ctx, "runs/t/input", []byte("task"), Meta{})
 	req := OpenTeamRequest{TraceID: "t", Team: "teams/t/build", Step: Step{ID: "build", Agent: "lead@v1"}, Inputs: runInput("runs/t/input"), Run: "/0"}
@@ -676,10 +704,9 @@ func TestOpenTeamTellsARerunFromARetry(t *testing.T) {
 			t.Fatalf("rerun %d: %+v %v", i, res, err)
 		}
 	}
-	var log TeamQueue
-	_, _ = a.getJSON(ctx, "teams/t/build/channels/lead--workflow/workflow.json", &log)
-	if len(log.Messages) != 2 {
-		t.Fatalf("messages %+v", log.Messages)
+	msgs, _, err := a.Comms.ListMessages(ctx, "t", "teams/t/build", "lead--workflow", 0, 0)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("messages %+v err=%v", msgs, err)
 	}
 }
 
@@ -829,7 +856,8 @@ func TestRouteChildCountsTowardTheNestingDepth(t *testing.T) {
 
 func TestPostTeamMessageWritesOnlyTheSendersOwnQueue(t *testing.T) {
 	store := newSyncStore()
-	a := &Activities{Store: store}
+	comms := NewMemComms()
+	a := &Activities{Store: store, Comms: comms}
 	f := &fakeMembers{a: a}
 	ctx := context.Background()
 	team := "teams/t/build"
@@ -839,7 +867,7 @@ func TestPostTeamMessageWritesOnlyTheSendersOwnQueue(t *testing.T) {
 		Members: []TeamMember{{Name: "lead", Kind: AgentMember}, {Name: "echo", Kind: WorkflowMember}},
 	}, Meta{})
 	_ = store.Put(ctx, "runs/t/out", []byte("same answer"), Meta{})
-	reply := func(read int) {
+	reply := func(read uint64) {
 		t.Helper()
 		req := PostTeamMessageRequest{Team: team, Channel: channel.ID, From: "echo", Artifacts: []string{"runs/t/out"}, Member: "echo", Ref: "echo", Read: read}
 		// The activity runs twice, as after a retry.
@@ -850,24 +878,23 @@ func TestPostTeamMessageWritesOnlyTheSendersOwnQueue(t *testing.T) {
 		}
 	}
 	f.send(ctx, team, "lead", "echo", "first")
-	before := string(store.m[queueID(team, channel.ID, "lead")])
-	reply(1)
-	time.Sleep(time.Millisecond)
+	task1 := f.queue(ctx, team, channel.ID, "lead")
+	reply(task1.Messages[0].Seq)
 	f.send(ctx, team, "lead", "echo", "second")
-	lead := string(store.m[queueID(team, channel.ID, "lead")])
-	reply(2)
+	task2 := f.queue(ctx, team, channel.ID, "lead")
+	reply(task2.Messages[1].Seq)
 	// The same answer to a later message is a new reply; the retries added nothing.
 	echo := f.queue(ctx, team, channel.ID, "echo")
-	if len(echo.Messages) != 2 || echo.Messages[1].Seq != 2 || echo.Messages[1].Text != "same answer" || echo.To != leadMember {
+	if len(echo.Messages) != 2 || echo.Messages[1].Text != "same answer" || echo.To != leadMember {
 		t.Fatalf("echo queue %+v", echo)
 	}
-	if got := string(store.m[queueID(team, channel.ID, "lead")]); got != lead || before == lead {
-		t.Error("a reply must not touch the other side's queue")
+	if len(f.queue(ctx, team, channel.ID, "lead").Messages) != 2 {
+		t.Error("a reply must not add to lead messages")
 	}
 	if state, err := a.TeamState(ctx, TeamStateRequest{Team: team}); err != nil || len(state.Unread) != 1 || state.Unread[0] != leadMember {
 		t.Errorf("unread %v %v", state.Unread, err)
 	}
-	// The queue of an agent member belongs to the tool-gateway.
+	// The queue of an agent member belongs to tool-gateway/API.
 	err := a.PostTeamMessage(ctx, &PostTeamMessageRequest{Team: team, Channel: channel.ID, From: "lead", Text: "hi"})
 	if err == nil || !strings.Contains(err.Error(), `does not write the queue of "lead"`) {
 		t.Fatalf("error %v", err)
@@ -877,7 +904,7 @@ func TestPostTeamMessageWritesOnlyTheSendersOwnQueue(t *testing.T) {
 func TestOneWayChannel(t *testing.T) {
 	team := Step{
 		ID: "team", Service: TeamService, Agent: "demo/lead@v1", Agents: []string{"demo/coder@v1"},
-		Channels: [][]string{{"lead", "coder", OneWay}},
+		Channels: []ChannelSpec{ChannelSpecFromTuple([]string{"lead", "coder", OneWay})},
 	}
 	if err := Validate(&Definition{Name: "ok", Steps: []Step{team}}); err != nil {
 		t.Fatal(err)
@@ -886,11 +913,11 @@ func TestOneWayChannel(t *testing.T) {
 	if len(got) != 1 || got[0].ID != coderLeadChannel || got[0].From != leadMember || !got[0].sends("lead") || got[0].sends("coder") {
 		t.Errorf("one-way channel %+v", got)
 	}
-	team.Channels = [][]string{{"coder", "lead", OneWay}}
+	team.Channels = []ChannelSpec{ChannelSpecFromTuple([]string{"coder", "lead", OneWay})}
 	if got := team.TeamChannels(); got[0].From != coderMember {
 		t.Errorf("the first member sends, got %+v", got)
 	}
-	team.Channels = [][]string{{"lead", "coder", "both"}}
+	team.Channels = []ChannelSpec{ChannelSpecFromTuple([]string{"lead", "coder", "both"})}
 	if err := Validate(&Definition{Name: "bad", Steps: []Step{team}}); err == nil || !strings.Contains(err.Error(), "third entry") {
 		t.Errorf("want a refused third entry, got %v", err)
 	}

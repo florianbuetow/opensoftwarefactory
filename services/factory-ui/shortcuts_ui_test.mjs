@@ -146,7 +146,7 @@ test("Agents names what is open in its header and groups its settings, at most f
   assert.match(registry, /setHead\(`New \$\{noun\}`\);/);
   assert.match(registry, /h\("div", \{ className: "panel content-panel" \}, contentHead, detail\)/);
   const groups = [...agents.matchAll(/group\("([^"]+)",/g)].map((m) => m[1]);
-  assert.deepEqual(groups, ["Model", "Tools and context", "Purpose and input", "Dev pod"]);
+  assert.deepEqual(groups, ["Model", "Tools and context", "Purpose and input", "Ping", "Dev pod"]);
   const block = agents.slice(agents.indexOf('group("Model",'), agents.indexOf('group("Dev pod"'));
   for (const g of block.split(/group\("/).slice(1)) assert.ok((g.match(/field\(|Field,|Field\)/g) || []).length <= 4, `at most four fields: ${g.slice(0, 20)}`);
 });

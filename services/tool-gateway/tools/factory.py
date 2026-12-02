@@ -8,12 +8,11 @@ its type hints are the input schema. Saving this file restarts the gateway.
 import json
 import multiprocessing
 import re
-import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from factory import NotFoundError, agents, blobstore, evidence, orchestrator, policies, skills, valid_id
+from factory import NotFoundError, agents, blobstore, connectors, evidence, orchestrator, policies, skills, valid_id
 
 SEARCH_SECONDS = 5.0
 
@@ -185,10 +184,7 @@ TEAM_FILE_NAME = re.compile(
     r"|py|go|js|ts|tsx|jsx|java|kt|rs|c|h|cpp|cs|rb|php|sh|sql|html|css|yaml|yml|toml|xml)$"
 )
 MAX_MESSAGE_TEXT = 100000
-# A queue holds the messages of one sender in one channel; its append is a read-modify-write,
-# so each queue has its own lock. Only this process writes the queues of agent members.
-QUEUE_LOCKS: dict[str, threading.Lock] = {}
-QUEUE_LOCKS_GUARD = threading.Lock()
+MAX_PULL_LIMIT = 100
 MAX_SEARCH_MATCHES = 200
 MAX_MATCH_TEXT = 500
 
@@ -388,64 +384,39 @@ def write_session_file(session: str, name: str, content: str) -> str:
 
 
 def list_channels(team: str, member: str) -> JsonObject:
-    """List your message channels in a team: who is on the other end and how many unread messages wait.
+    """List your message channels in a team and how many unpulled messages are waiting.
 
     team is the team path given in your instructions, for example
     "teams/<trace-id>/<step-id>"; pass it unchanged. member is your own member
     name in the team, also given in your instructions, for example "coder".
     Example: list_channels(team="teams/t1/build", member="coder").
-    Returns {"team", "member", "channels": [{"id", "with", "description",
-    "unread", "direction"}]}. id is the channel ID to pass to send_message and
-    read_messages. with is the name of the other member on that channel and
-    description says what that member does. unread is the number of messages
-    from the other member that you have not been given yet. direction is
-    "both" when you and the other member may send, "send" when only you may
-    send, and "receive" when only the other member may send. A channel connects
-    exactly two members; you can only message members you share a channel with.
+    Returns {"team", "member", "channels": [{"id", "members", "with", "description",
+    "unread", "direction", "can_send"}]}. id is the channel ID to pass to send_message
+    and pull_messages. members lists all participants on that channel (including group
+    channels and human). unread is the count of unpulled messages from other members.
+    direction is "both" when you and others may send, "send" when only you may send,
+    and "receive" when you cannot send.
     """
-    info = _team(team)
-    _team_member(info, member)
-    descriptions = {entry["name"]: entry.get("description", "") for entry in info.get("members", [])}
-    read = _read_markers(team, member)
-    channels: list[dict[str, Any]] = []
-    for channel in info.get("channels", []):
-        if member not in channel["members"]:
-            continue
-        other = _other(channel, member)
-        marker = read.get(channel["id"], 0)
-        unread = sum(1 for message in _queue(team, channel["id"], other) if message["seq"] > marker)
-        channels.append(
-            {
-                "id": channel["id"],
-                "with": other,
-                "description": descriptions.get(other, ""),
-                "unread": unread,
-                "direction": _direction(channel, member),
-            }
-        )
-    return {"team": team, "member": member, "channels": channels}
+    checked_team = _team_path(team)
+    return orchestrator.list_team_channels(checked_team, member)
 
 
 def send_message(team: str, member: str, channel: str, text: str) -> JsonObject:
-    """Send a message to the other member of one of your team channels.
+    """Send a message to one of your team channels.
 
     team is the team path and member is your own member name, both given in
     your instructions. channel is a channel ID from list_channels, for example
-    "coder--lead". text is the complete message, at most 100000 characters; it
-    must not be empty. Put everything the other member needs into the text, or
-    name the workspace file that holds it.
+    "coder--lead" or "planning". text is the complete message, at most 100000
+    characters; it must not be empty. Put everything the recipients need into
+    the text, or name the workspace file that holds it.
     Example: send_message(team="teams/t1/build", member="lead",
     channel="coder--lead", text="Write main.py as described in input-clarify.md.").
-    Returns {"channel", "seq", "to"}: seq is the number of your message among
-    those you sent on the channel and to is the member who receives it. The message is delivered
-    after your turn ends and the reply arrives later as a new message to you,
-    so do not wait for it and do not call read_messages in a loop. Fails with a
-    message when the channel is not one of yours; call list_channels to see
-    your channels.
+    Returns {"channel", "seq", "to", "recipients"}: seq is the message stream sequence
+    and recipients are the other channel members who will receive it. Delivery
+    happens asynchronously via JetStream; do not poll pull_messages in a loop.
+    Fails with a message when the channel is not one of yours or you cannot send on it.
     """
-    info = _team(team)
-    _team_member(info, member)
-    entry = _team_channel(info, member, channel)
+    checked_team = _team_path(team)
     if not _is_text(text) or not text.strip():
         raise ValueError("text is empty: pass the complete message as text")
     if len(text) > MAX_MESSAGE_TEXT:
@@ -453,49 +424,28 @@ def send_message(team: str, member: str, channel: str, text: str) -> JsonObject:
             f"text has {len(text)} characters, the limit is {MAX_MESSAGE_TEXT}: write the content to a "
             "workspace file with write_session_file and send a short message naming the file"
         )
-    if _direction(entry, member) == "receive":
-        raise ValueError(
-            f"channel {channel!r} only carries messages from {entry['from']!r} to you: you cannot send on it. "
-            "Use another of your channels (call list_channels) or write your result to a workspace file"
-        )
-    to = _other(entry, member)
-    queue_id = _queue_id(team, channel, member)
-    with QUEUE_LOCKS_GUARD:
-        lock = QUEUE_LOCKS.setdefault(queue_id, threading.Lock())
-    with lock:
-        messages = _queue(team, channel, member)
-        seq = max((message["seq"] for message in messages), default=0) + 1
-        messages.append({"seq": seq, "text": text, "sent": _now()})
-        stored = {"channel": channel, "from": member, "to": to, "messages": messages}
-        blobstore.put(queue_id, json.dumps(stored), "tool-gateway", info.get("trace_id", ""))
-    return {"channel": channel, "seq": seq, "to": to}
+    return orchestrator.post_team_message(checked_team, member, channel, text)
 
 
-def read_messages(team: str, member: str, channel: str, after: int = 0) -> JsonObject:
-    """Re-read the messages of one of your team channels, both directions, oldest first.
+def _checked_pull_limit(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_PULL_LIMIT:
+        raise ValueError(f"limit must be an integer between 1 and {MAX_PULL_LIMIT}")
+    return value
 
-    New messages are given to you automatically at the start of a turn, so use
-    this only to look up what was said earlier. team is the team path and
-    member is your own member name, both given in your instructions. channel is
-    a channel ID from list_channels, for example "coder--lead". after=0 returns
-    every message; after=5 skips the first 5 messages of the channel.
-    Example: read_messages(team="teams/t1/build", member="coder", channel="coder--lead").
-    Returns {"channel", "messages": [{"from", "text", "sent"}]}: from is the
-    sender's member name and sent is the UTC time.
-    Fails with a message when the channel is not one of yours; call
-    list_channels to see your channels.
+
+def pull_messages(team: str, member: str, channel: str, limit: int = 10) -> JsonObject:
+    """Pull and acknowledge the next batch of unpulled messages from one of your team channels.
+
+    team is the team path and member is your own member name, both given in your
+    instructions. channel is a channel ID from list_channels, for example
+    "coder--lead" or "planning". limit is how many messages to pull (1 to 100, default 10).
+    Example: pull_messages(team="teams/t1/build", member="coder", channel="coder--lead").
+    Returns {"channel", "messages": [{"seq", "from", "text", "sent"}], "remaining"}:
+    each pulled message is acknowledged on JetStream so remaining drops accordingly.
+    Do not call pull_messages in a tight loop when remaining is 0.
     """
-    info = _team(team)
-    _team_member(info, member)
-    entry = _team_channel(info, member, channel)
-    # The channel is its two queues, one per sender, merged into one history by send time.
-    history = [
-        {"from": sender, "text": message["text"], "sent": message["sent"]}
-        for sender in entry["members"]
-        for message in _queue(team, channel, sender)
-    ]
-    history.sort(key=lambda message: _sent(message["sent"]))
-    return {"channel": channel, "messages": history[max(after, 0) :]}
+    checked_team = _team_path(team)
+    return orchestrator.pull_team_messages(checked_team, member, channel, _checked_pull_limit(limit))
 
 
 def finish_team(team: str, member: str, files: list[str], summary: str) -> str:
@@ -533,6 +483,55 @@ def finish_team(team: str, member: str, files: list[str], summary: str) -> str:
     return f"Team finished. Result files: {', '.join(files)}."
 
 
+def shutdown_run(
+    trace_id: str,
+    mode: str = "cooperative",
+    step: str = "",
+    reason: str = "",
+) -> JsonObject:
+    """Stop a running workflow run or step cooperatively or forcibly.
+
+    Only agents explicitly granted factory/shutdown_run can call this tool.
+    trace_id must be a 32-character lowercase hex trace ID.
+    mode must be "cooperative" (default: stops pings cleanly and lets in-flight work finish
+    into downstream steps) or "forced" (cancels immediately).
+    """
+    cleaned_trace = trace_id.strip()
+    if len(cleaned_trace) != 32 or any(c not in "0123456789abcdef" for c in cleaned_trace):
+        raise ValueError("trace_id must be 32 lowercase hex characters")
+    cleaned_mode = (mode or "cooperative").strip()
+    if cleaned_mode not in ("cooperative", "forced"):
+        raise ValueError("mode must be 'cooperative' or 'forced'")
+    cleaned_step = step.strip()
+    if cleaned_step and not valid_id(cleaned_step):
+        raise ValueError("step must be a valid step identifier")
+    return orchestrator.shutdown_run(
+        trace_id=cleaned_trace,
+        mode=cleaned_mode,
+        step=cleaned_step,
+        reason=reason.strip(),
+    )
+
+
+def stop_devpod(pod: str) -> JsonObject:
+    """Delete an active dev pod by ID. Idempotent when already gone.
+
+    Only agents explicitly granted factory/stop_devpod can call this tool.
+    """
+    cleaned_pod = pod.strip()
+    if not cleaned_pod or "/" in cleaned_pod or not valid_id(cleaned_pod):
+        raise ValueError("pod must be a valid dev pod identifier")
+    try:
+        response = connectors.client.delete(f"/api/devpods/{cleaned_pod}")
+    except Exception as exc:
+        raise RuntimeError(f"connectors did not answer: {type(exc).__name__}") from exc
+    if response.status_code == 404:
+        return {"pod": cleaned_pod, "stopped": True, "already_gone": True}
+    if response.is_error:
+        raise RuntimeError(f"stop devpod {cleaned_pod!r}: HTTP {response.status_code}: {response.text.strip()}")
+    return {"pod": cleaned_pod, "stopped": True}
+
+
 def _is_text(value: object) -> bool:
     """Report whether an argument is a string; a direct call can pass any value."""
     return isinstance(value, str)
@@ -546,13 +545,6 @@ def _is_text_list(value: object) -> bool:
 def _now() -> str:
     """Return the UTC time as RFC 3339 with microseconds, so messages of two queues order by it."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _sent(value: str) -> datetime:
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return datetime.min.replace(tzinfo=UTC)
 
 
 def _is_team(path: str) -> bool:
@@ -587,50 +579,6 @@ def _team_member(info: dict[str, Any], member: str) -> None:
     names = [entry["name"] for entry in info.get("members", [])]
     if member not in names:
         raise ValueError(f"{member!r} is not a member of this team: pass your own member name as member. Members: {names}")
-
-
-def _team_channel(info: dict[str, Any], member: str, channel: str) -> dict[str, Any]:
-    own: list[dict[str, Any]] = [entry for entry in info.get("channels", []) if member in entry["members"]]
-    for entry in own:
-        if entry["id"] == channel:
-            return entry
-    raise ValueError(
-        f"{channel!r} is not a channel of {member!r}: use one of {[entry['id'] for entry in own]} "
-        "(call list_channels to see who is on each)"
-    )
-
-
-def _direction(channel: dict[str, Any], member: str) -> str:
-    """Return "both", or "send" or "receive" for a one-way channel, as seen by member."""
-    sender = channel.get("from", "")
-    if not sender:
-        return "both"
-    return "send" if sender == member else "receive"
-
-
-def _other(channel: dict[str, Any], member: str) -> str:
-    return next((name for name in channel["members"] if name != member), member)
-
-
-def _queue_id(team: str, channel: str, sender: str) -> str:
-    return f"{team}/channels/{channel}/{sender}.json"
-
-
-def _queue(team: str, channel: str, sender: str) -> list[dict[str, Any]]:
-    """Return the messages sender sent on the channel; none when sender sent nothing yet."""
-    try:
-        messages: list[dict[str, Any]] = json.loads(blobstore.get(_queue_id(team, channel, sender))).get("messages") or []
-        return messages
-    except NotFoundError:
-        return []
-
-
-def _read_markers(team: str, member: str) -> dict[str, int]:
-    try:
-        markers: dict[str, int] = json.loads(blobstore.get(f"{team}/members/{member}.json")).get("read") or {}
-        return markers
-    except NotFoundError:
-        return {}
 
 
 def _session(session: str) -> str:

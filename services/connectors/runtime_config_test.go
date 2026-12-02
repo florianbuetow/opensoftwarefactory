@@ -17,6 +17,18 @@ func writeConnectorConfig(t *testing.T, body string) string {
 	return path
 }
 
+const validGitHubConfigYAML = `github:
+  poll_interval_seconds: 60
+  api_timeout_seconds: 30
+  token_refresh_skew_seconds: 300
+  sync_lookback_seconds: 300
+  intent_ttl_seconds: 600
+  mention_handle: "@factory"
+  max_active_intents: 1000
+  max_upload_pack_probe_bytes: 262144
+  max_mcp_body_bytes: 8388608
+`
+
 func TestConnectorConfig(t *testing.T) {
 	raw, err := loadConnectorConfig("../../infra/kubernetes/base/connectors/config.yaml")
 	if err != nil {
@@ -32,22 +44,27 @@ func TestConnectorConfig(t *testing.T) {
 	for _, test := range []struct {
 		name, body, missing string
 	}{
-		{"missing viewer rows", "event_viewer:\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  idle_minutes: 30\n", "event_viewer.max_rows"},
-		{"missing viewer bytes", "event_viewer:\n  max_rows: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  idle_minutes: 30\n", "event_viewer.max_bytes"},
-		{"missing work port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  helper_port: 1002\n  idle_minutes: 30\n", "devpod.work_port"},
-		{"missing helper port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  idle_minutes: 30\n", "devpod.helper_port"},
-		{"missing idle minutes", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n", "devpod.idle_minutes"},
-		{"zero viewer rows", "event_viewer:\n  max_rows: 0\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  idle_minutes: 30\n", ""},
-		{"zero viewer bytes", "event_viewer:\n  max_rows: 10\n  max_bytes: 0\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  idle_minutes: 30\n", ""},
-		{"zero idle minutes", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  idle_minutes: 0\n", ""},
-		{"invalid work port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 65536\n  helper_port: 1002\n  idle_minutes: 30\n", ""},
-		{"invalid helper port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 65536\n  idle_minutes: 30\n", ""},
-		{"same ports", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1001\n  idle_minutes: 30\n", ""},
+		{"missing viewer rows", "event_viewer:\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "event_viewer.max_rows"},
+		{"missing viewer bytes", "event_viewer:\n  max_rows: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "event_viewer.max_bytes"},
+		{"missing work port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "devpod.work_port"},
+		{"missing helper port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "devpod.helper_port"},
+		{"missing default timeout seconds", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "devpod.default_timeout_seconds"},
+		{"missing default timeout mode", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n" + validGitHubConfigYAML, "devpod.default_timeout_mode"},
+		{"missing github poll interval", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n", "github.poll_interval_seconds"},
+		{"zero viewer rows", "event_viewer:\n  max_rows: 0\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, ""},
+		{"zero viewer bytes", "event_viewer:\n  max_rows: 10\n  max_bytes: 0\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, ""},
+		{"zero default timeout seconds", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 0\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, ""},
+		{"invalid default timeout mode", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: forever\n" + validGitHubConfigYAML, ""},
+		{"zero github poll interval", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\ngithub:\n  poll_interval_seconds: 0\n  api_timeout_seconds: 30\n  token_refresh_skew_seconds: 300\n  sync_lookback_seconds: 300\n  intent_ttl_seconds: 600\n  mention_handle: \"@factory\"\n", ""},
+		{"invalid mention handle", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\ngithub:\n  poll_interval_seconds: 60\n  api_timeout_seconds: 30\n  token_refresh_skew_seconds: 300\n  sync_lookback_seconds: 300\n  intent_ttl_seconds: 600\n  mention_handle: \"factory\"\n", ""},
+		{"invalid work port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 65536\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, ""},
+		{"invalid helper port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 65536\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, ""},
+		{"same ports", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1001\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			raw, err := loadConnectorConfig(writeConnectorConfig(t, test.body))
-			if err != nil {
-				t.Fatal(err)
+			raw, cfgErr := loadConnectorConfig(writeConnectorConfig(t, test.body))
+			if cfgErr != nil {
+				t.Fatal(cfgErr)
 			}
 			if _, err = raw.resolve(); err == nil {
 				t.Fatal("resolve unexpectedly succeeded")
@@ -56,8 +73,15 @@ func TestConnectorConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, err := loadConnectorConfig(writeConnectorConfig(t, "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n  extra: true\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  idle_minutes: 30\n")); err == nil {
+	if _, extraErr := loadConnectorConfig(writeConnectorConfig(t, "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n  extra: true\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: after_start\n"+validGitHubConfigYAML)); extraErr == nil {
 		t.Fatal("unknown field unexpectedly accepted")
+	}
+	resolvedAfterStart, err := loadConnectorConfig(writeConnectorConfig(t, "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 900\n  default_timeout_mode: after_start\n"+validGitHubConfigYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := resolvedAfterStart.resolve(); err != nil || r.DevPodDefaultTimeoutSeconds != 900 || r.DevPodDefaultTimeoutMode != timeoutModeAfterStart {
+		t.Fatalf("after_start config = %+v, err = %v", r, err)
 	}
 }
 

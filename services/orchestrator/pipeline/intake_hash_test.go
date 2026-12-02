@@ -19,6 +19,8 @@ const (
 	pinnedFullWithGroupsHash = "625179992dd4a61affb94239e922b145461ee3eb0f9a95a8a565d36c34283149"
 	// Recorded when Step.SourceCommit was added, for the full definition with source_commit.
 	pinnedFullWithSourceCommitHash = "4e21be789152a75fc041459d795ee6130a8cdd7d437996209e391d42962a714a"
+	// Recorded when Step.TimeoutSeconds and Step.TimeoutMode were added.
+	pinnedFullWithPodTimeoutHash = "fda42012b293b2fbd2da483051add0e7c23ac88bc7fc3ddff9c324f51c9dd53d"
 )
 
 // fullDefinition sets every field of Definition, Step, Point, and Rule to a value that is
@@ -41,7 +43,9 @@ func fullDefinition() Definition {
 				Question:        "Ship <it>?",
 				Workflow:        "inner@v2",
 				Workflows:       []string{"docs@v1", "lib/sheets/sheet@v4"},
-				Channels:        [][]string{{"lead", "coder"}, {"coder", "docs", "one-way"}},
+				Channels:        []ChannelSpec{{Members: []string{"lead", "coder"}}, {Members: []string{"coder", "docs"}, Senders: []string{"coder"}}},
+				Human:           true,
+				EntryChannel:    "planning",
 				MaxTurns:        12,
 				MemberPositions: map[string]Point{"lead": {X: 12.5, Y: 40}, "coder": {X: 1e-7, Y: 1e21}},
 				OnReject:        "earlier",
@@ -61,6 +65,10 @@ func fullDefinition() Definition {
 				Capacity:        16,
 				Size:            5,
 				InputTimeout:    300,
+				TimeoutSeconds:  1800,
+				TimeoutMode:     "after_start",
+				ReadOnly:        true,
+				StopOnExit:      true,
 				Position:        &Point{X: 10, Y: 20.25},
 			},
 			{ID: "required-only", Service: "svc"},
@@ -80,9 +88,21 @@ func hashInput() *IntakeInput {
 func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 	full := fullDefinition()
 	// The fields that existed when the hashes were first pinned: omitting newer fields must
-	// hash as it always did, so pinnedFullHash and pinnedFullWithGroupsHash stay as recorded.
-	withoutSourceCommit := full
-	withoutSourceCommit.Steps = append([]Step(nil), full.Steps...)
+	// hash as it always did, so earlier pinned hashes stay as recorded.
+	withoutNewTeamFields := full
+	withoutNewTeamFields.Steps = append([]Step(nil), full.Steps...)
+	withoutNewTeamFields.Steps[0].Human = false
+	withoutNewTeamFields.Steps[0].EntryChannel = ""
+	withoutNewTeamFields.Steps[0].StopOnExit = false
+	withoutReadOnly := withoutNewTeamFields
+	withoutReadOnly.Steps = append([]Step(nil), withoutNewTeamFields.Steps...)
+	withoutReadOnly.Steps[0].ReadOnly = false
+	withoutPodTimeout := withoutReadOnly
+	withoutPodTimeout.Steps = append([]Step(nil), withoutReadOnly.Steps...)
+	withoutPodTimeout.Steps[0].TimeoutSeconds = 0
+	withoutPodTimeout.Steps[0].TimeoutMode = ""
+	withoutSourceCommit := withoutPodTimeout
+	withoutSourceCommit.Steps = append([]Step(nil), withoutPodTimeout.Steps...)
 	withoutSourceCommit.Steps[0].SourceCommit = ""
 	before := withoutSourceCommit
 	before.Groups = nil
@@ -90,11 +110,12 @@ func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 		def  *Definition
 		want string
 	}{
-		"every field before groups": {&before, pinnedFullHash},
-		"every field before commit": {&withoutSourceCommit, pinnedFullWithGroupsHash},
-		"every field":               {&full, pinnedFullWithSourceCommitHash},
-		"name only":                 {&Definition{Name: "group/score", Version: 3}, pinnedMinimalHash},
-		"empty steps":               {&Definition{Name: "group/score", Steps: []Step{}}, pinnedEmptyStepsHash},
+		"every field before groups":      {&before, pinnedFullHash},
+		"every field before commit":      {&withoutSourceCommit, pinnedFullWithGroupsHash},
+		"every field before pod timeout": {&withoutPodTimeout, pinnedFullWithSourceCommitHash},
+		"every field before read_only":   {&withoutReadOnly, pinnedFullWithPodTimeoutHash},
+		"name only":                      {&Definition{Name: "group/score", Version: 3}, pinnedMinimalHash},
+		"empty steps":                    {&Definition{Name: "group/score", Steps: []Step{}}, pinnedEmptyStepsHash},
 	} {
 		got, err := IntakeAcceptanceHash(tc.def, hashInput())
 		if err != nil {
@@ -103,6 +124,10 @@ func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: hash %s, want %s", name, got, tc.want)
 		}
+	}
+	withReadOnly, err := IntakeAcceptanceHash(&full, hashInput())
+	if err != nil || withReadOnly == pinnedFullWithPodTimeoutHash {
+		t.Fatalf("read_only field did not affect hash cleanly: got=%s err=%v", withReadOnly, err)
 	}
 }
 

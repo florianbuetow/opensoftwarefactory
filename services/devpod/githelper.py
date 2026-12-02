@@ -133,9 +133,9 @@ def credential() -> str:
         return ""
 
 
-def auth(url: str) -> tuple[list[tuple[str, str]], list[str]]:
+def auth(url: str, token_override: str = "") -> tuple[list[tuple[str, str]], list[str]]:
     """Config pairs that send the credential to the host of `url` only, and the texts to hide."""
-    token = credential()
+    token = token_override.strip() or credential()
     parts = urlsplit(url)
     if not token or parts.scheme not in ("http", "https"):
         return [], []
@@ -267,23 +267,29 @@ def empty_workspace() -> None:
 # ---------------------------------------------------------------- /clone
 
 
-def resolve_source_commit(source: str, source_commit: str) -> tuple[str | None, str | None]:
-    """Resolve `source_commit` to a commit SHA and verify it belongs to `source`."""
+def resolve_source_commit(source: str, source_commit: str, target_ref: str = "HEAD") -> tuple[str | None, str | None]:
+    """Resolve `source_commit` to a commit SHA and verify it belongs to `target_ref`."""
     code, resolved_out, _ = git(["rev-parse", "--verify", "--quiet", f"{source_commit}^{{commit}}"], WORKSPACE, as_work=True)
     resolved = resolved_out.strip()
     if code != 0 or not resolved:
         return None, f"The source_commit {source_commit!r} was not found as a commit in the repository."
-    code, _, _ = git(["merge-base", "--is-ancestor", resolved, "HEAD"], WORKSPACE, as_work=True)
+    code, _, _ = git(["merge-base", "--is-ancestor", resolved, target_ref], WORKSPACE, as_work=True)
     if code != 0:
         return None, f"Commit {resolved} is not an ancestor of source branch {source!r}."
     return resolved, None
 
 
-def existing_clone_result(url: str, source: str, source_commit: str, work: str) -> JsonObject:
+def existing_clone_result(url: str, source: str, source_commit: str, work: str, read_only: bool = False, pr_number: int = 0) -> JsonObject:
     """Return existing start_commit if the cloned repository matches, else refuse."""
     state = load_state()
     code, head, _ = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
-    same_repo = state.get("url") == url and state.get("source_branch") == source and state.get("work_branch") == work
+    same_repo = (
+        state.get("url") == url
+        and state.get("source_branch") == source
+        and state.get("work_branch") == work
+        and bool(state.get("read_only", False)) == read_only
+        and int(state.get("pr_number", 0)) == pr_number
+    )
     if same_repo and state.get("source_commit", "") == source_commit and code == 0:
         return {
             "ok": True,
@@ -293,8 +299,17 @@ def existing_clone_result(url: str, source: str, source_commit: str, work: str) 
     raise RefusalError("The pod already holds a clone of another repository, source commit, or work branch. Use a new pod.")
 
 
-def work_branch_checkout(work: str, resolved_commit: str | None) -> tuple[list[str], bool, str | None]:
+def work_branch_checkout(
+    work: str, source: str, resolved_commit: str | None, read_only: bool = False, pr_ref: str = ""
+) -> tuple[list[str], bool, str | None]:
     """Return `(checkout_args, existed, error_message)` for checking out `work`."""
+    if pr_ref:
+        target = resolved_commit or pr_ref
+        return ["checkout", "-B", work, target], False, None
+    if read_only and work == source:
+        if resolved_commit:
+            return ["checkout", "-B", work, resolved_commit], False, None
+        return ["checkout", work], False, None
     code, _, _ = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{work}^{{commit}}"], WORKSPACE, as_work=True)
     existed = code == 0
     if existed and resolved_commit:
@@ -308,16 +323,27 @@ def work_branch_checkout(work: str, resolved_commit: str | None) -> tuple[list[s
     return ["checkout", "-b", work], False, None
 
 
-def finish_clone(url: str, source: str, source_commit: str, work: str, name: str, email: str, output: str) -> JsonObject:
+def finish_clone(
+    url: str,
+    source: str,
+    source_commit: str,
+    work: str,
+    name: str,
+    email: str,
+    output: str,
+    read_only: bool = False,
+    pr_number: int = 0,
+    pr_ref: str = "",
+) -> JsonObject:
     """Resolve optional `source_commit`, switch to `work`, configure author, and save state."""
     resolved_commit: str | None = None
     if source_commit:
-        resolved_commit, commit_err = resolve_source_commit(source, source_commit)
+        resolved_commit, commit_err = resolve_source_commit(source, source_commit, pr_ref or "HEAD")
         if commit_err:
             empty_workspace()
             return {"ok": False, "error": commit_err, "output": output}
 
-    checkout, existed, branch_err = work_branch_checkout(work, resolved_commit)
+    checkout, existed, branch_err = work_branch_checkout(work, source, resolved_commit, read_only=read_only, pr_ref=pr_ref)
     if branch_err:
         empty_workspace()
         return {"ok": False, "error": branch_err, "output": output}
@@ -332,7 +358,17 @@ def finish_clone(url: str, source: str, source_commit: str, work: str, name: str
         empty_workspace()
         return {"ok": False, "error": f"The clone has no commit: {last_line(err)}", "output": output}
     start = head.strip()
-    save_state({"url": url, "source_branch": source, "source_commit": source_commit, "work_branch": work, "start_commit": start})
+    state: JsonObject = {
+        "url": url,
+        "source_branch": source,
+        "source_commit": source_commit,
+        "work_branch": work,
+        "start_commit": start,
+        "read_only": read_only,
+    }
+    if pr_number > 0:
+        state["pr_number"] = pr_number
+    save_state(state)
     return {"ok": True, "start_commit": start, "output": output, "work_branch": work, "work_branch_existed": existed}
 
 
@@ -340,27 +376,50 @@ def clone(body: JsonObject) -> JsonObject:
     """Clone the repository into the empty workspace and switch to the work branch."""
     url = check_url(text_field(body, "url"))
     source = check_branch(text_field(body, "source_branch"), "source_branch")
-    work = check_branch(text_field(body, "work_branch"), "work_branch")
+    raw_ro = body.get("read_only", False)
+    if not isinstance(raw_ro, bool):
+        raise RefusalError("The field read_only must be true or false.")
+    raw_pr = body.get("pr_number", 0)
+    if not isinstance(raw_pr, int) or isinstance(raw_pr, bool) or raw_pr < 0:
+        raise RefusalError("The field pr_number must be a non-negative integer.")
+    work_raw = text_field(body, "work_branch", required=not raw_ro)
+    work = check_branch(work_raw, "work_branch") if work_raw else source
     raw_commit = text_field(body, "source_commit", required=False)
     source_commit = check_commit_hash(raw_commit, "source_commit") if raw_commit.strip() else ""
     name = text_field(body, "author_name", required=False) or DEFAULT_AUTHOR[0]
     email = text_field(body, "author_email", required=False) or DEFAULT_AUTHOR[1]
-    if work == source:
+    if not raw_ro and work == source:
         raise RefusalError(f"The work branch {work!r} is the same as the source branch. Choose another name for the work branch.")
     if has_clone():
-        return existing_clone_result(url, source, source_commit, work)
+        return existing_clone_result(url, source, source_commit, work, read_only=raw_ro, pr_number=raw_pr)
     os.makedirs(WORKSPACE, exist_ok=True)
     if os.listdir(WORKSPACE):
         raise RefusalError("/workspace is not empty and holds no clone. Use a new pod.")
 
-    config, secrets = auth(url)
+    token_override = text_field(body, "token", required=False)
+    config, secrets = auth(url, token_override)
     code, out, err = git(["clone", "--branch", source, "--", url, WORKSPACE], "/", as_work=False, config=config)
     output = scrub(out + err, secrets)
     if code != 0:
         empty_workspace()
         return {"ok": False, "error": clone_error(output, source), "output": output}
+    pr_ref = ""
+    if raw_pr > 0:
+        remote_pr_ref = f"refs/remotes/origin/pr-{raw_pr}"
+        f_code, f_out, f_err = git(
+            ["-C", WORKSPACE, "fetch", "--quiet", url, f"refs/pull/{raw_pr}/head:{remote_pr_ref}"],
+            "/",
+            as_work=False,
+            config=config,
+        )
+        f_output = scrub(f_out + f_err, secrets)
+        output += f_output
+        if f_code != 0:
+            empty_workspace()
+            return {"ok": False, "error": f"Could not fetch pull request #{raw_pr}: {last_line(f_output)}", "output": output}
+        pr_ref = remote_pr_ref
     give_to_work_user(WORKSPACE)
-    return finish_clone(url, source, source_commit, work, name, email, output)
+    return finish_clone(url, source, source_commit, work, name, email, output, read_only=raw_ro, pr_number=raw_pr, pr_ref=pr_ref)
 
 
 def clone_error(output: str, source: str) -> str:
@@ -535,10 +594,37 @@ def protect(body: JsonObject) -> JsonObject:
 # ---------------------------------------------------------------- /push
 
 
+def _push_branch_bundle(url: str, ref: str, branch: str, commit: str, notes: str, token_override: str) -> JsonObject:
+    """Export `ref` from `/workspace` into a clean bare repo and push to `url`."""
+    with tempfile.TemporaryDirectory(prefix="push-") as private:
+        # The branch leaves the agent's repository as data; the push runs in a repository
+        # whose config and hooks the agent cannot reach.
+        code, bundle, err = git_bytes(["bundle", "create", "-", ref], WORKSPACE, as_work=True)
+        if code != 0:
+            return {"ok": False, "error": f"The branch could not be read from the pod: {last_line(err)}", "output": err}
+        bundle_file = os.path.join(private, "branch.bundle")
+        with open(bundle_file, "wb") as handle:
+            handle.write(bundle)
+        repo = os.path.join(private, "repo.git")
+        for step in (["init", "--quiet", "--bare", repo], ["-C", repo, "fetch", "--quiet", bundle_file, ref + ":" + ref]):
+            code, out, err = git(step, private, as_work=False)
+            if code != 0:
+                return {"ok": False, "error": f"The branch could not be prepared for the push: {last_line(out + err)}", "output": out + err}
+        config, secrets = auth(url, token_override)
+        code, out, err = git(["-C", repo, "push", url, ref + ":" + ref], private, as_work=False, config=config)
+    output = scrub(out + err, secrets)
+    if code != 0:
+        return {"ok": False, "error": push_error(output, branch), "output": output}
+    git(["update-ref", "refs/remotes/origin/" + branch, commit], WORKSPACE, as_work=True)
+    return {"ok": True, "output": (output.strip() + notes).strip(), "branch": branch, "commit": commit}
+
+
 def push(body: JsonObject) -> JsonObject:
     """Push the work branch from a private repository that the agent cannot reach."""
     branch = check_branch(text_field(body, "branch"), "branch")
     state = load_state()
+    if state.get("read_only"):
+        raise RefusalError("This dev pod is read-only and cannot push branches.")
     url = text_field(body, "url", required=False) or state.get("url", "")
     if not url:
         raise RefusalError('The git-helper does not know the repository URL of this pod. Send it as "url".')
@@ -558,28 +644,7 @@ def push(body: JsonObject) -> JsonObject:
     changed = len([line for line in status.splitlines() if line.strip()]) if code == 0 else 0
     if changed:
         notes = f"\nNote: {changed} files have changes that are not committed. They were not pushed."
-
-    with tempfile.TemporaryDirectory(prefix="push-") as private:
-        # The branch leaves the agent's repository as data; the push runs in a repository
-        # whose config and hooks the agent cannot reach.
-        code, bundle, err = git_bytes(["bundle", "create", "-", ref], WORKSPACE, as_work=True)
-        if code != 0:
-            return {"ok": False, "error": f"The branch could not be read from the pod: {last_line(err)}", "output": err}
-        bundle_file = os.path.join(private, "branch.bundle")
-        with open(bundle_file, "wb") as handle:
-            handle.write(bundle)
-        repo = os.path.join(private, "repo.git")
-        for step in (["init", "--quiet", "--bare", repo], ["-C", repo, "fetch", "--quiet", bundle_file, ref + ":" + ref]):
-            code, out, err = git(step, private, as_work=False)
-            if code != 0:
-                return {"ok": False, "error": f"The branch could not be prepared for the push: {last_line(out + err)}", "output": out + err}
-        config, secrets = auth(url)
-        code, out, err = git(["-C", repo, "push", url, ref + ":" + ref], private, as_work=False, config=config)
-    output = scrub(out + err, secrets)
-    if code != 0:
-        return {"ok": False, "error": push_error(output, branch), "output": output}
-    git(["update-ref", "refs/remotes/origin/" + branch, commit], WORKSPACE, as_work=True)
-    return {"ok": True, "output": (output.strip() + notes).strip(), "branch": branch, "commit": commit}
+    return _push_branch_bundle(url, ref, branch, commit, notes, text_field(body, "token", required=False))
 
 
 def push_error(output: str, branch: str) -> str:

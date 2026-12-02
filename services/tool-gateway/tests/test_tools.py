@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import factory
 import httpx
@@ -325,60 +326,203 @@ def fake_team_store(objects: dict[str, object], team: str = TEAM) -> tuple[TeamS
     return store, blobs
 
 
-def queue_blob(channel: str, sender: str, to: str, *messages: tuple[str, str]) -> dict[str, object]:
-    """The queue of one sender; each message is (text, seconds of its send time)."""
-    stored = [
-        {"seq": seq, "text": text, "sent": f"2026-01-01T00:00:{second}.000000Z"} for seq, (text, second) in enumerate(messages, start=1)
-    ]
-    return {"channel": channel, "from": sender, "to": to, "messages": stored}
+def _ch_can_send(ch: dict[str, Any], member: str) -> bool:
+    if member not in ch["members"]:
+        return False
+    if ch.get("senders"):
+        return member in ch["senders"]
+    return not ch.get("from") or ch["from"] == member
 
 
-def test_send_message_appends_to_the_senders_own_queue(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    store, blobs = fake_team_store({})
-    monkeypatch.setattr(tools, "blobstore", store)
+def _ch_direction(ch: dict[str, Any], member: str) -> str:
+    sends = _ch_can_send(ch, member)
+    others = any(m != member and _ch_can_send(ch, m) for m in ch["members"])
+    if sends and others:
+        return "both"
+    return "send" if sends else "receive"
+
+
+def _check_team_member(team: str, member: str, members: dict[str, Any]) -> httpx.Response | None:
+    if team != TEAM:
+        return httpx.Response(404, json={"error": f"team {team!r} does not exist"})
+    if member not in members:
+        return httpx.Response(422, json={"error": f"{member!r} is not a member of this team. Members: {list(members)}"})
+    return None
+
+
+def _reply_channels(
+    team: str,
+    member: str,
+    members: dict[str, Any],
+    channels: dict[str, dict[str, Any]],
+    streams: dict[str, list[dict[str, Any]]],
+    pulled: dict[tuple[str, str], int],
+) -> httpx.Response:
+    err = _check_team_member(team, member, members)
+    if err:
+        return err
+    out: list[dict[str, Any]] = []
+    for cid, ch in channels.items():
+        if member not in ch["members"]:
+            continue
+        marker = pulled.get((member, cid), 0)
+        pending = [m for m in streams.get(cid, []) if m["seq"] > marker and m["from"] != member]
+        with_other = next((m for m in ch["members"] if m != member), "") if len(ch["members"]) == 2 else ""
+        out.append(
+            {
+                "id": cid,
+                "members": ch["members"],
+                "with": with_other,
+                "description": members.get(with_other, {}).get("description", ""),
+                "unread": len(pending),
+                "direction": _ch_direction(ch, member),
+                "can_send": _ch_can_send(ch, member),
+            }
+        )
+    return httpx.Response(200, json={"team": team, "member": member, "channels": out})
+
+
+def _reply_post(
+    body: dict[str, Any],
+    members: dict[str, Any],
+    channels: dict[str, dict[str, Any]],
+    streams: dict[str, list[dict[str, Any]]],
+    seq_counter: list[int],
+) -> httpx.Response:
+    team, cid, sender, text = body["team"], body["channel"], body["from"], body["text"]
+    err = _check_team_member(team, sender, members)
+    if err:
+        return err
+    ch = channels.get(cid)
+    if not ch or sender not in ch["members"]:
+        own = [c["id"] for c in channels.values() if sender in c["members"]]
+        return httpx.Response(422, json={"error": f"{cid!r} is not a channel of {sender!r}: use one of {own}"})
+    if not _ch_can_send(ch, sender):
+        allowed = ch.get("from") or ch.get("senders")
+        return httpx.Response(422, json={"error": f"channel {cid!r} only carries messages from {allowed!r}"})
+    seq_counter[0] += 1
+    msg = {
+        "seq": seq_counter[0],
+        "channel": cid,
+        "from": sender,
+        "text": text,
+        "sent": f"2026-01-01T00:00:{seq_counter[0]:02d}.000000Z",
+    }
+    streams.setdefault(cid, []).append(msg)
+    recipients = [m for m in ch["members"] if m != sender]
+    to = recipients[0] if len(recipients) == 1 else ",".join(recipients)
+    return httpx.Response(200, json={"channel": cid, "seq": msg["seq"], "to": to, "recipients": recipients})
+
+
+def _reply_pull(
+    body: dict[str, Any],
+    members: dict[str, Any],
+    channels: dict[str, dict[str, Any]],
+    streams: dict[str, list[dict[str, Any]]],
+    pulled: dict[tuple[str, str], int],
+) -> httpx.Response:
+    team, member, cid, limit = body["team"], body["member"], body["channel"], body["limit"]
+    err = _check_team_member(team, member, members)
+    if err:
+        return err
+    ch = channels.get(cid)
+    if not ch or member not in ch["members"]:
+        own = [c["id"] for c in channels.values() if member in c["members"]]
+        return httpx.Response(422, json={"error": f"{cid!r} is not a channel of {member!r}: use one of {own}"})
+    marker = pulled.get((member, cid), 0)
+    unpulled = [m for m in streams.get(cid, []) if m["seq"] > marker and m["from"] != member]
+    batch = unpulled[:limit]
+    if batch:
+        pulled[(member, cid)] = batch[-1]["seq"]
+    elif streams.get(cid):
+        pulled[(member, cid)] = streams[cid][-1]["seq"]
+    return httpx.Response(200, json={"channel": cid, "messages": batch, "remaining": len(unpulled) - len(batch)})
+
+
+def fake_team_orchestrator(
+    info: dict[str, Any] = TEAM_INFO,
+    initial_messages: dict[str, list[dict[str, Any]]] | None = None,
+    initial_pulled: dict[tuple[str, str], int] | None = None,
+) -> tuple[factory.Orchestrator, dict[str, list[dict[str, Any]]]]:
+    """Fake orchestrator HTTP server backing list_channels, send_message, and pull_messages."""
+    streams: dict[str, list[dict[str, Any]]] = {k: list(v) for k, v in (initial_messages or {}).items()}
+    pulled: dict[tuple[str, str], int] = dict(initial_pulled or {})
+    seq_counter = [max((m["seq"] for msgs in streams.values() for m in msgs), default=0)]
+    members = {m["name"]: m for m in info["members"]}
+    channels = {c["id"]: c for c in info["channels"]}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/internal/teams/channels":
+            return _reply_channels(
+                request.url.params.get("team", ""),
+                request.url.params.get("member", ""),
+                members,
+                channels,
+                streams,
+                pulled,
+            )
+        body: dict[str, Any] = json.loads(request.content.decode()) if request.content else {}
+        if path == "/api/teams/messages":
+            return _reply_post(body, members, channels, streams, seq_counter)
+        if path == "/internal/teams/pull":
+            return _reply_pull(body, members, channels, streams, pulled)
+        return httpx.Response(404, json={"error": "not found"})
+
+    return factory.Orchestrator("http://orchestrator", transport=httpx.MockTransport(handle)), streams
+
+
+def test_send_message_and_pull_messages_via_orchestrator(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    orch, streams = fake_team_orchestrator()
+    monkeypatch.setattr(tools, "orchestrator", orch)
     assert tools.send_message(TEAM, "lead", "coder--lead", "Write main.py") == {
         "channel": "coder--lead",
         "seq": 1,
         "to": "coder",
+        "recipients": ["coder"],
     }
-    lead_queue = blobs[f"{TEAM}/channels/coder--lead/lead.json"]
-    # Each sender has its own queue with its own seq; a send never touches the other side's queue.
-    assert tools.send_message(TEAM, "coder", "coder--lead", "Done") == {"channel": "coder--lead", "seq": 1, "to": "lead"}
-    assert tools.send_message(TEAM, "coder", "coder--lead", "Tested") == {"channel": "coder--lead", "seq": 2, "to": "lead"}
-    assert blobs[f"{TEAM}/channels/coder--lead/lead.json"] == lead_queue
-    assert f"{TEAM}/channels/coder--lead.json" not in blobs
-    stored = json.loads(lead_queue)
-    assert {key: stored[key] for key in ("channel", "from", "to")} == {"channel": "coder--lead", "from": "lead", "to": "coder"}
-    assert [(m["seq"], m["text"]) for m in stored["messages"]] == [(1, "Write main.py")]
-    stored = json.loads(blobs[f"{TEAM}/channels/coder--lead/coder.json"])
-    assert set(stored) == {"channel", "from", "to", "messages"}
-    assert (stored["from"], stored["to"]) == ("coder", "lead")
-    assert [(m["seq"], m["text"]) for m in stored["messages"]] == [(1, "Done"), (2, "Tested")]
-    for message in stored["messages"]:
-        assert set(message) == {"seq", "text", "sent"}
-        assert tools.re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z", message["sent"])
-    assert store.creators[f"{TEAM}/channels/coder--lead/coder.json"] == ("tool-gateway", "t1")
-    assert [m["text"] for m in tools.read_messages(TEAM, "lead", "coder--lead")["messages"]] == ["Write main.py", "Done", "Tested"]
+    assert tools.send_message(TEAM, "coder", "coder--lead", "Done") == {
+        "channel": "coder--lead",
+        "seq": 2,
+        "to": "lead",
+        "recipients": ["lead"],
+    }
+    assert tools.send_message(TEAM, "coder", "coder--lead", "Tested") == {
+        "channel": "coder--lead",
+        "seq": 3,
+        "to": "lead",
+        "recipients": ["lead"],
+    }
+    assert len(streams["coder--lead"]) == 3
+    pulled = tools.pull_messages(TEAM, "lead", "coder--lead", limit=1)
+    assert [m["text"] for m in pulled["messages"]] == ["Done"]
+    assert pulled["remaining"] == 1
+    pulled_rest = tools.pull_messages(TEAM, "lead", "coder--lead", limit=10)
+    assert [m["text"] for m in pulled_rest["messages"]] == ["Tested"]
+    assert pulled_rest["remaining"] == 0
+    assert tools.pull_messages(TEAM, "lead", "coder--lead") == {"channel": "coder--lead", "messages": [], "remaining": 0}
 
 
 @pytest.mark.parametrize("text", ["", "  \n", "x" * 100001])
 def test_send_message_refuses_empty_and_oversized_text(tools: ModuleType, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
-    store, blobs = fake_team_store({})
-    monkeypatch.setattr(tools, "blobstore", store)
+    orch, streams = fake_team_orchestrator()
+    monkeypatch.setattr(tools, "orchestrator", orch)
     with pytest.raises(ValueError, match="text"):
         tools.send_message(TEAM, "lead", "coder--lead", text)
-    assert f"{TEAM}/channels/coder--lead/lead.json" not in blobs
+    assert "coder--lead" not in streams
     assert tools.send_message(TEAM, "lead", "coder--lead", "x" * 100000)["seq"] == 1
 
 
 def test_team_tools_refuse_unknown_member_and_foreign_channel(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     store, blobs = fake_team_store({"files/main.py": "x"})
+    orch, streams = fake_team_orchestrator()
     monkeypatch.setattr(tools, "blobstore", store)
+    monkeypatch.setattr(tools, "orchestrator", orch)
     before = dict(blobs)
     for call in (
         lambda: tools.list_channels(TEAM, "ghost"),
         lambda: tools.send_message(TEAM, "ghost", "coder--lead", "hi"),
-        lambda: tools.read_messages(TEAM, "ghost", "coder--lead"),
+        lambda: tools.pull_messages(TEAM, "ghost", "coder--lead"),
         lambda: tools.finish_team(TEAM, "ghost", ["main.py"], "done"),
         # "workflow" is on a channel but is not a member.
         lambda: tools.send_message(TEAM, "workflow", "lead--workflow", "hi"),
@@ -387,13 +531,14 @@ def test_team_tools_refuse_unknown_member_and_foreign_channel(tools: ModuleType,
             call()
     for call in (
         lambda: tools.send_message(TEAM, "coder", "lead--tester", "hi"),
-        lambda: tools.read_messages(TEAM, "coder", "lead--tester"),
+        lambda: tools.pull_messages(TEAM, "coder", "lead--tester"),
         lambda: tools.send_message(TEAM, "coder", "coder--tester", "hi"),
-        lambda: tools.read_messages(TEAM, "coder", "../team"),
+        lambda: tools.pull_messages(TEAM, "coder", "../team"),
     ):
-        with pytest.raises(ValueError, match=r"not a channel of 'coder': use one of \['coder--lead'\].*list_channels"):
+        with pytest.raises(ValueError, match=r"not a channel of 'coder': use one of \['coder--lead'\]"):
             call()
     assert blobs == before
+    assert streams == {}
 
 
 @pytest.mark.parametrize(
@@ -402,12 +547,14 @@ def test_team_tools_refuse_unknown_member_and_foreign_channel(tools: ModuleType,
 )
 def test_team_tools_reject_invalid_team(tools: ModuleType, monkeypatch: pytest.MonkeyPatch, team: str) -> None:
     store, blobs = fake_team_store({})
+    orch, _ = fake_team_orchestrator()
     monkeypatch.setattr(tools, "blobstore", store)
+    monkeypatch.setattr(tools, "orchestrator", orch)
     before = dict(blobs)
     for call in (
         lambda: tools.list_channels(team, "lead"),
         lambda: tools.send_message(team, "lead", "coder--lead", "hi"),
-        lambda: tools.read_messages(team, "lead", "coder--lead"),
+        lambda: tools.pull_messages(team, "lead", "coder--lead"),
         lambda: tools.finish_team(team, "lead", ["main.py"], "done"),
     ):
         with pytest.raises(ValueError, match="invalid team"):
@@ -416,56 +563,69 @@ def test_team_tools_reject_invalid_team(tools: ModuleType, monkeypatch: pytest.M
 
 
 def test_team_tools_report_a_team_that_does_not_exist(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    store, _ = fake_team_store({})
-    monkeypatch.setattr(tools, "blobstore", store)
+    orch, _ = fake_team_orchestrator()
+    monkeypatch.setattr(tools, "orchestrator", orch)
     with pytest.raises(ValueError, match="does not exist"):
         tools.list_channels("teams/t1/other", "lead")
 
 
-def test_list_channels_counts_unread_from_the_other_side(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    store, _ = fake_team_store(
-        {
-            "channels/coder--lead/lead.json": queue_blob("coder--lead", "lead", "coder", ("a", "01"), ("d", "04")),
-            "channels/coder--lead/coder.json": queue_blob("coder--lead", "coder", "lead", ("b", "02"), ("c", "03"), ("e", "05")),
-            "channels/lead--workflow/workflow.json": queue_blob("lead--workflow", "workflow", "lead", ("task", "00")),
-            # The marker counts in the other side's queue: the lead was given the coder's first message.
-            "members/lead.json": {"member": "lead", "agent": "demo/lead@v1", "read": {"coder--lead": 1}, "messages": []},
-        }
+def test_list_channels_counts_unpulled_messages(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    orch, _ = fake_team_orchestrator(
+        initial_messages={
+            "coder--lead": [
+                {"seq": 1, "from": "lead", "text": "a"},
+                {"seq": 2, "from": "coder", "text": "b"},
+                {"seq": 3, "from": "coder", "text": "c"},
+                {"seq": 4, "from": "lead", "text": "d"},
+                {"seq": 5, "from": "coder", "text": "e"},
+            ],
+            "lead--workflow": [{"seq": 6, "from": "workflow", "text": "task"}],
+        },
+        initial_pulled={("lead", "coder--lead"): 2},
     )
-    monkeypatch.setattr(tools, "blobstore", store)
+    monkeypatch.setattr(tools, "orchestrator", orch)
     assert tools.list_channels(TEAM, "lead") == {
         "team": TEAM,
         "member": "lead",
         "channels": [
-            {"id": "coder--lead", "with": "coder", "description": "Writes the code.", "unread": 2, "direction": "both"},
-            {"id": "lead--tester", "with": "tester", "description": "Writes the tests.", "unread": 0, "direction": "both"},
-            {"id": "lead--workflow", "with": "workflow", "description": "", "unread": 1, "direction": "both"},
+            {
+                "id": "coder--lead",
+                "members": ["coder", "lead"],
+                "with": "coder",
+                "description": "Writes the code.",
+                "unread": 2,
+                "direction": "both",
+                "can_send": True,
+            },
+            {
+                "id": "lead--tester",
+                "members": ["lead", "tester"],
+                "with": "tester",
+                "description": "Writes the tests.",
+                "unread": 0,
+                "direction": "both",
+                "can_send": True,
+            },
+            {
+                "id": "lead--workflow",
+                "members": ["lead", "workflow"],
+                "with": "workflow",
+                "description": "",
+                "unread": 1,
+                "direction": "both",
+                "can_send": True,
+            },
         ],
     }
-    # No members file: the marker is 0, so everything the lead sent is unread.
-    assert tools.list_channels(TEAM, "coder") == {
-        "team": TEAM,
-        "member": "coder",
-        "channels": [{"id": "coder--lead", "with": "lead", "description": "Leads the team.", "unread": 2, "direction": "both"}],
-    }
+    assert tools.list_channels(TEAM, "coder")["channels"][0]["unread"] == 2
 
 
-def test_read_messages_merges_both_queues_by_send_time(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    store, _ = fake_team_store(
-        {
-            "channels/coder--lead/lead.json": queue_blob("coder--lead", "lead", "coder", ("a", "01"), ("c", "03")),
-            "channels/coder--lead/coder.json": queue_blob("coder--lead", "coder", "lead", ("b", "02"), ("d", "04")),
-        }
-    )
-    monkeypatch.setattr(tools, "blobstore", store)
-    history = [
-        {"from": sender, "text": text, "sent": f"2026-01-01T00:00:{second}.000000Z"}
-        for sender, text, second in (("lead", "a", "01"), ("coder", "b", "02"), ("lead", "c", "03"), ("coder", "d", "04"))
-    ]
-    assert tools.read_messages(TEAM, "coder", "coder--lead") == {"channel": "coder--lead", "messages": history}
-    assert tools.read_messages(TEAM, "lead", "coder--lead", 1)["messages"] == history[1:]
-    assert tools.read_messages(TEAM, "lead", "coder--lead", 4) == {"channel": "coder--lead", "messages": []}
-    assert tools.read_messages(TEAM, "lead", "lead--tester") == {"channel": "lead--tester", "messages": []}
+def test_pull_messages_validates_limit(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    orch, _ = fake_team_orchestrator()
+    monkeypatch.setattr(tools, "orchestrator", orch)
+    for bad in (0, -1, 101, True):
+        with pytest.raises(ValueError, match="limit"):
+            tools.pull_messages(TEAM, "lead", "coder--lead", limit=bad)  # type: ignore[arg-type]
 
 
 def test_finish_team_writes_finished_json(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,18 +738,53 @@ def test_session_file_tools_reject_invalid_team_path(tools: ModuleType, monkeypa
 
 
 def test_a_one_way_channel_refuses_the_receiver_as_sender(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    channels = [{"id": "coder--lead", "members": ["coder", "lead"], "from": "lead"}]
-    store, blobs = fake_team_store({"team.json": {**TEAM_INFO, "channels": channels}})
-    monkeypatch.setattr(tools, "blobstore", store)
+    channels = [{"id": "coder--lead", "members": ["coder", "lead"], "from": "lead", "senders": ["lead"]}]
+    orch, streams = fake_team_orchestrator(info={**TEAM_INFO, "channels": channels})
+    monkeypatch.setattr(tools, "orchestrator", orch)
     assert tools.send_message(TEAM, "lead", "coder--lead", "Write main.py")["to"] == "coder"
-    with pytest.raises(ValueError, match="only carries messages from 'lead' to you"):
+    with pytest.raises(ValueError, match="only carries messages from"):
         tools.send_message(TEAM, "coder", "coder--lead", "Done")
-    assert f"{TEAM}/channels/coder--lead/coder.json" not in blobs
+    assert len(streams["coder--lead"]) == 1
     assert [c["direction"] for c in tools.list_channels(TEAM, "lead")["channels"]] == ["send"]
     assert [c["direction"] for c in tools.list_channels(TEAM, "coder")["channels"]] == ["receive"]
 
 
 def test_list_channels_names_a_two_way_channel_both(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    store, _ = fake_team_store({})
-    monkeypatch.setattr(tools, "blobstore", store)
+    orch, _ = fake_team_orchestrator()
+    monkeypatch.setattr(tools, "orchestrator", orch)
     assert {c["direction"] for c in tools.list_channels(TEAM, "lead")["channels"]} == {"both"}
+
+
+def test_shutdown_run_and_stop_devpod_tools(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    trace = "5a13a94f78a14b72be7888278806b594"
+
+    def orch_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        calls.append((request.method, request.url.path, body))
+        return httpx.Response(202, json={"ok": True, "trace_id": trace, **body})
+
+    def conn_handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, {}))
+        if request.url.path == "/api/devpods/pod-gone":
+            return httpx.Response(404, json={"error": "not found"})
+        return httpx.Response(204)
+
+    monkeypatch.setattr(tools, "orchestrator", factory.Orchestrator("http://orchestrator", httpx.MockTransport(orch_handler)))
+    monkeypatch.setattr(tools, "connectors", factory.Connectors("http://connectors", httpx.MockTransport(conn_handler)))
+
+    coop = tools.shutdown_run(trace_id=trace, reason="done")
+    assert coop["ok"] is True and calls[-1] == ("POST", f"/api/runs/{trace}/shutdown", {"mode": "cooperative", "reason": "done"})
+
+    forced = tools.shutdown_run(trace_id=trace, mode="forced", step="worker")
+    assert forced["ok"] is True and calls[-1] == ("POST", f"/api/runs/{trace}/steps/worker/shutdown", {"mode": "forced"})
+
+    with pytest.raises(ValueError, match="32 lowercase hex"):
+        tools.shutdown_run(trace_id="bad-trace")
+    with pytest.raises(ValueError, match="mode"):
+        tools.shutdown_run(trace_id=trace, mode="gentle")
+
+    assert tools.stop_devpod("pod-1") == {"pod": "pod-1", "stopped": True}
+    assert tools.stop_devpod("pod-gone") == {"pod": "pod-gone", "stopped": True, "already_gone": True}
+    with pytest.raises(ValueError, match="dev pod"):
+        tools.stop_devpod("bad/pod")

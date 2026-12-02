@@ -349,6 +349,7 @@ func (s *Service) saveChat(ctx context.Context, chatID string, history *chatLog,
 func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, history *chatLog, log *slog.Logger) (string, error) {
 	// Each tool round needs one model call, and the answer one more.
 	maxCalls := def.turns()
+	stopInjected := false
 	var tools []any
 	routes := map[string]toolRoute{}
 	if selected := skillTools(ctx, def.Tools); len(selected) > 0 {
@@ -436,6 +437,15 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 		}
 		if err := teamTurnStopped(ctx); err != nil {
 			return "", err
+		}
+		if !stopInjected {
+			if markers := shutdownMarkersFromContext(ctx); len(markers) > 0 && s.shutdownRequested(ctx, markers...) {
+				stopInjected = true
+				_ = history.add(map[string]string{
+					"role":    roleUser,
+					"content": "[Shutdown requested]\nA cooperative shutdown was requested. Wrap up cleanly, call finish_team if you are the lead, and return your final response now.",
+				})
+			}
 		}
 	}
 	return "", turnBudgetError{fmt.Sprintf("agent %s gave no final answer within its turn limit (max_turns=%d)", ref, maxCalls)}

@@ -104,11 +104,26 @@ test("the status line counts waiting events and ignores a zero time", () => {
   assert.deepEqual(plain(L.statusParts({ pending: 3, last_accepted: "2026-11-21T10:00:00Z", last_error: "boom" })), { pending: "3 events waiting", accepted: "2026-11-21T10:00:00Z", error: "boom" });
 });
 
-test("a new trigger chooses its input connector; only Factory events can be chosen yet", () => {
-  assert.deepEqual(plain(L.SOURCES.map((s) => [s.name, s.available])), [["Factory events", true], ["Slack", false], ["Linear", false], ["Jira", false]]);
+test("a new trigger chooses its input connector; Factory and GitHub events can be chosen", () => {
+  assert.deepEqual(plain(L.SOURCES.map((s) => [s.name, s.available])), [["Factory events", true], ["GitHub events", true], ["Slack", false], ["Linear", false], ["Jira", false]]);
   assert.equal(L.sourceName("factory"), "Factory events");
+  assert.equal(L.sourceName("github"), "GitHub events");
   assert.match(source, /title: "New trigger"[\s\S]*"Input connector"/);
   assert.match(read("app.js"), /const PAGES = \[\n  \{ name: "intake"/);
+});
+
+test("GitHub trigger drafts validate repositories and event types and round-trip cleanly", () => {
+  const stored = {
+    id: "g1", revision: "r1", name: "Watch claims", source: "github",
+    workflow: "dev/issue-to-pr", workflow_version: 2, enabled: true,
+    github: { repositories: ["claims"], event_types: ["mention.factory", "pr.opened"], labels: ["bug", "urgent"], branches: ["main"], mention_handle: "@factory", ignore_bots: true, ignore_drafts: false },
+  };
+  const draft = L.draft(stored);
+  assert.deepEqual(plain(L.problems(draft, "github")), []);
+  assert.deepEqual(plain(L.body(stored, draft)), stored);
+  assert.deepEqual(plain(L.problems(L.draft({ source: "github" }), "github")), [
+    "Enter a name.", "Choose a GitHub repository.", "Choose a GitHub event.", "Choose the workflow to start.",
+  ]);
 });
 
 test("Intake follows the page structure and the shared controls", () => {

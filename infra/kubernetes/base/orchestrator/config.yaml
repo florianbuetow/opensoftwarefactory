@@ -19,3 +19,10 @@ scheduler:
   tick_interval: 10s
   due_grace_window: 1m
   max_history_entries: 50
+team_comms:
+  max_age: 168h
+  max_msgs_per_subject: 10000
+  max_message_bytes: 100000
+  default_pull_limit: 10
+  max_pull_limit: 100
+  pull_batch_size: 64

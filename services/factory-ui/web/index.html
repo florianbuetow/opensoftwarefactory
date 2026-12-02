@@ -135,6 +135,23 @@
     <aside class="panel session-files" id="session-files" aria-label="Session files"></aside>
   </section>
 
+  <!-- Chats (Human menu): live team conversations where Human participates -->
+  <section class="page page-teams page-chats" id="tab-chats" hidden>
+    <div class="panel list-panel">
+      <div class="panel-head"><h2>Chats</h2></div>
+      <div class="panel-body">
+        <ul id="chats-list" class="rows" role="listbox" aria-label="Active team chats"></ul>
+        <div id="chats-list-state"></div>
+        <h3 id="chats-channels-title" class="section-title teamview-members-title" hidden>Channels</h3>
+        <ul id="chats-channels" class="rows" role="listbox" aria-label="Channels"></ul>
+        <h3 id="chats-members-title" class="section-title teamview-members-title" hidden>Members</h3>
+        <ul id="chats-members" class="rows teamview-members" aria-labelledby="chats-members-title"></ul>
+      </div>
+    </div>
+    <div class="panel teamview-main" id="chats-main"></div>
+    <aside class="panel teamview-files chats-files" id="chats-files" aria-label="Workspace files"></aside>
+  </section>
+
   <!-- Team (opened from Runs): channels and members, the chat log and file tabs, and the workspace files -->
   <section class="page page-teams" id="tab-teams" hidden>
     <div class="panel list-panel">
@@ -256,6 +273,7 @@
 <script src="workflowref.js"></script>
 <script src="team-definition.js"></script>
 <script src="teams.js"></script>
+<script src="chats.js"></script>
 <script src="inputs.js"></script>
 <script src="connectors.js"></script>
 <script src="graph.js"></script>

@@ -45,6 +45,8 @@ type blockedReport struct {
 // store after every change, so a restart of the service loses nothing. The tokens of the
 // pod's two servers are not part of it; they live in a Kubernetes Secret.
 type devPod struct {
+	Holds           map[string]time.Time `json:"holds"` // runs that keep the pod, with their last renewal
+	PullRequest     *pullRequest         `json:"pull_request,omitempty"`
 	ID              string               `json:"id"`
 	Repository      string               `json:"repository"`
 	Name            string               `json:"name"`
@@ -53,17 +55,18 @@ type devPod struct {
 	WorkBranch      string               `json:"work_branch"`
 	StartCommit     string               `json:"start_commit"`
 	State           string               `json:"state"`
+	Author          string               `json:"author"` // agent set as commit author in the pod
+	TimeoutMode     string               `json:"timeout_mode"`
 	Created         time.Time            `json:"created"`
+	LastActivity    time.Time            `json:"last_activity"`
 	Protected       []string             `json:"protected"`
 	Rules           []rule               `json:"rules"`
 	Users           []string             `json:"users"` // runs that may call tools on the pod
-	Holds           map[string]time.Time `json:"holds"` // runs that keep the pod, with their last renewal
-	LastActivity    time.Time            `json:"last_activity"`
-	Author          string               `json:"author"` // agent set as commit author in the pod
-	PullRequest     *pullRequest         `json:"pull_request,omitempty"`
 	Blocked         []blockedReport      `json:"blocked"`
 	PublishRequests []publishRequest     `json:"publish_requests"`
-	IdleSeconds     int                  `json:"idle_seconds"`
+	TimeoutSeconds  int                  `json:"timeout_seconds"`
+	PRNumber        int                  `json:"pr_number,omitempty"`
+	ReadOnly        bool                 `json:"read_only,omitempty"`
 	Pushed          bool                 `json:"pushed"`
 }
 
@@ -75,31 +78,33 @@ type podConn struct {
 
 // podView is a pod as the API lists it.
 type podView struct {
-	ID           string    `json:"id"`
-	Repository   string    `json:"repository"`
-	Name         string    `json:"name"`
-	SourceBranch string    `json:"source_branch"`
-	SourceCommit string    `json:"source_commit,omitempty"`
-	WorkBranch   string    `json:"work_branch"`
-	LastActivity time.Time `json:"last_activity"`
-	Expires      time.Time `json:"expires"`
-	Phase        string    `json:"phase"`
-	Runs         []string  `json:"runs"`
+	ID             string    `json:"id"`
+	Repository     string    `json:"repository"`
+	Name           string    `json:"name"`
+	SourceBranch   string    `json:"source_branch"`
+	SourceCommit   string    `json:"source_commit,omitempty"`
+	WorkBranch     string    `json:"work_branch"`
+	TimeoutMode    string    `json:"timeout_mode"`
+	Phase          string    `json:"phase"`
+	Created        time.Time `json:"created"`
+	LastActivity   time.Time `json:"last_activity"`
+	Expires        time.Time `json:"expires"`
+	Runs           []string  `json:"runs"`
+	TimeoutSeconds int       `json:"timeout_seconds"`
 }
 
 // podDetail is one pod with everything stored about it.
 type podDetail struct {
-	podView
+	PullRequest     *pullRequest     `json:"pull_request,omitempty"`
 	StartCommit     string           `json:"start_commit"`
 	State           string           `json:"state"`
-	Created         time.Time        `json:"created"`
 	Protected       []string         `json:"protected"`
 	Rules           []rule           `json:"rules"`
 	Users           []string         `json:"users"`
-	PullRequest     *pullRequest     `json:"pull_request,omitempty"`
 	Blocked         []blockedReport  `json:"blocked"`
 	PublishRequests []publishRequest `json:"publish_requests"`
-	Pushed          bool             `json:"pushed"`
+	podView
+	Pushed bool `json:"pushed"`
 }
 
 var (
@@ -195,18 +200,48 @@ func (s *service) heldBy(p *devPod) []string {
 	return runs
 }
 
-func (s *service) idle(p *devPod) time.Duration {
+func (s *service) effectiveTimeoutSeconds(p *devPod) int {
+	if p.TimeoutSeconds > 0 {
+		return p.TimeoutSeconds
+	}
+	return s.cfg.defaultTimeoutSeconds
+}
+
+func (s *service) effectiveTimeoutMode(p *devPod) string {
+	if validTimeoutMode(p.TimeoutMode) {
+		return p.TimeoutMode
+	}
+	return s.cfg.defaultTimeoutMode
+}
+
+func (s *service) timeoutDuration(p *devPod) time.Duration {
 	if s.cfg.idleOverride > 0 {
 		return s.cfg.idleOverride
 	}
-	return time.Duration(p.IdleSeconds) * time.Second
+	return time.Duration(s.effectiveTimeoutSeconds(p)) * time.Second
+}
+
+func (s *service) expiresAt(p *devPod) time.Time {
+	ttl := s.timeoutDuration(p)
+	if s.effectiveTimeoutMode(p) == timeoutModeAfterStart {
+		return p.Created.Add(ttl)
+	}
+	return p.LastActivity.Add(ttl)
 }
 
 func (s *service) view(p *devPod, phase string) podView {
 	return podView{
 		ID: p.ID, Repository: p.Repository, Name: p.Name, SourceBranch: p.SourceBranch, SourceCommit: p.SourceCommit, WorkBranch: p.WorkBranch,
-		Runs: s.heldBy(p), LastActivity: p.LastActivity, Expires: p.LastActivity.Add(s.idle(p)), Phase: phase,
+		Runs: s.heldBy(p), Created: p.Created, LastActivity: p.LastActivity, Expires: s.expiresAt(p),
+		TimeoutSeconds: s.effectiveTimeoutSeconds(p), TimeoutMode: s.effectiveTimeoutMode(p), Phase: phase,
 	}
+}
+
+func (s *service) getDevPodConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"default_timeout_seconds": s.cfg.defaultTimeoutSeconds,
+		"default_timeout_mode":    s.cfg.defaultTimeoutMode,
+	})
 }
 
 func phaseOf(p *devPod, info podInfo, found bool) string {
@@ -258,7 +293,7 @@ func (s *service) detail(ctx context.Context, p *devPod) podDetail {
 		phase = phaseOf(p, info, err == nil)
 	}
 	return podDetail{
-		podView: s.view(p, phase), StartCommit: p.StartCommit, State: p.State, Created: p.Created, Protected: orEmpty(p.Protected),
+		podView: s.view(p, phase), StartCommit: p.StartCommit, State: p.State, Protected: orEmpty(p.Protected),
 		Rules: orEmpty(p.Rules), Users: orEmpty(p.Users), Pushed: p.Pushed, Blocked: orEmpty(p.Blocked),
 		PublishRequests: orEmpty(p.PublishRequests), PullRequest: p.PullRequest,
 	}
@@ -281,14 +316,18 @@ func (s *service) getPod(w http.ResponseWriter, r *http.Request) {
 }
 
 type createInput struct {
-	Repository   string   `json:"repository"`
-	SourceBranch string   `json:"source_branch"`
-	SourceCommit string   `json:"source_commit"`
-	WorkBranch   string   `json:"work_branch"`
-	Name         string   `json:"name"`
-	Run          string   `json:"run"`
-	Protected    []string `json:"protected"`
-	Rules        []rule   `json:"rules"`
+	TimeoutSeconds *int     `json:"timeout_seconds"`
+	Repository     string   `json:"repository"`
+	SourceBranch   string   `json:"source_branch"`
+	SourceCommit   string   `json:"source_commit"`
+	WorkBranch     string   `json:"work_branch"`
+	Name           string   `json:"name"`
+	Run            string   `json:"run"`
+	TimeoutMode    string   `json:"timeout_mode"`
+	Protected      []string `json:"protected"`
+	Rules          []rule   `json:"rules"`
+	PRNumber       int      `json:"pr_number"`
+	ReadOnly       bool     `json:"read_only"`
 }
 
 // createResult is the answer to a creation. Beyond the contract's id and reused it carries
@@ -317,13 +356,19 @@ func (in *createInput) check() error {
 	if !segment.MatchString(in.Run) {
 		return statusError(400, "run is required: the ID of the run that uses the dev pod")
 	}
+	if in.PRNumber < 0 {
+		return statusError(400, "pr_number must be zero or positive")
+	}
 	if in.Repository == "" {
-		if in.SourceBranch != "" || in.SourceCommit != "" || in.WorkBranch != "" {
-			return statusError(400, "source_branch, source_commit, and work_branch require repository")
+		if in.SourceBranch != "" || in.SourceCommit != "" || in.WorkBranch != "" || in.ReadOnly || in.PRNumber > 0 {
+			return statusError(400, "source_branch, source_commit, work_branch, read_only, and pr_number require repository")
 		}
 	} else {
-		if !branchName.MatchString(in.WorkBranch) {
+		if !in.ReadOnly && !branchName.MatchString(in.WorkBranch) {
 			return statusError(400, "work_branch is required and may hold letters, digits, '.', '_', '-' and '/'")
+		}
+		if in.ReadOnly && in.WorkBranch != "" && !branchName.MatchString(in.WorkBranch) {
+			return statusError(400, "work_branch may hold letters, digits, '.', '_', '-' and '/'")
 		}
 		if in.SourceBranch != "" && !branchName.MatchString(in.SourceBranch) {
 			return statusError(400, "source_branch may hold letters, digits, '.', '_', '-' and '/'")
@@ -346,6 +391,13 @@ func (in *createInput) check() error {
 		if err := rl.check(); err != nil {
 			return statusError(400, "rule %d: %v", i+1, err)
 		}
+	}
+	if in.TimeoutSeconds != nil && *in.TimeoutSeconds < 1 {
+		return statusError(400, "timeout_seconds must be 1 or more")
+	}
+	in.TimeoutMode = strings.TrimSpace(in.TimeoutMode)
+	if in.TimeoutMode != "" && !validTimeoutMode(in.TimeoutMode) {
+		return statusError(400, `timeout_mode must be "after_start" or "since_last_usage"`)
 	}
 	return nil
 }
@@ -375,7 +427,10 @@ func (s *service) createPod(w http.ResponseWriter, r *http.Request) {
 		if in.SourceBranch == "" {
 			in.SourceBranch = repo.DefaultBranch
 		}
-		if in.WorkBranch == in.SourceBranch || in.WorkBranch == repo.DefaultBranch {
+		if in.ReadOnly && in.WorkBranch == "" {
+			in.WorkBranch = in.SourceBranch
+		}
+		if !in.ReadOnly && (in.WorkBranch == in.SourceBranch || in.WorkBranch == repo.DefaultBranch) {
 			s.fail(w, 409, fmt.Errorf("the work branch %q is the source branch or the repository's default branch; a dev pod always works on a branch of its own, so choose another work branch", in.WorkBranch))
 			return
 		}
@@ -388,12 +443,34 @@ func (s *service) createPod(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
+func (s *service) resolvePodTimeout(repo *repository, in *createInput) (secs int, mode string) {
+	secs, mode = s.cfg.defaultTimeoutSeconds, s.cfg.defaultTimeoutMode
+	if repo != nil {
+		if repo.TimeoutSeconds > 0 {
+			secs = repo.TimeoutSeconds
+		}
+		if validTimeoutMode(repo.TimeoutMode) {
+			mode = repo.TimeoutMode
+		}
+	}
+	if in != nil {
+		if in.TimeoutSeconds != nil && *in.TimeoutSeconds > 0 {
+			secs = *in.TimeoutSeconds
+		}
+		if in.TimeoutMode != "" {
+			mode = in.TimeoutMode
+		}
+	}
+	return secs, mode
+}
+
 // create returns the live pod of the same repository and name, or builds a new one.
 func (s *service) create(ctx context.Context, repo *repository, in *createInput) (createResult, error) {
-	repoName, idleMinutes := "", s.cfg.defaultIdleMinutes
+	repoName := ""
 	if repo != nil {
-		repoName, idleMinutes = repo.Name, repo.IdleMinutes
+		repoName = repo.Name
 	}
+	timeoutSeconds, timeoutMode := s.resolvePodTimeout(repo, in)
 	deadline := s.now().Add(s.cfg.startTimeout + 15*time.Minute)
 	for {
 		s.createMu.Lock()
@@ -432,7 +509,8 @@ func (s *service) create(ctx context.Context, repo *repository, in *createInput)
 		p := &devPod{
 			ID: randomHex(5), Repository: repoName, Name: in.Name, SourceBranch: in.SourceBranch, SourceCommit: in.SourceCommit, WorkBranch: in.WorkBranch,
 			State: stateNew, Created: now, Protected: orEmpty(in.Protected), Rules: orEmpty(in.Rules), Users: []string{in.Run},
-			Holds: map[string]time.Time{in.Run: now}, LastActivity: now, IdleSeconds: idleMinutes * 60,
+			Holds: map[string]time.Time{in.Run: now}, LastActivity: now, TimeoutSeconds: timeoutSeconds, TimeoutMode: timeoutMode,
+			PRNumber: in.PRNumber, ReadOnly: in.ReadOnly,
 			Blocked: []blockedReport{}, PublishRequests: []publishRequest{},
 		}
 		s.mu.Lock()
@@ -483,10 +561,7 @@ func (s *service) reuse(ctx context.Context, existing *devPod, repo *repository,
 	if !strings.EqualFold(existing.SourceCommit, in.SourceCommit) {
 		return createResult{}, statusError(409, "dev pod %q was created with source commit %q, not %q", existing.Name, existing.SourceCommit, in.SourceCommit)
 	}
-	idleMinutes := s.cfg.defaultIdleMinutes
-	if repo != nil {
-		idleMinutes = repo.IdleMinutes
-	}
+	timeoutSeconds, timeoutMode := s.resolvePodTimeout(repo, in)
 	added := []string{}
 	for _, pattern := range in.Protected {
 		if !contains(existing.Protected, pattern) {
@@ -506,8 +581,11 @@ func (s *service) reuse(ctx context.Context, existing *devPod, repo *repository,
 		if !contains(p.Users, in.Run) {
 			p.Users = append(p.Users, in.Run)
 		}
-		p.Holds[in.Run] = s.now()
-		p.IdleSeconds = idleMinutes * 60
+		now := s.now()
+		p.Holds[in.Run] = now
+		p.LastActivity = now
+		p.TimeoutSeconds = timeoutSeconds
+		p.TimeoutMode = timeoutMode
 		return nil
 	})
 	if err != nil {
@@ -546,13 +624,26 @@ func (s *service) build(ctx context.Context, id string, repo *repository) error 
 		cloneReq := map[string]any{
 			"url": repo.URL, "source_branch": p.SourceBranch, "work_branch": p.WorkBranch,
 			"author_name": "Factory agent", "author_email": authorEmail,
+			"read_only": p.ReadOnly,
+		}
+		if p.PRNumber > 0 {
+			cloneReq["pr_number"] = p.PRNumber
 		}
 		if p.SourceCommit != "" {
 			cloneReq["source_commit"] = p.SourceCommit
 		}
+		var opToken string
+		if repo.GitHubInstallationID != nil {
+			var tokErr error
+			opToken, tokErr = s.repoToken(ctx, repo)
+			if tokErr != nil {
+				return fmt.Errorf("minting token for %s: %w", repo.Name, tokErr)
+			}
+			cloneReq["token"] = opToken
+		}
 		cloned, err := s.helper(ctx, id, "/clone", cloneReq)
 		if err != nil {
-			return fmt.Errorf("cloning %s: %w", repo.URL, err)
+			return fmt.Errorf("cloning %s: %s", repo.URL, scrubSecret(err.Error(), opToken))
 		}
 		startCommit = cloned.StartCommit
 		if strings.TrimSpace(repo.SetupCommand) != "" {
@@ -761,13 +852,17 @@ func (s *service) sweep(ctx context.Context) {
 		p := &pods[i]
 		known[podName(p.ID)] = true
 		reason := ""
+		ttl := s.timeoutDuration(p)
+		mode := s.effectiveTimeoutMode(p)
 		switch {
 		case p.State == stateNew && now.Sub(p.Created) > s.cfg.startTimeout+30*time.Minute:
 			reason = "its creation was cut off"
 		case p.State == stateReady && listErr == nil && !inCluster[podName(p.ID)]:
 			reason = "its pod no longer exists"
-		case p.State == stateReady && len(s.heldBy(p)) == 0 && now.Sub(p.LastActivity) > s.idle(p):
-			reason = "no run holds it and no agent used it for " + s.idle(p).String()
+		case p.State == stateReady && mode == timeoutModeAfterStart && now.Sub(p.Created) > ttl:
+			reason = "its timeout after start (" + ttl.String() + ") expired"
+		case p.State == stateReady && mode == timeoutModeSinceLastUsage && len(s.heldBy(p)) == 0 && now.Sub(p.LastActivity) > ttl:
+			reason = "no run holds it and no agent used it for " + ttl.String()
 		}
 		if reason == "" {
 			continue

@@ -29,7 +29,7 @@ func TestRepositoriesAreStoredAndTheTokenIsNeverReturned(t *testing.T) {
 	}
 	want := map[string]any{
 		"name": "claims", "kind": "github", "url": "https://github.com/acme/claims.git", "default_branch": "main",
-		"setup_command": "", "idle_minutes": 30.0, "approve_publish": true, "credential": "read-write",
+		"setup_command": "", "timeout_seconds": 1800.0, "timeout_mode": "since_last_usage", "approve_publish": true, "credential": "read-write",
 	}
 	if !reflect.DeepEqual(out, want) {
 		t.Fatalf("stored repository = %v, want %v", out, want)
@@ -52,10 +52,10 @@ func TestRepositoriesAreStoredAndTheTokenIsNeverReturned(t *testing.T) {
 	}
 
 	// An edit without a token keeps the stored one.
-	if status, out = w.call("PUT", "/api/git/repositories/claims", map[string]any{"kind": "github", "url": "https://github.com/acme/claims", "credential": "read", "idle_minutes": 5, "approve_publish": false}); status != 200 {
+	if status, out = w.call("PUT", "/api/git/repositories/claims", map[string]any{"kind": "github", "url": "https://github.com/acme/claims", "credential": "read", "timeout_seconds": 300, "timeout_mode": "after_start", "approve_publish": false}); status != 200 {
 		t.Fatalf("edit: status %d: %v", status, out)
 	}
-	if out["idle_minutes"] != 5.0 || out["approve_publish"] != false || w.kube.secret("git-claims", "token") != secret {
+	if out["timeout_seconds"] != 300.0 || out["timeout_mode"] != "after_start" || out["approve_publish"] != false || w.kube.secret("git-claims", "token") != secret {
 		t.Fatalf("edit = %v, token %q", out, w.kube.secret("git-claims", "token"))
 	}
 	// Without a credential the token is removed.
@@ -85,7 +85,7 @@ func TestRepositoryDefaultsAndValidation(t *testing.T) {
 	status, out := w.call("PUT", "/api/git/repositories/claims-build", map[string]any{"url": "http://git-host:8080/claims-build.git"})
 	want := map[string]any{
 		"name": "claims-build", "kind": "plain", "url": "http://git-host:8080/claims-build.git", "default_branch": "main",
-		"setup_command": "", "idle_minutes": 30.0, "approve_publish": false, "credential": "none",
+		"setup_command": "", "timeout_seconds": 1800.0, "timeout_mode": "since_last_usage", "approve_publish": false, "credential": "none",
 	}
 	if status != 200 || !reflect.DeepEqual(out, want) {
 		t.Fatalf("status %d: %v", status, out)
@@ -95,7 +95,8 @@ func TestRepositoryDefaultsAndValidation(t *testing.T) {
 		"no-url":   {},
 		"kind":     {"url": "http://git-host:8080/x.git", "kind": "gitlab"},
 		"cred":     {"url": "http://git-host:8080/x.git", "credential": "admin"},
-		"idle":     {"url": "http://git-host:8080/x.git", "idle_minutes": 0},
+		"timeout":  {"url": "http://git-host:8080/x.git", "timeout_seconds": 0},
+		"mode":     {"url": "http://git-host:8080/x.git", "timeout_mode": "forever"},
 		"github":   {"url": "https://github.com/only-owner", "kind": "github"},
 	} {
 		if status, out := w.call("PUT", "/api/git/repositories/"+name, body); status != 400 || out["error"] == "" {
@@ -620,7 +621,7 @@ func TestReportBlockedIsRecorded(t *testing.T) {
 
 func TestIdlePodsAreDeletedUnlessARunHoldsThem(t *testing.T) {
 	w := newWorld(t)
-	w.repository("claims-build", map[string]any{"idle_minutes": 30})
+	w.repository("claims-build", map[string]any{"timeout_seconds": 1800, "timeout_mode": "since_last_usage"})
 	id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/a", "run": "run-1"})
 	ctx := context.Background()
 	alive := func() bool { return len(w.kube.names(w.kube.pods)) == 1 }
@@ -676,7 +677,7 @@ func TestIdleTimeAndIntervalCanBeSecondsAndHoldsCanExpire(t *testing.T) {
 	t.Setenv("DEVPOD_SWEEP_SECONDS", "0.02")
 	t.Setenv("DEVPOD_IDLE_SECONDS", "0.05")
 	t.Setenv("DEVPOD_HOLD_SECONDS", "90")
-	cfg := configFromEnv(testConnectorRuntime)
+	cfg := configFromEnv(&testConnectorRuntime)
 	if cfg.sweep != 20*time.Millisecond || cfg.idleOverride != 50*time.Millisecond || cfg.holdTTL != 90*time.Second {
 		t.Fatalf("config = %+v", cfg)
 	}
@@ -1266,9 +1267,14 @@ func TestDevPodWithoutRepository(t *testing.T) {
 		t.Fatalf("expected DNS-only egress, got %s", policyJSON)
 	}
 
-	// Idle expiration uses configured defaultIdleMinutes (30 min).
+	// Timeout expiration uses configured defaultTimeoutSeconds (1800s / 30 min) and mode.
+	status, cfgOut := w.call("GET", "/api/devpods/config", nil)
+	if status != 200 || cfgOut["default_timeout_seconds"] != 1800.0 || cfgOut["default_timeout_mode"] != "since_last_usage" {
+		t.Fatalf("devpods config = %d %v", status, cfgOut)
+	}
 	pods := w.list("/api/devpods")
-	if len(pods) != 1 || pods[0]["repository"] != "" || pods[0]["expires"] != "2026-11-17T09:30:00Z" {
+	if len(pods) != 1 || pods[0]["repository"] != "" || pods[0]["expires"] != "2026-11-17T09:30:00Z" ||
+		pods[0]["timeout_seconds"] != 1800.0 || pods[0]["timeout_mode"] != "since_last_usage" {
 		t.Fatalf("listed = %v", pods)
 	}
 
@@ -1383,5 +1389,48 @@ func TestDevPodWithSourceCommit(t *testing.T) {
 	})
 	if st != 502 || len(w.kube.pods) != beforePods {
 		t.Fatalf("failed clone cleanup: status %d, pods %d != %d", st, len(w.kube.pods), beforePods)
+	}
+}
+
+func TestDevPodTimeoutModesAndStepOverrides(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", map[string]any{"timeout_seconds": 1800, "timeout_mode": "since_last_usage"})
+
+	// Invalid step timeout parameters fail fast with 400.
+	for _, bad := range []map[string]any{
+		{"run": "r-bad-1", "timeout_seconds": 0},
+		{"run": "r-bad-2", "timeout_mode": "never"},
+	} {
+		if st, _ := w.call("POST", "/api/devpods", bad); st != 400 {
+			t.Fatalf("%v: status = %d, want 400", bad, st)
+		}
+	}
+
+	// Step override with after_start: expires from creation even when an agent uses it and a run holds it.
+	id := w.devpod(map[string]any{
+		"repository": "claims-build", "work_branch": "agent/ttl", "run": "run-1",
+		"timeout_seconds": 600, "timeout_mode": "after_start",
+	})
+	status, detail := w.call("GET", "/api/devpods/"+id, nil)
+	if status != 200 || detail["timeout_seconds"] != 600.0 || detail["timeout_mode"] != "after_start" || detail["expires"] != "2026-11-17T09:10:00Z" {
+		t.Fatalf("detail = %d %v", status, detail)
+	}
+	w.advance(9 * time.Minute)
+	if ok, _, msg := w.tool(id, "run-1", builder, "read_file", map[string]any{"path": "a.txt"}); !ok {
+		t.Fatal(msg)
+	}
+	// Tool usage does not push back an after_start expiration.
+	_, detail = w.call("GET", "/api/devpods/"+id, nil)
+	if detail["expires"] != "2026-11-17T09:10:00Z" {
+		t.Fatalf("after_start expires shifted after tool use: %v", detail["expires"])
+	}
+	w.s.sweep(context.Background())
+	if len(w.kube.names(w.kube.pods)) != 1 {
+		t.Fatal("pod deleted before after_start timeout")
+	}
+	w.advance(2 * time.Minute)
+	w.s.sweep(context.Background())
+	if len(w.kube.names(w.kube.pods)) != 0 {
+		t.Fatalf("after_start pod survived past expiration: %v", w.kube.names(w.kube.pods))
 	}
 }
