@@ -266,7 +266,7 @@ test("Git and MCP share the Connectors menu, with the dev pod view attached to G
   const names = [...menu.matchAll(/name: "([^"]+)"/g)].map((m) => m[1]);
   assert.ok(names.includes("connectors"));
   const groups = app.slice(app.indexOf("const NAV_GROUPS = ["), app.indexOf("];", app.indexOf("const NAV_GROUPS = [")));
-  assert.match(groups, /name: "Connectors"[^\n]*pages: \["connectors", "mcp-gateway", "tools"\]/);
+  assert.match(groups, /name: "Connectors"[^\n]*pages: \["connectors", "llm-gateway", "mcp-gateway", "tools"\]/);
   assert.match(menu, /\{ name: "connectors", title: "Connectors", icon: "connector", tip: "[^"]+" \}/);
   assert.match(app, /connector: '<path /, "its icon, drawn like the others");
   assert.match(menu, /\{ name: "devpods", title: "Dev Pods", icon: "cluster", tip: "[^"]+" \}/, "the dev pods have a menu item of their own");

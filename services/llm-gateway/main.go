@@ -85,6 +85,11 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if selErr := gateway.waitForSelections(ctx); selErr != nil {
+		return selErr
+	}
 	replayCtx, replayCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if replayErr := gateway.replayUsageOutbox(replayCtx); replayErr != nil {
 		logger.Warn("usage outbox replay incomplete", "error", replayErr)
@@ -96,8 +101,6 @@ func run() (err error) {
 		return err
 	}
 	server := &http.Server{Addr: addr, Handler: gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go gateway.replayUsageOutboxLoop(ctx)
 	result := make(chan error, 1)
 	go func() { logger.Info("gateway listening", "address", server.Addr); result <- server.ListenAndServe() }()

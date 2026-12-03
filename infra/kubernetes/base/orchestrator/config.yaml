@@ -8,19 +8,19 @@ pipeline:
   default_max_turns: 40
   max_depth: 8
   default_max_rejections: 5
-  default_turn_timeout: 15m
+  default_turn_timeout: 900
   max_nudges: 3
   default_capacity: 16
   default_input_timeout: 300
-  default_command_timeout: 2m
-  max_command_timeout: 10m
+  default_command_timeout: 120
+  max_command_timeout: 600
   max_group_label: 80
 scheduler:
-  tick_interval: 10s
-  due_grace_window: 1m
+  tick_interval: 10
+  due_grace_window: 60
   max_history_entries: 50
 team_comms:
-  max_age: 168h
+  max_age: 604800
   max_msgs_per_subject: 10000
   max_message_bytes: 100000
   default_pull_limit: 10

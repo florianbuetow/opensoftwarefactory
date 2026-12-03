@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Choose a zip from backups/ and restore its agents, teams, workflows, skills, policies,
-# MCP gateway, connectors, templates, measurement config, and service config, replacing
-# the current ones. Restarts the services that read them when the cluster runs.
+# LLM gateway, MCP gateway, connectors, schedules, intake triggers, templates, measurement
+# config, and service config, replacing the current ones. Restarts the services that read
+# them when the cluster runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 context=$1
@@ -27,7 +28,7 @@ if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#a
 fi
 archive=${archives[$((choice - 1))]}
 
-kinds="agents teams workflows skills policies mcp-gateway connectors templates measurement-config .skill-files"
+kinds="agents teams workflows skills policies llm-gateway mcp-gateway connectors schedules intake-bindings templates measurement-config .skill-files"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 unzip -q "$archive" -d "$staging"

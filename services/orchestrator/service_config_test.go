@@ -42,7 +42,7 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zeroInt, zeroInt64, empty := 0, int64(0), ""
+	zeroInt, zeroInt64 := 0, int64(0)
 	tests := []struct {
 		name    string
 		missing func(serviceConfig) serviceConfig
@@ -55,18 +55,18 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 		{"turn limit", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxTurns = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxTurns = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultMaxTurns(); return err }, "pipeline.default_max_turns"},
 		{"depth limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxDepth = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxDepth = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxDepth(); return err }, "pipeline.max_depth"},
 		{"rejection limit", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxRejections = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultMaxRejections = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultMaxRejections(); return err }, "pipeline.default_max_rejections"},
-		{"turn timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultTurnTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultTurnTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.defaultTurnTimeout(); return err }, "pipeline.default_turn_timeout"},
+		{"turn timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultTurnTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultTurnTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultTurnTimeout(); return err }, "pipeline.default_turn_timeout"},
 		{"nudge limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxNudges = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxNudges = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxNudges(); return err }, "pipeline.max_nudges"},
 		{"capacity", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCapacity = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCapacity = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultCapacity(); return err }, "pipeline.default_capacity"},
 		{"input timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultInputTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultInputTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultInputTimeout(); return err }, "pipeline.default_input_timeout"},
-		{"command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCommandTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.defaultCommandTimeout(); return err }, "pipeline.default_command_timeout"},
-		{"maximum command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = &empty; return c }, func(c serviceConfig) error { _, err := c.maxCommandTimeout(); return err }, "pipeline.max_command_timeout"},
+		{"command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultCommandTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultCommandTimeout(); return err }, "pipeline.default_command_timeout"},
+		{"maximum command timeout", func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxCommandTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxCommandTimeout(); return err }, "pipeline.max_command_timeout"},
 		{"group label limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxGroupLabel(); return err }, "pipeline.max_group_label"},
 		{"recalculation batch size", func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = nil; return c }, func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.recalculationBatchSize(); return err }, "recalculation.batch_size"},
-		{"scheduler tick interval", func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = &empty; return c }, func(c serviceConfig) error { _, err := c.schedulerTickInterval(); return err }, "scheduler.tick_interval"},
-		{"scheduler grace window", func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = &empty; return c }, func(c serviceConfig) error { _, err := c.schedulerDueGraceWindow(); return err }, "scheduler.due_grace_window"},
+		{"scheduler tick interval", func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerTickInterval(); return err }, "scheduler.tick_interval"},
+		{"scheduler grace window", func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerDueGraceWindow(); return err }, "scheduler.due_grace_window"},
 		{"scheduler history entries", func(c serviceConfig) serviceConfig { c.Scheduler.MaxHistoryEntries = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.MaxHistoryEntries = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerMaxHistoryEntries(); return err }, "scheduler.max_history_entries"},
-		{"team comms max age", func(c serviceConfig) serviceConfig { c.TeamComms.MaxAge = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxAge = &empty; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxAge(); return err }, "team_comms.max_age"},
+		{"team comms max age", func(c serviceConfig) serviceConfig { c.TeamComms.MaxAge = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxAge = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxAge(); return err }, "team_comms.max_age"},
 		{"team comms max msgs per subject", func(c serviceConfig) serviceConfig { c.TeamComms.MaxMsgsPerSubject = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxMsgsPerSubject = &zeroInt64; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxMsgsPerSubject(); return err }, "team_comms.max_msgs_per_subject"},
 		{"team comms max message bytes", func(c serviceConfig) serviceConfig { c.TeamComms.MaxMessageBytes = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxMessageBytes = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxMessageBytes(); return err }, "team_comms.max_message_bytes"},
 		{"team comms default pull limit", func(c serviceConfig) serviceConfig { c.TeamComms.DefaultPullLimit = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.DefaultPullLimit = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.teamCommsDefaultPullLimit(); return err }, "team_comms.default_pull_limit"},
@@ -94,9 +94,10 @@ func TestServiceConfigRejectsInvalidDocuments(t *testing.T) {
 		"empty":                      "",
 		"unknown":                    string(valid) + "unknown: true\n",
 		"multiple documents":         string(valid) + "---\nhttp: {}\n",
-		"inverted command timeouts":  strings.Replace(string(valid), "default_command_timeout: 2m", "default_command_timeout: 11m", 1),
+		"inverted command timeouts":  strings.Replace(string(valid), "default_command_timeout: 120", "default_command_timeout: 660", 1),
+		"duration string turn timeout": strings.Replace(string(valid), "default_turn_timeout: 900", "default_turn_timeout: 15m", 1),
 		"inverted team pull limits":  strings.Replace(string(valid), "default_pull_limit: 10", "default_pull_limit: 200", 1),
-		"bad team max_age":           strings.Replace(string(valid), "max_age: 168h", "max_age: bad", 1),
+		"bad team max_age":           strings.Replace(string(valid), "max_age: 604800", "max_age: 0", 1),
 		"bad team max_msgs":          strings.Replace(string(valid), "max_msgs_per_subject: 10000", "max_msgs_per_subject: 0", 1),
 		"bad team max_message_bytes": strings.Replace(string(valid), "max_message_bytes: 100000", "max_message_bytes: 0", 1),
 		"bad team max_pull_limit":    strings.Replace(string(valid), "max_pull_limit: 100", "max_pull_limit: 0", 1),

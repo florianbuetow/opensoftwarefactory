@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -74,9 +74,9 @@ exit 0
     MOCK_RUNTIME: options.runtime || "up",
     MOCK_TEMPORAL_REPLICAS: String(options.temporalReplicas ?? 1),
   };
-  const run = (args, succeeds = true) => {
+  const run = (args, succeeds = true, input) => {
     try {
-      const output = execFileSync(just, args, { cwd: root, env, encoding: "utf8", stdio: "pipe" });
+      const output = execFileSync(just, args, { cwd: root, env, encoding: "utf8", stdio: "pipe", input });
       assert.equal(succeeds, true, `${args.join(" ")} unexpectedly succeeded`);
       return output;
     } catch (error) {
@@ -273,5 +273,111 @@ test("info reads readiness and service URLs without changing state", async () =>
     assert.match(out, /factory-ui\s+factory-ui:8080/);
     assert.match(out, /http:\/\/localhost:8082/);
     assert.doesNotMatch(await f.calls(), /docker start|docker stop|apply|rollout restart|kind load/);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("backup-cluster-data and restore-cluster-data preserve llm-gateway selections, schedules, and intake triggers", async () => {
+  const f = await fixture({ api: "up" });
+  try {
+    for (const script of ["backup-cluster-data.sh", "restore-cluster-data.sh"]) {
+      await cp(path.join(sourceRoot, "scripts", script), path.join(f.root, "scripts", script));
+      await chmod(path.join(f.root, "scripts", script), 0o755);
+    }
+    const blobFiles = [
+      ["agents/a1/v1/agent.json", '{"name":"a1"}'],
+      ["teams/t1/v1/team.json", '{"name":"t1"}'],
+      ["workflows/w1/v1/workflow.json", '{"name":"w1"}'],
+      ["skills/s1/v1/skill.json", '{"name":"s1"}'],
+      ["policies/p1/v1/policy.json", '{"name":"p1"}'],
+      ["llm-gateway/providers/openrouter.json", '{"models":{"model-a":"upstream-a"}}'],
+      ["mcp-gateway/mcpconfig.json", '{"servers":{}}'],
+      ["connectors/git/repo.json", '{"name":"repo"}'],
+      ["schedules/sched-1.json", '{"id":"sched-1","name":"Nightly"}'],
+      ["intake-bindings/bind-1.json", '{"id":"bind-1","name":"On PR"}'],
+      ["templates/default.md", "# Template\n"],
+      ["measurement-config/prices/p1.json", '{"price":1}'],
+    ];
+    for (const [rel, content] of blobFiles) {
+      for (const part of ["meta", "objects"]) {
+        const file = path.join(f.root, "services/blobstore/data", part, rel);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, part === "meta" ? `meta:${content}` : content);
+      }
+    }
+    const skillMeta = path.join(f.root, "services/blobstore/data/meta/.skill-files/s1.json");
+    await mkdir(path.dirname(skillMeta), { recursive: true });
+    await writeFile(skillMeta, '{"files":[]}');
+    const configFiles = [
+      ["services/llm-gateway/config/config.yaml", "providers: []\n"],
+      ["services/openobserve/config/openobserve.env", "ZO_ROOT_USER_EMAIL=test@example.com\n"],
+      ["services/orchestrator/config/config.yaml", "scheduler:\n  tick_interval: 15\n"],
+    ];
+    for (const [rel, content] of configFiles) {
+      const file = path.join(f.root, rel);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+
+    const backupOut = f.run(["backup-cluster-data"]);
+    assert.match(backupOut, /Factory configuration backed up to/);
+    const backups = (await readdir(path.join(f.root, "backups"))).filter((name) => name.endsWith(".zip"));
+    assert.equal(backups.length, 1);
+    const listed = execFileSync("unzip", ["-Z1", path.join(f.root, "backups", backups[0])], { encoding: "utf8" });
+    for (const expected of [
+      "blobstore/objects/llm-gateway/providers/openrouter.json",
+      "blobstore/meta/llm-gateway/providers/openrouter.json",
+      "blobstore/objects/schedules/sched-1.json",
+      "blobstore/meta/schedules/sched-1.json",
+      "blobstore/objects/intake-bindings/bind-1.json",
+      "blobstore/meta/intake-bindings/bind-1.json",
+      "blobstore/meta/.skill-files/s1.json",
+      "config/services/llm-gateway/config/config.yaml",
+    ]) {
+      assert.ok(listed.split("\n").includes(expected), `missing ${expected} in backup archive`);
+    }
+
+    // Mutate workspace state: delete llm-gateway selection, modify intake/schedule, add stale schedule.
+    await rm(path.join(f.root, "services/blobstore/data/objects/llm-gateway"), { recursive: true, force: true });
+    await rm(path.join(f.root, "services/blobstore/data/meta/llm-gateway"), { recursive: true, force: true });
+    await writeFile(path.join(f.root, "services/blobstore/data/objects/schedules/sched-1.json"), '{"id":"sched-1","name":"Changed"}');
+    await writeFile(path.join(f.root, "services/blobstore/data/objects/schedules/stale.json"), '{"id":"stale"}');
+    await writeFile(path.join(f.root, "services/blobstore/data/objects/intake-bindings/bind-1.json"), '{"id":"bind-1","name":"Changed"}');
+    await writeFile(path.join(f.root, "services/llm-gateway/config/config.yaml"), "providers: [changed]\n");
+
+    // Cancelling leaves the mutated state untouched.
+    const cancelOut = f.run(["restore-cluster-data"], false, "1\nno\n");
+    assert.match(cancelOut, /Restore cancelled/);
+    assert.equal(await readFile(path.join(f.root, "services/blobstore/data/objects/schedules/sched-1.json"), "utf8"), '{"id":"sched-1","name":"Changed"}');
+
+    const restoreOut = f.run(["restore-cluster-data"], true, "1\nyes\n");
+    assert.match(restoreOut, /Factory configuration restored/);
+    assert.match(restoreOut, /✓\x1B\[0m llm-gateway/);
+    assert.match(restoreOut, /✓\x1B\[0m schedules/);
+    assert.match(restoreOut, /✓\x1B\[0m intake-bindings/);
+    for (const [rel, content] of blobFiles) {
+      for (const part of ["meta", "objects"]) {
+        const got = await readFile(path.join(f.root, "services/blobstore/data", part, rel), "utf8");
+        assert.equal(got, part === "meta" ? `meta:${content}` : content, `mismatch for ${part}/${rel}`);
+      }
+    }
+    await assert.rejects(readFile(path.join(f.root, "services/blobstore/data/objects/schedules/stale.json")), { code: "ENOENT" });
+    assert.equal(await readFile(path.join(f.root, "services/llm-gateway/config/config.yaml"), "utf8"), "providers: []\n");
+    const calls = await f.calls();
+    for (const dep of ["blobstore", "connectors", "orchestrator", "llm-gateway"]) {
+      assert.match(calls, new RegExp(`kubectl .* rollout restart deployment/${dep}`));
+    }
+
+    // Restoring an older backup that lacks newer kinds skips them without failing.
+    const legacyZip = path.join(f.root, "backups/99999999-999999.zip");
+    const legacyStaging = path.join(f.root, "legacy-staging");
+    await mkdir(path.join(legacyStaging, "blobstore/objects/agents/a1/v1"), { recursive: true });
+    await mkdir(path.join(legacyStaging, "blobstore/meta/agents/a1/v1"), { recursive: true });
+    await writeFile(path.join(legacyStaging, "blobstore/objects/agents/a1/v1/agent.json"), '{"name":"legacy"}');
+    await writeFile(path.join(legacyStaging, "blobstore/meta/agents/a1/v1/agent.json"), 'meta:{"name":"legacy"}');
+    execFileSync("zip", ["-qry", legacyZip, "."], { cwd: legacyStaging });
+    const legacyOut = f.run(["restore-cluster-data"], true, "1\nyes\n");
+    assert.match(legacyOut, /Factory configuration restored/);
+    assert.equal(await readFile(path.join(f.root, "services/blobstore/data/objects/agents/a1/v1/agent.json"), "utf8"), '{"name":"legacy"}');
+    assert.equal(await readFile(path.join(f.root, "services/blobstore/data/objects/schedules/sched-1.json"), "utf8"), '{"id":"sched-1","name":"Nightly"}');
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });

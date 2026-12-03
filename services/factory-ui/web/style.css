@@ -120,6 +120,8 @@ time { white-space: nowrap; }
 .page-tools { grid-template-columns: var(--list-fit) minmax(0, 1fr); }
 .page-tools.no-list { grid-template-columns: minmax(0, 1fr); }
 .page-tools .data-table td { padding: 10px; vertical-align: top; }
+.page-llm-gateway { grid-template-columns: var(--list-fit) minmax(0, 1fr); }
+.page-llm-gateway.no-list { grid-template-columns: minmax(0, 1fr); }
 .page-mcp-gateway { grid-template-columns: var(--list-fit) minmax(0, 1fr) var(--detail-fit); }
 .page-mcp-gateway.no-list { grid-template-columns: minmax(0, 1fr) var(--detail-fit); }
 .page-mcp-gateway.no-detail { grid-template-columns: var(--list-fit) minmax(0, 1fr); }
@@ -693,6 +695,41 @@ pre.logs.wrap { white-space: pre-wrap; }
 .mcp-config .panel-body, .mcp-test .panel-body { padding: 0; }
 .mcp-editor { display: block; width: 100%; min-height: 64px; padding: 8px 10px; resize: none; overflow: hidden; background: var(--canvas); }
 #mcp-services .row-title { margin-right: 8px; }
+#llm-providers .row-title { margin-right: 8px; }
+.page-llm-gateway .content-panel { container-type: inline-size; }
+.page-llm-gateway .content-panel .panel-body { padding: 0; }
+.llm-meta-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+.llm-meta-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .8125rem; color: var(--muted); min-width: 0; }
+.llm-meta-sep { opacity: .55; }
+.llm-discovery-error { margin: 16px 24px 0; }
+.page-llm-gateway .data-table th { padding: 0; }
+.llm-sort-btn { display: inline-flex; align-items: center; gap: 4px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: left; justify-content: flex-start; cursor: pointer; white-space: nowrap; }
+.llm-sort-btn:hover, .llm-sort-btn.active { color: var(--text); }
+.llm-sort-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.page-llm-gateway .data-table th.num .llm-sort-btn { justify-content: flex-end; }
+.page-llm-gateway .data-table th.llm-check-cell .llm-sort-btn { justify-content: center; padding: 0 4px; }
+.llm-sort-ind { font-size: .625rem; line-height: 1; color: var(--accent-text); flex: none; }
+.llm-sort-ind:empty { display: none; }
+.page-llm-gateway .data-table td { height: auto; min-height: 40px; padding: 8px; vertical-align: middle; }
+.page-llm-gateway .llm-check-cell { width: 32px; text-align: center; }
+.page-llm-gateway .data-table .llm-model-cell { width: auto; min-width: 180px; max-width: 280px; }
+.page-llm-gateway .llm-caps-cell { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.page-llm-gateway .llm-family-cell { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.page-llm-gateway .llm-pricing-cell { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.llm-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.llm-model-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; color: var(--muted); }
+.panel-head .llm-search-input { flex: 0 1 200px; width: 200px; min-width: 120px; }
+@container (max-width: 920px) { .page-llm-gateway .data-table .opt { display: none; } }
+.llm-chat-dialog .dialog-body { display: flex; flex-direction: column; padding: 0; overflow: hidden; height: min(64vh, 600px); }
+.llm-chat-dialog .dialog-foot { border-top: 1px solid var(--line); }
+.llm-chat-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.llm-chat-meta { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 24px 12px; border-bottom: 1px solid var(--line); font-size: .8125rem; color: var(--muted); }
+.llm-chat-stats { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.llm-chat-dialog .chat-author { gap: 8px; flex-wrap: wrap; }
+.llm-chat-dialog .chat-author .copy-button { margin-left: auto; }
+.llm-chat-download { margin-right: auto; }
+.llm-chat-reasoning { margin-bottom: 8px; }
+.llm-chat-user-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .row-title.schedule-disabled { color: var(--muted); } /* a disabled schedule in the sidebar */
 .mcp-health, .tree-dot { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--muted); }
 .mcp-health.ok, .tree-dot.ok { background: var(--done); }

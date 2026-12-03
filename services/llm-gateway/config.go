@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	schemeHTTP        = "http"
-	schemeHTTPS       = "https"
-	authNone          = "none"
-	discoveryLMStudio = "lm-studio"
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+	authNone    = "none"
+	authBearer  = "bearer"
 )
 
 // Auth is how the gateway authenticates to one provider.
@@ -28,12 +28,11 @@ type Auth struct {
 
 // Provider is one upstream model API and the public model names it serves.
 type Provider struct {
-	Models         map[string]string `yaml:"models"`
-	Name           string            `yaml:"name"`
-	BaseURL        string            `yaml:"base_url"`
-	Auth           Auth              `yaml:"auth"`
-	ModelDiscovery string            `yaml:"model_discovery"`
-	Streaming      bool              `yaml:"streaming"`
+	Models    map[string]string `yaml:"models"`
+	Name      string            `yaml:"name"`
+	BaseURL   string            `yaml:"base_url"`
+	Auth      Auth              `yaml:"auth"`
+	Streaming bool              `yaml:"streaming"`
 }
 
 type transportConfig struct {
@@ -112,8 +111,8 @@ func routes(c *Config) (map[string]route, error) {
 	}
 	for i := range c.Providers {
 		p := &c.Providers[i]
-		if p.Name == "" || names[p.Name] {
-			return nil, fmt.Errorf("provider names must be nonempty and unique")
+		if p.Name == "" || names[p.Name] || strings.HasPrefix(p.Name, ".") || strings.Contains(p.Name, "..") || strings.ContainsAny(p.Name, "/\\") {
+			return nil, fmt.Errorf("provider names must be nonempty, unique, and a single path segment")
 		}
 		names[p.Name] = true
 		u, err := url.Parse(p.BaseURL)
@@ -123,7 +122,7 @@ func routes(c *Config) (map[string]route, error) {
 		p.BaseURL = strings.TrimRight(p.BaseURL, "/")
 		switch p.Auth.Type {
 		case authNone:
-		case "bearer":
+		case authBearer:
 			if p.Auth.Token == "" || strings.ContainsAny(p.Auth.Token, "\r\n") {
 				return nil, fmt.Errorf("bearer token is missing or invalid")
 			}
@@ -133,9 +132,6 @@ func routes(c *Config) (map[string]route, error) {
 			}
 		default:
 			return nil, fmt.Errorf("auth.type must be none, bearer or basic")
-		}
-		if p.ModelDiscovery != "" && p.ModelDiscovery != discoveryLMStudio {
-			return nil, fmt.Errorf("model_discovery must be empty or lm-studio")
 		}
 		if len(p.Models) == 0 {
 			return nil, fmt.Errorf("each provider requires model mappings")

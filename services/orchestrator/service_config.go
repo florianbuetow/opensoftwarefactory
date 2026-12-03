@@ -24,31 +24,31 @@ type recalculationConfig struct {
 }
 
 type schedulerConfig struct {
-	TickInterval      *string `yaml:"tick_interval"`
-	DueGraceWindow    *string `yaml:"due_grace_window"`
-	MaxHistoryEntries *int    `yaml:"max_history_entries"`
+	TickInterval      *int `yaml:"tick_interval"`
+	DueGraceWindow    *int `yaml:"due_grace_window"`
+	MaxHistoryEntries *int `yaml:"max_history_entries"`
 }
 
 type teamCommsConfig struct {
-	MaxAge            *string `yaml:"max_age"`
-	MaxMsgsPerSubject *int64  `yaml:"max_msgs_per_subject"`
-	MaxMessageBytes   *int    `yaml:"max_message_bytes"`
-	DefaultPullLimit  *int    `yaml:"default_pull_limit"`
-	MaxPullLimit      *int    `yaml:"max_pull_limit"`
-	PullBatchSize     *int    `yaml:"pull_batch_size"`
+	MaxAge            *int   `yaml:"max_age"`
+	MaxMsgsPerSubject *int64 `yaml:"max_msgs_per_subject"`
+	MaxMessageBytes   *int   `yaml:"max_message_bytes"`
+	DefaultPullLimit  *int   `yaml:"default_pull_limit"`
+	MaxPullLimit      *int   `yaml:"max_pull_limit"`
+	PullBatchSize     *int   `yaml:"pull_batch_size"`
 }
 
 type pipelineConfig struct {
-	DefaultMaxTurns       *int    `yaml:"default_max_turns"`
-	MaxDepth              *int    `yaml:"max_depth"`
-	DefaultMaxRejections  *int    `yaml:"default_max_rejections"`
-	DefaultTurnTimeout    *string `yaml:"default_turn_timeout"`
-	MaxNudges             *int    `yaml:"max_nudges"`
-	DefaultCapacity       *int    `yaml:"default_capacity"`
-	DefaultInputTimeout   *int    `yaml:"default_input_timeout"`
-	DefaultCommandTimeout *string `yaml:"default_command_timeout"`
-	MaxCommandTimeout     *string `yaml:"max_command_timeout"`
-	MaxGroupLabel         *int    `yaml:"max_group_label"`
+	DefaultMaxTurns       *int `yaml:"default_max_turns"`
+	MaxDepth              *int `yaml:"max_depth"`
+	DefaultMaxRejections  *int `yaml:"default_max_rejections"`
+	DefaultTurnTimeout    *int `yaml:"default_turn_timeout"`
+	MaxNudges             *int `yaml:"max_nudges"`
+	DefaultCapacity       *int `yaml:"default_capacity"`
+	DefaultInputTimeout   *int `yaml:"default_input_timeout"`
+	DefaultCommandTimeout *int `yaml:"default_command_timeout"`
+	MaxCommandTimeout     *int `yaml:"max_command_timeout"`
+	MaxGroupLabel         *int `yaml:"max_group_label"`
 }
 
 type serviceConfig struct {
@@ -130,15 +130,12 @@ func requiredPositive[T ~int | ~int64](path string, value *T) (T, error) {
 	return *value, nil
 }
 
-func requiredDuration(path string, value *string) (time.Duration, error) {
-	if value == nil {
-		return 0, fmt.Errorf("%s is required", path)
+func requiredSeconds(path string, value *int) (time.Duration, error) {
+	seconds, err := requiredPositive(path, value)
+	if err != nil {
+		return 0, err
 	}
-	duration, err := time.ParseDuration(*value)
-	if err != nil || duration <= 0 {
-		return 0, fmt.Errorf("%s must be a positive duration", path)
-	}
-	return duration, nil
+	return time.Duration(seconds) * time.Second, nil
 }
 
 func (c *serviceConfig) metadataSchemaVersion() (int, error) {
@@ -168,7 +165,7 @@ func (c *serviceConfig) defaultMaxRejections() (int, error) {
 }
 
 func (c *serviceConfig) defaultTurnTimeout() (time.Duration, error) {
-	return requiredDuration("pipeline.default_turn_timeout", c.Pipeline.DefaultTurnTimeout)
+	return requiredSeconds("pipeline.default_turn_timeout", c.Pipeline.DefaultTurnTimeout)
 }
 
 func (c *serviceConfig) maxNudges() (int, error) {
@@ -184,11 +181,11 @@ func (c *serviceConfig) defaultInputTimeout() (int, error) {
 }
 
 func (c *serviceConfig) defaultCommandTimeout() (time.Duration, error) {
-	return requiredDuration("pipeline.default_command_timeout", c.Pipeline.DefaultCommandTimeout)
+	return requiredSeconds("pipeline.default_command_timeout", c.Pipeline.DefaultCommandTimeout)
 }
 
 func (c *serviceConfig) maxCommandTimeout() (time.Duration, error) {
-	return requiredDuration("pipeline.max_command_timeout", c.Pipeline.MaxCommandTimeout)
+	return requiredSeconds("pipeline.max_command_timeout", c.Pipeline.MaxCommandTimeout)
 }
 
 func (c *serviceConfig) maxGroupLabel() (int, error) {
@@ -200,11 +197,11 @@ func (c *serviceConfig) recalculationBatchSize() (int, error) {
 }
 
 func (c *serviceConfig) schedulerTickInterval() (time.Duration, error) {
-	return requiredDuration("scheduler.tick_interval", c.Scheduler.TickInterval)
+	return requiredSeconds("scheduler.tick_interval", c.Scheduler.TickInterval)
 }
 
 func (c *serviceConfig) schedulerDueGraceWindow() (time.Duration, error) {
-	return requiredDuration("scheduler.due_grace_window", c.Scheduler.DueGraceWindow)
+	return requiredSeconds("scheduler.due_grace_window", c.Scheduler.DueGraceWindow)
 }
 
 func (c *serviceConfig) schedulerMaxHistoryEntries() (int, error) {
@@ -212,7 +209,7 @@ func (c *serviceConfig) schedulerMaxHistoryEntries() (int, error) {
 }
 
 func (c *serviceConfig) teamCommsMaxAge() (time.Duration, error) {
-	return requiredDuration("team_comms.max_age", c.TeamComms.MaxAge)
+	return requiredSeconds("team_comms.max_age", c.TeamComms.MaxAge)
 }
 
 func (c *serviceConfig) teamCommsMaxMsgsPerSubject() (int64, error) {

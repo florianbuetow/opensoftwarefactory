@@ -23,17 +23,22 @@ import (
 )
 
 // jsonNull is the JSON text of a null value.
-const jsonNull = "null"
+const (
+	jsonNull            = "null"
+	chatCompletionsPath = "/v1/chat/completions"
+)
 
 // Gateway routes model requests to providers and records their usage.
 type Gateway struct {
 	routes           map[string]route
+	selections       map[string]map[string]string
 	transport        *http.Transport
 	log              *slog.Logger
 	evidenceClient   *http.Client
 	blobstoreURL     string
 	evaluationURL    string
 	providers        []*Provider
+	mu               sync.RWMutex
 	replayMu         sync.Mutex
 	replayOffset     int
 	usageReplayLimit int
@@ -70,32 +75,18 @@ func newGateway(c *Config, l *slog.Logger) (*Gateway, error) {
 		providers[i] = &c.Providers[i]
 	}
 	return &Gateway{
-		usageReplayLimit: replayLimit, routes: routes, providers: providers, transport: t, log: l,
+		usageReplayLimit: replayLimit, routes: routes, selections: make(map[string]map[string]string), providers: providers, transport: t, log: l,
 		blobstoreURL: strings.TrimRight(c.BlobstoreURL, "/"), evaluationURL: strings.TrimRight(c.EvaluationURL, "/"),
 		evidenceClient: &http.Client{Timeout: 10 * time.Second},
 	}, nil
 }
 
-// resolveRoute keeps configured aliases authoritative, then allows explicitly enabled providers
-// to route a currently loaded model by its upstream instance ID. A duplicate ID is ambiguous and
-// therefore remains unavailable.
-func (g *Gateway) resolveRoute(ctx context.Context, model string) (route, bool) {
-	if configured, ok := g.routes[model]; ok {
-		return configured, true
-	}
-	var found route
-	matches := 0
-	for _, p := range g.providers {
-		if p.ModelDiscovery != discoveryLMStudio {
-			continue
-		}
-		catalog := g.providerModels(ctx, p)
-		if catalog.loaded[model] && catalog.discovered[model] {
-			found = route{provider: p, model: model}
-			matches++
-		}
-	}
-	return found, matches == 1
+// resolveRoute resolves a configured or UI-selected model alias to its upstream provider and model ID.
+func (g *Gateway) resolveRoute(model string) (route, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	configured, ok := g.routes[model]
+	return configured, ok
 }
 
 func apiError(w http.ResponseWriter, status int, message, kind string) error {
@@ -153,7 +144,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	requestSettings := map[string]string{}
 	var sampling []any // temperature of a chat request, as passed on to the provider
 	switch {
-	case r.URL.Path == "/v1/chat/completions":
+	case r.URL.Path == chatCompletionsPath:
 		operation = "chat.completions"
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -184,7 +175,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var ok bool
-		selected, ok = g.resolveRoute(ctx, model)
+		selected, ok = g.resolveRoute(model)
 		if !ok {
 			fail(404, "Model not configured", "invalid_request_error")
 			return
@@ -283,12 +274,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		model := strings.TrimPrefix(r.URL.Path, "/v1/models/")
 		var ok bool
-		selected, ok = g.resolveRoute(ctx, model)
+		selected, ok = g.resolveRoute(model)
 		if !ok {
 			fail(404, "Model not configured", "invalid_request_error")
 			return
 		}
 		path = "/models/" + url.PathEscape(selected.model)
+	case r.URL.Path == "/api/providers":
+		operation = "providers.list"
+		span.SetName(operation)
+		status = g.handleProviders(w, r)
+		return
+	case strings.HasPrefix(r.URL.Path, "/api/providers/"):
+		operation, status, provider = g.handleProviderEndpoint(w, r)
+		span.SetName(operation)
+		return
 	default:
 		fail(404, "Not found", "invalid_request_error")
 		return
@@ -400,7 +400,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // provider configuration, never from the caller.
 func authorize(r *http.Request, p *Provider) {
 	switch p.Auth.Type {
-	case "bearer":
+	case authBearer:
 		r.Header.Set("Authorization", "Bearer "+p.Auth.Token)
 	case "basic":
 		r.SetBasicAuth(p.Auth.Username, p.Auth.Password)
@@ -418,17 +418,24 @@ type modelInfo struct {
 }
 
 type providerCatalog struct {
-	loaded     map[string]bool
-	discovered map[string]bool
+	loaded map[string]bool
 }
 
-// listModels asks each provider once which models it serves (in parallel), reports every
-// configured model, and includes loaded models from providers with explicit discovery enabled.
+// listModels asks each provider once which models it serves (in parallel) and reports every
+// enabled model along with whether the upstream currently lists it.
 func (g *Gateway) listModels(ctx context.Context) []modelInfo {
-	served := make(map[*Provider]providerCatalog, len(g.providers))
+	g.mu.RLock()
+	providers := append([]*Provider(nil), g.providers...)
+	routesCopy := make(map[string]route, len(g.routes))
+	for alias, rt := range g.routes {
+		routesCopy[alias] = rt
+	}
+	g.mu.RUnlock()
+
+	served := make(map[*Provider]providerCatalog, len(providers))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for _, p := range g.providers {
+	for _, p := range providers {
 		wg.Add(1)
 		go func(p *Provider) {
 			defer wg.Done()
@@ -439,113 +446,24 @@ func (g *Gateway) listModels(ctx context.Context) []modelInfo {
 		}(p)
 	}
 	wg.Wait()
-	out := make([]modelInfo, 0, len(g.routes))
-	mapped := make(map[*Provider]map[string]bool, len(g.providers))
-	for alias, rt := range g.routes {
-		if mapped[rt.provider] == nil {
-			mapped[rt.provider] = make(map[string]bool)
-		}
-		mapped[rt.provider][rt.model] = true
+	out := make([]modelInfo, 0, len(routesCopy))
+	for alias, rt := range routesCopy {
 		out = append(out, modelInfo{ID: alias, Object: "model", OwnedBy: rt.provider.Name, Upstream: rt.model, Available: served[rt.provider].loaded[rt.model]})
-	}
-	candidates := make(map[string][]*Provider)
-	for _, p := range g.providers {
-		for model := range served[p].discovered {
-			if _, configured := g.routes[model]; configured || mapped[p][model] {
-				continue
-			}
-			candidates[model] = append(candidates[model], p)
-		}
-	}
-	for model, providers := range candidates {
-		if len(providers) != 1 {
-			continue
-		}
-		p := providers[0]
-		out = append(out, modelInfo{ID: model, Object: "model", OwnedBy: p.Name, Upstream: model, Available: true})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-// providerModels lists the upstream models a provider serves now, at most three seconds. LM
-// Studio discovery uses its native model API because OpenAI /v1/models may include unloaded
-// downloads while just-in-time loading is enabled.
+// providerModels lists the upstream models a provider serves now, at most three seconds.
 func (g *Gateway) providerModels(ctx context.Context, p *Provider) providerCatalog {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	endpoint := p.BaseURL + "/models"
-	if p.ModelDiscovery == discoveryLMStudio {
-		u, err := url.Parse(p.BaseURL)
-		if err != nil {
-			return providerCatalog{}
-		}
-		u.Path, u.RawPath = "/api/v1/models", ""
-		endpoint = u.String()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
+	catalog, _, err := g.discoverProvider(ctx, p)
 	if err != nil {
+		g.log.WarnContext(ctx, "model list unavailable", "provider", p.Name, "error", err)
 		return providerCatalog{}
 	}
-	req.Header.Set("Accept", "application/json")
-	authorize(req, p)
-	res, err := g.transport.RoundTrip(req)
-	if err != nil {
-		g.log.WarnContext(ctx, "model list unavailable", "provider", p.Name)
-		return providerCatalog{}
-	}
-	defer func() {
-		if closeErr := res.Body.Close(); closeErr != nil {
-			g.log.ErrorContext(ctx, "model list close failed", "provider", p.Name, "error", closeErr)
-		}
-	}()
-	if res.StatusCode != http.StatusOK {
-		g.log.WarnContext(ctx, "model list unavailable", "provider", p.Name, "status", res.StatusCode)
-		return providerCatalog{}
-	}
-	if p.ModelDiscovery == discoveryLMStudio {
-		var list struct {
-			Models []struct {
-				Type            string `json:"type"`
-				Key             string `json:"key"`
-				LoadedInstances []struct {
-					ID string `json:"id"`
-				} `json:"loaded_instances"`
-			} `json:"models"`
-		}
-		if json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&list) != nil {
-			g.log.WarnContext(ctx, "model list unavailable", "provider", p.Name, "status", res.StatusCode)
-			return providerCatalog{}
-		}
-		out := providerCatalog{loaded: make(map[string]bool), discovered: make(map[string]bool)}
-		for _, m := range list.Models {
-			if m.Type != "llm" || len(m.LoadedInstances) == 0 {
-				continue
-			}
-			out.loaded[m.Key] = true
-			for _, instance := range m.LoadedInstances {
-				if instance.ID != "" {
-					out.loaded[instance.ID] = true
-					out.discovered[instance.ID] = true
-				}
-			}
-		}
-		return out
-	}
-	var list struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&list) != nil {
-		g.log.WarnContext(ctx, "model list unavailable", "provider", p.Name, "status", res.StatusCode)
-		return providerCatalog{}
-	}
-	out := providerCatalog{loaded: make(map[string]bool)}
-	for _, m := range list.Data {
-		out.loaded[m.ID] = true
-	}
-	return out
+	return catalog
 }
 
 func copyHeaders(dst, src http.Header) {

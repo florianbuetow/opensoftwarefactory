@@ -266,11 +266,8 @@ func TestProviderModelsErrorBranches(t *testing.T) {
 	g := testGateway(t, badJSON, true, Auth{Type: "none"})
 	ctx := context.Background()
 
-	if cat := g.providerModels(ctx, &Provider{Name: "p1", BaseURL: "://bad-url", ModelDiscovery: discoveryLMStudio}); len(cat.loaded) != 0 {
+	if cat := g.providerModels(ctx, &Provider{Name: "p1", BaseURL: "://bad-url"}); len(cat.loaded) != 0 {
 		t.Fatalf("expected empty catalog for invalid URL, got %+v", cat)
-	}
-	if cat := g.providerModels(ctx, &Provider{Name: "p2", BaseURL: badJSON.URL, ModelDiscovery: discoveryLMStudio}); len(cat.loaded) != 0 {
-		t.Fatalf("expected empty catalog for bad LMStudio JSON, got %+v", cat)
 	}
 	if cat := g.providerModels(ctx, &Provider{Name: "p3", BaseURL: badJSON.URL}); len(cat.loaded) != 0 {
 		t.Fatalf("expected empty catalog for bad OpenAI JSON, got %+v", cat)

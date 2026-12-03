@@ -41,16 +41,16 @@ type OperationalLimits struct {
 }
 
 type historicalOperationalLimits struct {
-	DefaultMaxTurns       *int    `yaml:"default_max_turns"`
-	MaxDepth              *int    `yaml:"max_depth"`
-	DefaultMaxRejections  *int    `yaml:"default_max_rejections"`
-	DefaultTurnTimeout    *string `yaml:"default_turn_timeout"`
-	MaxNudges             *int    `yaml:"max_nudges"`
-	DefaultCapacity       *int    `yaml:"default_capacity"`
-	DefaultInputTimeout   *int    `yaml:"default_input_timeout"`
-	DefaultCommandTimeout *string `yaml:"default_command_timeout"`
-	MaxCommandTimeout     *string `yaml:"max_command_timeout"`
-	MaxGroupLabel         *int    `yaml:"max_group_label"`
+	DefaultMaxTurns       *int `yaml:"default_max_turns"`
+	MaxDepth              *int `yaml:"max_depth"`
+	DefaultMaxRejections  *int `yaml:"default_max_rejections"`
+	DefaultTurnTimeout    *int `yaml:"default_turn_timeout"`
+	MaxNudges             *int `yaml:"max_nudges"`
+	DefaultCapacity       *int `yaml:"default_capacity"`
+	DefaultInputTimeout   *int `yaml:"default_input_timeout"`
+	DefaultCommandTimeout *int `yaml:"default_command_timeout"`
+	MaxCommandTimeout     *int `yaml:"max_command_timeout"`
+	MaxGroupLabel         *int `yaml:"max_group_label"`
 }
 
 // ParseOperationalLimitsYAML reads the pipeline section used by tools outside the service
@@ -75,15 +75,12 @@ func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
 		}
 		return *value, nil
 	}
-	duration := func(key string, value *string) (time.Duration, error) {
-		if value == nil {
-			return 0, fmt.Errorf("pipeline.%s is required", key)
+	seconds := func(key string, value *int) (time.Duration, error) {
+		v, err := positive(key, value)
+		if err != nil {
+			return 0, err
 		}
-		parsed, err := time.ParseDuration(*value)
-		if err != nil || parsed <= 0 {
-			return 0, fmt.Errorf("pipeline.%s must be a positive duration", key)
-		}
-		return parsed, nil
+		return time.Duration(v) * time.Second, nil
 	}
 	var limits OperationalLimits
 	var err error
@@ -96,7 +93,7 @@ func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
 	if limits.MaxRejections, err = positive("default_max_rejections", stored.DefaultMaxRejections); err != nil {
 		return OperationalLimits{}, err
 	}
-	if limits.TurnTimeout, err = duration("default_turn_timeout", stored.DefaultTurnTimeout); err != nil {
+	if limits.TurnTimeout, err = seconds("default_turn_timeout", stored.DefaultTurnTimeout); err != nil {
 		return OperationalLimits{}, err
 	}
 	if limits.MaxNudges, err = positive("max_nudges", stored.MaxNudges); err != nil {
@@ -108,10 +105,10 @@ func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
 	if limits.DefaultInputTimeout, err = positive("default_input_timeout", stored.DefaultInputTimeout); err != nil {
 		return OperationalLimits{}, err
 	}
-	if limits.DefaultCommandTimeout, err = duration("default_command_timeout", stored.DefaultCommandTimeout); err != nil {
+	if limits.DefaultCommandTimeout, err = seconds("default_command_timeout", stored.DefaultCommandTimeout); err != nil {
 		return OperationalLimits{}, err
 	}
-	if limits.MaxCommandTimeout, err = duration("max_command_timeout", stored.MaxCommandTimeout); err != nil {
+	if limits.MaxCommandTimeout, err = seconds("max_command_timeout", stored.MaxCommandTimeout); err != nil {
 		return OperationalLimits{}, err
 	}
 	if limits.MaxGroupLabel, err = positive("max_group_label", stored.MaxGroupLabel); err != nil {

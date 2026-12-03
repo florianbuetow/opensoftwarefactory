@@ -192,8 +192,8 @@ try {
   ], { ...shared, GATEWAY_ADDR: `127.0.0.1:${ports["llm-gateway"]}` }), url("llm-gateway") + "/v1/models");
 
   const orchCfg = (await readFile(path.join(root, "infra/kubernetes/base/orchestrator/config.yaml"), "utf8"))
-    .replace("tick_interval: 10s", "tick_interval: 1s")
-    .replace("due_grace_window: 1m", "due_grace_window: 2s");
+    .replace("tick_interval: 10", "tick_interval: 1")
+    .replace("due_grace_window: 60", "due_grace_window: 2");
   const orchCfgPath = path.join(dir, "orchestrator.yaml");
   await writeFile(orchCfgPath, orchCfg);
 

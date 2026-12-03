@@ -171,6 +171,20 @@
   <section class="page page-list" id="tab-policies" hidden></section>
   <section class="page page-list" id="tab-skills" hidden></section>
 
+  <section class="page page-cluster page-llm-gateway" id="tab-llm-gateway" hidden>
+    <div class="panel list-panel" id="llm-sidebar">
+      <div class="panel-head"><h2>LLM Gateway</h2></div>
+      <div class="panel-body">
+        <ul id="llm-providers" class="rows" role="listbox" aria-label="LLM providers"></ul>
+        <div id="llm-providers-empty"></div>
+      </div>
+    </div>
+    <div class="panel content-panel">
+      <div class="panel-head"><h2 id="llm-gateway-title"></h2><div class="panel-actions" id="llm-gateway-actions"></div></div>
+      <div class="panel-body" id="llm-gateway-main"></div>
+    </div>
+  </section>
+
   <section class="page page-mcp-gateway" id="tab-mcp-gateway" hidden>
     <div class="panel list-panel" id="mcp-sidebar">
       <div class="panel-head"><h2>MCP Gateway</h2><span id="mcp-new-slot"></span></div>
@@ -292,6 +306,7 @@
 <script src="agents.js"></script>
 <script src="policies.js"></script>
 <script src="skills.js"></script>
+<script src="llm-gateway.js"></script>
 <script src="mcp-gateway.js"></script>
 <script src="tools.js"></script>
 <script src="artifacts.js"></script>

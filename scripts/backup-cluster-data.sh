@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write backups/<YYYYMMDD-HHMMSS>.zip with the factory configuration: agents, teams,
-# workflows, skills, policies, MCP gateway, connectors, templates, measurement config,
-# and the local service config.
+# workflows, skills, policies, LLM gateway, MCP gateway, connectors, schedules, intake
+# triggers, templates, measurement config, and the local service config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -11,8 +11,8 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 mkdir -p backups "$staging/blobstore" "$staging/config"
 
-for kind in agents teams workflows skills policies mcp-gateway connectors templates \
-    measurement-config; do
+for kind in agents teams workflows skills policies llm-gateway mcp-gateway connectors \
+    schedules intake-bindings templates measurement-config; do
     found=0
     for part in meta objects; do
         if [ -d "services/blobstore/data/$part/$kind" ]; then

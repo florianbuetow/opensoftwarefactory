@@ -81,9 +81,6 @@ func TestInvalidProviderConfigurations(t *testing.T) {
 		"unsupported auth": {Providers: []Provider{{
 			Name: "one", BaseURL: valid.BaseURL, Auth: Auth{Type: "oauth"}, Models: valid.Models,
 		}}},
-		"unsupported model discovery": {Providers: []Provider{{
-			Name: "one", BaseURL: valid.BaseURL, Auth: Auth{Type: "none"}, ModelDiscovery: "other", Models: valid.Models,
-		}}},
 		"no model mapping": {Providers: []Provider{{Name: "one", BaseURL: valid.BaseURL, Auth: Auth{Type: "none"}}}},
 		"empty model alias": {Providers: []Provider{{
 			Name: "one", BaseURL: valid.BaseURL, Auth: Auth{Type: "none"}, Models: map[string]string{"": "upstream"},

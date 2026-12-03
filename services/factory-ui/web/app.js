@@ -25,6 +25,7 @@ const PAGES = [
   { name: "policies", title: "Policies", icon: "policy", tip: "Versioned policies" },
   { name: "skills", title: "Skills", icon: "skill", tip: "Versioned skills" },
   { name: "mcp-gateway", title: "MCP Gateway", icon: "gateway", tip: "MCP passthrough services" },
+  { name: "llm-gateway", title: "LLM Gateway", icon: "gateway", tip: "LLM providers, model discovery, and enabled models" },
   { name: "tools", title: "Tools", icon: "gateway", tip: "Every tool the MCP services offer" },
   { name: "artifacts", title: "Blobstore", icon: "memory", tip: "Runs, tasks, templates, and artifacts" },
   { name: "overview", title: "Overview", icon: "metrics", tip: "The factory now: what waits for you, what runs, and the last 24 hours" },
@@ -44,7 +45,7 @@ const NAV_GROUPS = [
   { name: "Automation", icon: "history", pages: ["intake", "schedules", "events"] },
   { name: "Factory", icon: "workflow", pages: ["workflows", "agents", "runs", "devpods", "evaluations"] },
   { name: "Human", icon: "gate", pages: ["decisions", "sessions", "chats"] },
-  { name: "Connectors", icon: "connector", pages: ["connectors", "mcp-gateway", "tools"] },
+  { name: "Connectors", icon: "connector", pages: ["connectors", "llm-gateway", "mcp-gateway", "tools"] },
   { name: "Context", icon: "memory", pages: ["policies", "skills", "artifacts"], planned: [{ before: "artifacts", title: "Memory", note: "Planned feature", icon: "memory" }] },
 ];
 
@@ -980,20 +981,21 @@ const groupIds = (name, prefix) => String(name).split("/").slice(0, -1).map((_, 
 // openDialog shows a modal dialog: Escape and the backdrop close it, Tab stays inside,
 // and focus returns to where it was. body and footer are nodes; returns { close, box }.
 // Every small dialog (one field, one choice, or one question) is 440 px wide.
-function openDialog({ title, body, footer, width = 440, onClose, labelledBy }) {
+function openDialog({ title, body, footer, width = 440, className = "", onClose, beforeClose, labelledBy }) {
   const titleId = `dialog-title-${Date.now()}`;
-  const box = h("div", { className: "dialog", tabIndex: -1, role: "dialog", "aria-modal": "true", "aria-labelledby": labelledBy || titleId, style: `width: min(${width}px, calc(100vw - 32px))` },
+  const box = h("div", { className: ["dialog", className].filter(Boolean).join(" "), tabIndex: -1, role: "dialog", "aria-modal": "true", "aria-labelledby": labelledBy || titleId, style: `width: min(${width}px, calc(100vw - 32px))` },
     h("div", { className: "dialog-head" }, h("h2", { id: titleId, className: "dialog-title" }, title)),
     h("div", { className: "dialog-body" }, body),
     footer ? h("div", { className: "dialog-foot" }, footer) : null);
   const backdrop = h("div", { className: "dialog-backdrop" }, box);
   document.body.append(backdrop);
   const release = trapFocus(box);
-  const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } };
+  const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); void attemptClose(); } };
   backdrop.addEventListener("keydown", onKey);
-  backdrop.addEventListener("pointerdown", (ev) => { if (ev.target === backdrop) close(); });
+  backdrop.addEventListener("pointerdown", (ev) => { if (ev.target === backdrop) void attemptClose(); });
   window.addEventListener("hashchange", close, { once: true }); // navigating away closes it
   let closed = false;
+  let closing = false;
   function close() {
     if (closed) return;
     closed = true;
@@ -1003,9 +1005,19 @@ function openDialog({ title, body, footer, width = 440, onClose, labelledBy }) {
     release();
     onClose?.();
   }
+  async function attemptClose() {
+    if (closed || closing) return;
+    if (!beforeClose) { close(); return; }
+    closing = true;
+    try {
+      if (await beforeClose()) close();
+    } finally {
+      closing = false;
+    }
+  }
   // Focus starts on the first visible field or the enabled primary button, else the dialog itself.
   requestAnimationFrame(() => ([...box.querySelectorAll("[autofocus], textarea, input, select, button.primary")].find((e) => e.offsetParent !== null && !e.disabled) || box).focus());
-  return { close, box };
+  return { close, attemptClose, box };
 }
 
 // confirmAction asks before a destructive step in the app's own dialog: the question is
@@ -1549,6 +1561,7 @@ const PANELS = {
     { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
     { column: ".mcp-test", prop: "--col-detail", min: 320, max: 720, edge: "left" },
   ],
+  "llm-gateway": [{ column: ".list-panel", prop: "--col-list", min: 200, max: 480 }],
   artifacts: [
     { column: ".list-panel", prop: "--col-list", min: 200, max: 480 },
     { column: ".content-panel", prop: "--col-detail", min: 320, max: 720, edge: "left" },
@@ -1781,7 +1794,11 @@ function openPopover(anchor, body, onClose) {
 
 document.addEventListener("pointerdown", (ev) => { if (!menu.contains(ev.target)) closeMenu(); }, true);
 document.addEventListener("contextmenu", closeMenu, true);
-document.addEventListener("scroll", closeMenu, true);
+document.addEventListener("scroll", (ev) => {
+  // Blurring a scrolled text field when opening a menu resets its scroll offset asynchronously.
+  if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+  closeMenu();
+}, true);
 window.addEventListener("blur", closeMenu);
 window.addEventListener("resize", closeMenu);
 window.addEventListener("hashchange", closeMenu);

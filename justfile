@@ -234,7 +234,7 @@ _reset-data deployments paths node_paths:
     restore_replicas
     trap - EXIT
 
-# Write backups/<date>-<time>.zip with the factory configuration: agents, teams, workflows, skills, policies, MCP gateway, connectors, and service config.
+# Write backups/<date>-<time>.zip with the factory configuration: agents, teams, workflows, skills, policies, LLM gateway, MCP gateway, connectors, schedules, intake triggers, and service config.
 backup-cluster-data:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -269,7 +269,7 @@ help:
     @printf "  %-38s %s\n" "just sync-seeds" "Publish optional local scratch/seeds to the cluster"
     @printf "  %-38s %s\n" "just cluster-create" "Create the empty KIND cluster"
     @printf "  %-38s %s\n" "just cluster-delete" "Delete the project cluster, keeping all data"
-    @printf "  %-38s %s\n" "just backup-cluster-data" "Zip agents, teams, workflows, skills, policies, MCP, and connectors into backups/"
+    @printf "  %-38s %s\n" "just backup-cluster-data" "Zip factory config, schedules, and intake triggers into backups/"
     @printf "  %-38s %s\n" "just restore-cluster-data" "Pick a backup from backups/ and restore it after an overwrite warning"
     @printf "  %-38s %s\n" "just cluster-clear" "Back up, then delete all run data; keep agents, workflows, skills, MCP"
     @printf "  %-38s %s\n" "just reset" "Delete workflows, artifacts, and run history, then re-init"

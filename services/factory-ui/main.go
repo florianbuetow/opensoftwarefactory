@@ -10,7 +10,7 @@
 //	                                              deletes only task files and session files)
 //	/api/agent/chat      ORCHESTRATOR_URL     /api/sessions/chat (POST only: one message of an interactive session)
 //	/api/cluster/*       the Kubernetes API, read-only, see clusterProxy
-//	/api/llm/v1/models   LLM_GATEWAY_URL      /v1/models (the model list only; the UI never calls a model)
+//	/api/llm/*           LLM_GATEWAY_URL      /*  (model list, provider discovery, and enabled model selection only)
 //	/api/tool-gateway/*  TOOL_GATEWAY_URL     /*
 //	/api/mcp-gateway/*   MCP_GATEWAY_URL      /*
 //	/git/*               GIT_HOST_URL         /*  (clone, fetch, and push)
@@ -227,14 +227,22 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 	if b.observability != nil {
 		mux.Handle("/api/observability/", observabilityHandler(b.observability))
 	}
-	// The LLM gateway is reachable for its model list alone, which the Agents page shows with
-	// each model's availability.
+	// The LLM gateway exposes only its model list, provider discovery/selection, and
+	// explicit operator test-chat endpoints to the UI; /v1/chat/completions remains closed.
 	if b.llm != "" {
 		p, err := newProxy("/api/llm", b.llm, "", logger)
 		if err != nil {
 			return nil, err
 		}
 		mux.Handle("GET /api/llm/v1/models", p)
+		mux.Handle("GET /api/llm/api/providers", p)
+		mux.Handle("GET /api/llm/api/providers/{name}/models", p)
+		mux.Handle("PUT /api/llm/api/providers/{name}/models", p)
+		mux.Handle("POST /api/llm/api/providers/{name}/chat", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), b.chatTimeout)
+			defer cancel()
+			p.ServeHTTP(w, r.WithContext(ctx))
+		}))
 	}
 	// Interactive chat goes through the orchestrator, which verifies the waiting session and
 	// supplies the pinned agent settings. A turn may make several model and tool calls.

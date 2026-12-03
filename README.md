@@ -119,7 +119,7 @@ providers:
       "qwen3:8b": "qwen3:8b"
 ```
 
-The gateway runs inside the cluster and reaches your machine as `host.lima.internal`, never as `localhost` or `127.0.0.1`. Leave out `model_discovery`; it works only with LM Studio. Under `models:`, list each model by the ID the runtime reports at `/v1/models`, and select it for the agents in the Factory UI.
+The gateway runs inside the cluster and reaches your machine as `host.lima.internal`, never as `localhost` or `127.0.0.1`. Under `models:`, list each model by the ID the runtime reports at `/v1/models`, and select it for the agents in the Factory UI.
 
 Default ports:
 

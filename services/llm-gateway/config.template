@@ -15,13 +15,12 @@ telemetry:
 blobstore_url: http://blobstore:8080
 evaluation_url: http://evaluation:8080
 
-# The factory uses only the models loaded in LM Studio on this machine.
+# The factory uses the models enabled for LM Studio on this machine.
 providers:
   - name: lm-studio
     base_url: http://host.lima.internal:1234/v1
     auth:
       type: none
     streaming: true
-    model_discovery: lm-studio # lists and routes only the LLM instances LM Studio has loaded
     models:
       qwen3.5-9b-mlx: qwen3.5-9b-mlx

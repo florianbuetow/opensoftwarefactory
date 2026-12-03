@@ -110,11 +110,27 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   const html = await text("/");
   assert.match(html, /id="tab-tools"/, "the Tools page is not in the served index.html: run just update-ui");
   assert.match(html, /src="tools\.js"/, "tools.js is not loaded by the served index.html: run just update-ui");
+  assert.match(html, /id="tab-llm-gateway"/, "the LLM Gateway page is not in the served index.html: run just update-ui");
+  assert.match(html, /src="llm-gateway\.js"/, "llm-gateway.js is not loaded by the served index.html: run just update-ui");
   assert.match(html, /id="tab-schedules"/, "the Schedules page is not in the served index.html: run just update-ui");
   assert.match(html, /src="schedules\.js"/, "schedules.js is not loaded by the served index.html: run just update-ui");
   assert.match(html, /id="tab-chats"/, "the Chats page is not in the served index.html: run just update-ui");
   assert.match(html, /src="chats\.js"/, "chats.js is not loaded by the served index.html: run just update-ui");
   const appJs = await text("/app.js");
+  assert.match(appJs, /name: "Connectors"[^\n]*pages: \[[^\]]*"llm-gateway"/, "the Connectors menu is missing llm-gateway in app.js: run just update-ui");
+  assert.match(await text("/llm-gateway.js"), /LLMGatewayLogic/, "llm-gateway.js is not served: run just update-ui");
+  const llmProviders = await call("GET", "/api/llm/api/providers");
+  assert.ok(Array.isArray(llmProviders?.providers) && llmProviders.providers.length > 0, "the LLM gateway providers endpoint returned no providers");
+  assert.ok(!JSON.stringify(llmProviders).includes("sk-or-v1"), "the LLM gateway providers endpoint must never expose tokens");
+  const firstProvider = llmProviders.providers[0].name;
+  const discovered = await call("GET", `/api/llm/api/providers/${encodeURIComponent(firstProvider)}/models`);
+  assert.ok(Array.isArray(discovered?.models), "the LLM gateway provider discovery endpoint did not return models");
+  await assert.rejects(
+    () => call("PUT", "/api/llm/api/providers/nonexistent-e2e-probe/models", JSON.stringify({ models: {} })),
+    /404/,
+    "unknown LLM provider selection update must return 404",
+  );
+  log(`llm-gateway: ${llmProviders.providers.length} providers listed and ${firstProvider} discovery answered`);
   assert.match(appJs, /name: "Automation"[^\n]*pages: \["intake", "schedules", "events"\]/, "the Automation menu is not served in app.js: run just update-ui");
   assert.match(appJs, /name: "Human"[^\n]*pages: \["decisions", "sessions", "chats"\]/, "the Human menu is not served in app.js: run just update-ui");
   assert.match(appJs, /name: "intake", title: "Triggers"/, "Triggers menu rename is not served in app.js: run just update-ui");
