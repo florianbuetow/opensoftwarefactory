@@ -16,7 +16,7 @@ import (
 func TestDiscoveryMetadataAndMerge(t *testing.T) {
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1/models":
+		case modelsPath:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{
 				"data": [
@@ -184,7 +184,7 @@ func TestProviderSelectionPersistenceAndRouting(t *testing.T) {
 	var chatModel string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1/models":
+		case modelsPath:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"data":[{"id":"m1"},{"id":"m2"}]}`)
 		case chatCompletionsPath:
@@ -270,7 +270,7 @@ func TestProviderSelectionPersistenceAndRouting(t *testing.T) {
 
 	// /v1/models now lists m2 (and other), not m1.
 	listRec := httptest.NewRecorder()
-	g.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/v1/models", http.NoBody))
+	g.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, modelsPath, http.NoBody))
 	if !strings.Contains(listRec.Body.String(), `"id":"m2"`) || strings.Contains(listRec.Body.String(), `"id":"m1"`) {
 		t.Fatalf("models after save = %s", listRec.Body.String())
 	}
@@ -293,7 +293,7 @@ func TestProviderSelectionPersistenceAndRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	restartedList := httptest.NewRecorder()
-	restarted.ServeHTTP(restartedList, httptest.NewRequest(http.MethodGet, "/v1/models", http.NoBody))
+	restarted.ServeHTTP(restartedList, httptest.NewRequest(http.MethodGet, modelsPath, http.NoBody))
 	if !strings.Contains(restartedList.Body.String(), `"id":"m2"`) || strings.Contains(restartedList.Body.String(), `"id":"m1"`) {
 		t.Fatalf("restarted models = %s", restartedList.Body.String())
 	}

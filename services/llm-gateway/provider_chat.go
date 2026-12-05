@@ -108,18 +108,18 @@ func decodeProviderChatRequest(r *http.Request) (providerChatRequest, error) {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		return req, fmt.Errorf("Invalid JSON request")
+		return req, fmt.Errorf("invalid JSON request")
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		return req, fmt.Errorf("Expected one JSON object")
+		return req, fmt.Errorf("expected one JSON object")
 	}
 	req.Model = strings.TrimSpace(req.Model)
 	if req.Model == "" || strings.ContainsAny(req.Model, "\r\n") {
-		return req, fmt.Errorf("A model is required")
+		return req, fmt.Errorf("a model is required")
 	}
 	if len(req.Messages) == 0 {
-		return req, fmt.Errorf("At least one message is required")
+		return req, fmt.Errorf("at least one message is required")
 	}
 	for i := range req.Messages {
 		msg := &req.Messages[i]
@@ -127,10 +127,10 @@ func decodeProviderChatRequest(r *http.Request) (providerChatRequest, error) {
 		switch msg.Role {
 		case "system", "user", "assistant":
 		default:
-			return req, fmt.Errorf("Unsupported message role")
+			return req, fmt.Errorf("unsupported message role")
 		}
 		if strings.TrimSpace(msg.Content) == "" {
-			return req, fmt.Errorf("Messages cannot be empty")
+			return req, fmt.Errorf("messages cannot be empty")
 		}
 	}
 	return req, nil

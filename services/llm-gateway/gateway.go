@@ -26,6 +26,7 @@ import (
 const (
 	jsonNull            = "null"
 	chatCompletionsPath = "/v1/chat/completions"
+	modelsPath          = "/v1/models"
 )
 
 // Gateway routes model requests to providers and records their usage.
@@ -252,7 +253,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		body = bytes.NewReader(encoded)
 		path = "/chat/completions"
-	case r.URL.Path == "/v1/models":
+	case r.URL.Path == modelsPath:
 		operation = "models.list"
 		span.SetName(operation)
 		if r.Method != http.MethodGet {
