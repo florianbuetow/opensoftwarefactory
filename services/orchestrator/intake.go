@@ -141,66 +141,64 @@ func (s *server) startIntakeRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON: %w", err))
 		return
 	}
+	res, status, err := s.acceptIntakeRun(r.Context(), &req)
+	if err != nil {
+		s.fail(w, status, err)
+		return
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *server) acceptIntakeRun(ctx context.Context, req *intakeRunRequest) (intakeRunResult, int, error) {
 	req.BindingID, req.EventID, req.Workflow, req.BindingRevision = strings.TrimSpace(req.BindingID), strings.TrimSpace(req.EventID), strings.TrimSpace(req.Workflow), strings.TrimSpace(req.BindingRevision)
 	if req.BindingID == "" || req.EventID == "" || req.Workflow == "" || req.BindingRevision == "" || req.WorkflowVersion < 1 {
-		s.fail(w, http.StatusUnprocessableEntity, errors.New("binding_id, event_id, binding_revision, workflow, and a positive workflow_version are required"))
-		return
+		return intakeRunResult{}, http.StatusUnprocessableEntity, errors.New("binding_id, event_id, binding_revision, workflow, and a positive workflow_version are required")
 	}
 	cfg, err := s.config()
 	if err != nil {
-		s.fail(w, http.StatusInternalServerError, err)
-		return
+		return intakeRunResult{}, http.StatusInternalServerError, err
 	}
 	def, ok := cfg.find(req.Workflow, req.WorkflowVersion)
 	if !ok {
-		s.fail(w, http.StatusNotFound, errors.New("pinned workflow version not found"))
-		return
+		return intakeRunResult{}, http.StatusNotFound, errors.New("pinned workflow version not found")
 	}
-	hash, err := canonicalIntakeHash(&req, &def)
+	hash, err := canonicalIntakeHash(req, &def)
 	if err != nil {
-		s.fail(w, http.StatusUnprocessableEntity, err)
-		return
+		return intakeRunResult{}, http.StatusUnprocessableEntity, err
 	}
 	starter, ok := s.runner.(intakeStarter)
 	if !ok {
-		s.fail(w, http.StatusServiceUnavailable, errors.New("intake submission is unavailable"))
-		return
+		return intakeRunResult{}, http.StatusServiceUnavailable, errors.New("intake submission is unavailable")
 	}
 	claims, ok := s.blobs.(intakeClaimStore)
 	if !ok {
-		s.fail(w, http.StatusServiceUnavailable, errors.New("intake submission is unavailable: the artifact store has no create-only write"))
-		return
+		return intakeRunResult{}, http.StatusServiceUnavailable, errors.New("intake submission is unavailable: the artifact store has no create-only write")
 	}
-	traceID, claimed, err := s.claimIntakeRun(r.Context(), claims, &req, hash)
+	traceID, claimed, err := s.claimIntakeRun(ctx, claims, req, hash)
 	if err != nil {
 		if errors.Is(err, errIntakeConflict) {
-			s.fail(w, http.StatusPreconditionFailed, err)
-		} else {
-			s.fail(w, http.StatusServiceUnavailable, err)
+			return intakeRunResult{}, http.StatusPreconditionFailed, err
 		}
-		return
+		return intakeRunResult{}, http.StatusServiceUnavailable, err
 	}
 	if claimed {
 		// The run of an earlier claim that left its receipt did start: it is named again and
 		// nothing is started, whether it still runs, has ended, or was removed.
-		receipt, started, receiptErr := s.startedIntakeRun(r.Context(), traceID)
+		receipt, started, receiptErr := s.startedIntakeRun(ctx, traceID)
 		if receiptErr != nil {
-			s.fail(w, http.StatusServiceUnavailable, receiptErr)
-			return
+			return intakeRunResult{}, http.StatusServiceUnavailable, receiptErr
 		}
 		if started {
 			if receipt.AcceptanceHash != hash || receipt.BindingID != req.BindingID || receipt.EventID != req.EventID {
-				s.fail(w, http.StatusPreconditionFailed, errIntakeConflict)
-				return
+				return intakeRunResult{}, http.StatusPreconditionFailed, errIntakeConflict
 			}
-			writeJSON(w, http.StatusAccepted, intakeRunResult{TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), ExecutionID: receipt.ExecutionID, Reused: true})
-			return
+			return intakeRunResult{TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), ExecutionID: receipt.ExecutionID, Reused: true}, http.StatusAccepted, nil
 		}
 	}
 	// A new claim starts its run here. An earlier claim without a receipt does too: the
 	// orchestrator stopped between claiming and starting, or the run has started and not
 	// yet written its receipt, which StartIntake answers as reused.
-	runCtx, span := startRunSpan(r.Context(), "orchestrator.start_intake_run", traceID, def.Name)
+	runCtx, span := startRunSpan(ctx, "orchestrator.start_intake_run", traceID, def.Name)
 	defer span.End()
 	in := &pipeline.Input{
 		TraceID: traceID, Definition: def, Prefix: pipeline.RunPrefix(traceID),
@@ -211,16 +209,13 @@ func (s *server) startIntakeRun(w http.ResponseWriter, r *http.Request) {
 	executionID, reused, err := starter.StartIntake(runCtx, in, hash)
 	if err != nil {
 		if errors.Is(err, errIntakeConflict) {
-			s.fail(w, http.StatusPreconditionFailed, err)
-		} else {
-			s.fail(w, http.StatusServiceUnavailable, err)
+			return intakeRunResult{}, http.StatusPreconditionFailed, err
 		}
-		return
+		return intakeRunResult{}, http.StatusServiceUnavailable, err
 	}
 	if s.events != nil {
 		if err = s.events.acceptExecution(runCtx, &knownOpenExecution{WorkflowID: traceID, ExecutionID: executionID, TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), AcceptedAt: time.Now().UTC()}); err != nil {
-			s.fail(w, http.StatusServiceUnavailable, fmt.Errorf("recording accepted intake obligation: %w", err))
-			return
+			return intakeRunResult{}, http.StatusServiceUnavailable, fmt.Errorf("recording accepted intake obligation: %w", err)
 		}
 	}
 	if !reused {
@@ -229,7 +224,7 @@ func (s *server) startIntakeRun(w http.ResponseWriter, r *http.Request) {
 			Started: time.Now().UTC(), StartedBy: "intake", InputArtifact: pipeline.ArtifactID(pipeline.RunPrefix(traceID), pipeline.InputSource),
 		})
 	}
-	writeJSON(w, http.StatusAccepted, intakeRunResult{TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), ExecutionID: executionID, Reused: reused})
+	return intakeRunResult{TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def), ExecutionID: executionID, Reused: reused}, http.StatusAccepted, nil
 }
 
 var errIntakeConflict = errors.New("this binding and event already claimed a run with a different payload")

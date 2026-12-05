@@ -18,6 +18,7 @@ function factory({ failOneStep = false, deleteFails = false } = {}) {
       { name: "test/persistent-shutdown" },
       { name: "test/github-issue-to-pr" },
       { name: "test/github-pr-review" },
+      { name: "test/devpod-timeout" },
       { name: "default/workflow-1" },
     ] };
     const start = /^\/api\/orchestrator\/workflows\/(.+)\/runs$/.exec(route);
@@ -40,11 +41,13 @@ function factory({ failOneStep = false, deleteFails = false } = {}) {
       if (shutdowns.get(status[1]) === "forced") return { status: "Cancelled" };
       if (shutdowns.get(status[1]) === "cooperative") return { status: "Completed" };
       if (workflow === "test/team-turn-timeout") return { status: "Failed" };
-      const completed = ["test/one-step", "test/github-issue-to-pr", "test/github-pr-review"].includes(workflow);
+      const completed = ["test/one-step", "test/github-issue-to-pr", "test/github-pr-review", "test/devpod-timeout"].includes(workflow);
       return { status: completed ? (failOneStep ? "Failed" : "Completed") : "Running" };
     }
     if (method === "DELETE" && status) { if (!deleteFails) runs.delete(status[1]); return null; }
     if (route === "/api/orchestrator/sessions") return { sessions: [...runs].filter(([, w]) => w === "test/waits-for-person").map(([t]) => ({ session: `user-sessions/${t}/talk` })) };
+    if (route === "/api/blobs/blobs/runs/t8/pod") return { pod: "pod-timeout-1" };
+    if (route === "/api/connectors/devpods") return [];
     if (route === "/api/blobs/list/runs") return { directories: [...runs.keys()] };
     const record = /^\/api\/blobs\/blobs\/runs\/(.+)\/run\.json$/.exec(route);
     if (record) return { workflow: runs.get(record[1]) };
@@ -66,6 +69,22 @@ function factory({ failOneStep = false, deleteFails = false } = {}) {
       return { runs: [{ trace_id: trace, status: failOneStep ? "Failed" : "Completed" }] };
     }
     if (method === "DELETE" && route === "/api/orchestrator/schedules/sched-1") return null;
+    if (method === "DELETE" && route === "/api/integrations/instances/e2e-slack-intake") return null;
+    if (method === "POST" && route === "/api/integrations/instances") return { id: "e2e-slack-intake", revision: "r1" };
+    if (method === "POST" && route === "/api/orchestrator/intake/bindings") return { id: "bind-slack-1", revision: "r1" };
+    if (method === "DELETE" && route === "/api/orchestrator/intake/bindings/bind-slack-1") return null;
+    if (method === "POST" && route === "/api/integrations/instances/e2e-slack-intake/webhook") {
+      const trace = `t${++next}`;
+      runs.set(trace, "test/one-step");
+      return { accepted: 1 };
+    }
+    if (method === "GET" && route.startsWith("/api/blobs/blobs/intake-claims/")) {
+      const trace = [...runs.entries()].filter(([, w]) => w === "test/one-step").pop()?.[0] || "t1";
+      return { trace_id: trace };
+    }
+    if (method === "GET" && /^\/api\/blobs\/blobs\/runs\/.+\/input$/.test(route)) {
+      return { kind: "slack", instance_id: "e2e-slack-intake", target: { channel_or_chat: "C_E2E" } };
+    }
     throw new Error(`unexpected ${method} ${route}`);
   };
   return { call, calls, runs };
@@ -86,6 +105,10 @@ test("the live check runs only the test workflows and leaves no test run behind"
     "POST /api/orchestrator/schedules/sched-1/run",
     "POST /api/orchestrator/intake/runs",
     "POST /api/orchestrator/intake/runs",
+    "POST /api/orchestrator/workflows/test%2Fdevpod-timeout/runs",
+    "POST /api/integrations/instances",
+    "POST /api/orchestrator/intake/bindings",
+    "POST /api/integrations/instances/e2e-slack-intake/webhook",
   ]);
   assert.deepEqual([...f.runs.keys()], ["theirs"], "its own runs and the stray test run are gone; the operator's run stays");
   assert.ok(!f.calls.some((c) => c.startsWith("POST ") && c.includes("default")), "it never starts another workflow");
@@ -115,6 +138,7 @@ test("preflight fails unless the factory is fully up, naming what is missing", a
       { name: "test/persistent-shutdown" },
       { name: "test/github-issue-to-pr" },
       { name: "test/github-pr-review" },
+      { name: "test/devpod-timeout" },
     ] };
     throw new Error(`unexpected ${method} ${route}`);
   };
@@ -122,5 +146,5 @@ test("preflight fails unless the factory is fully up, naming what is missing", a
   await assert.rejects(preflight({ call: up({ "/healthz": new Error("fetch failed") }) }), /does not answer \(fetch failed\): start the factory with just start/);
   await assert.rejects(preflight({ call: up({ "/api/cluster/deployments": { items: [] } }) }), /reports no deployments/);
   await assert.rejects(preflight({ call: up({ "/api/cluster/deployments": { items: [{ metadata: { name: "agent" }, spec: { replicas: 1 }, status: {} }] } }) }), /not fully up; not ready: agent \(0\/1\)/);
-  await assert.rejects(preflight({ call: up({ "/api/orchestrator/workflows": { workflows: [{ name: "test/one-step" }] } }) }), /fixtures are not published \(test\/waits-for-person, test\/team-turn-timeout, test\/persistent-shutdown, test\/github-issue-to-pr, test\/github-pr-review\): run just deploy/);
+  await assert.rejects(preflight({ call: up({ "/api/orchestrator/workflows": { workflows: [{ name: "test/one-step" }] } }) }), /fixtures are not published \(test\/waits-for-person, test\/team-turn-timeout, test\/persistent-shutdown, test\/github-issue-to-pr, test\/github-pr-review, test\/devpod-timeout\): run just deploy/);
 });

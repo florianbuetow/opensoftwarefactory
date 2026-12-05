@@ -41,6 +41,20 @@ spec:
               value: nats://jetstream:4222
             - name: NATS_STREAM
               value: FACTORY_WORKFLOW_EVENTS
+            - name: GITHUB_NATS_STREAM
+              value: GITHUB_EVENTS
+            - name: INTEGRATION_NATS_STREAM
+              value: INTEGRATION_EVENTS
+            - name: NATS_INTAKE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: factory-events-consumer
+                  key: NATS_USER
+            - name: NATS_INTAKE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: factory-events-consumer
+                  key: NATS_PASSWORD
             - name: TEMPORAL_ADDRESS
               value: temporal:7233
             - name: TEMPORAL_NAMESPACE

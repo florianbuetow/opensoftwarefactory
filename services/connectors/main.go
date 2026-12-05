@@ -70,7 +70,6 @@ type service struct {
 	podURL            func(ip string, port int) string
 	resolve           func(host string) ([]string, error)
 	now               func() time.Time
-	intakeStatus      map[string]bindingStatus       // guarded by intakeMu
 	viewers           map[string]*viewerSession      // guarded by viewerMu
 	pods              map[string]*devPod             // guarded by mu
 	conns             map[string]podConn             // guarded by mu
@@ -85,17 +84,14 @@ type service struct {
 	gitHostURL        string
 	eventStream       string
 	githubEventStream string
-	orchestratorURL   string
 	blobs             blobClient
 	cfg               config
 
-	githubMu  sync.Mutex
-	intakeMu  sync.Mutex
-	bindingMu sync.Mutex
-	viewerMu  sync.Mutex
-	mu        sync.Mutex // guards loaded, pods, conns and commands; held while a pod record is saved
-	createMu  sync.Mutex // one creation decides at a time whether a named pod exists
-	loaded    bool       // guarded by mu
+	githubMu sync.Mutex
+	viewerMu sync.Mutex
+	mu       sync.Mutex // guards loaded, pods, conns and commands; held while a pod record is saved
+	createMu sync.Mutex // one creation decides at a time whether a named pod exists
+	loaded   bool       // guarded by mu
 }
 
 func main() {
@@ -131,7 +127,7 @@ func run() error {
 	cfg := configFromEnv(&runtimeConfig)
 	var (
 		kubeAPIURL, kubeTokenFile, blobstoreURL, registryURL, skillRegistryURL string
-		githubAPI, githubWebURL, githubMCPURL, gitHostURL, orchestratorURL     string
+		githubAPI, githubWebURL, githubMCPURL, gitHostURL                      string
 		eventStream, githubEventStream, natsURL, seedFile, listenAddr          string
 	)
 	if loadErr := loadRequiredEnv([]envBinding{
@@ -148,7 +144,6 @@ func run() error {
 		{&githubWebURL, "GITHUB_WEB_URL"},
 		{&githubMCPURL, "GITHUB_MCP_URL"},
 		{&gitHostURL, "GIT_HOST_URL"},
-		{&orchestratorURL, "ORCHESTRATOR_URL"},
 		{&eventStream, "NATS_STREAM"},
 		{&githubEventStream, "GITHUB_NATS_STREAM"},
 		{&natsURL, "NATS_URL"},
@@ -171,7 +166,6 @@ func run() error {
 	s.githubGitBase = strings.TrimRight(os.Getenv("GITHUB_GIT_BASE_URL"), "/")
 	s.githubMCPURL = githubMCPURL
 	s.gitHostURL = strings.TrimRight(gitHostURL, "/")
-	s.orchestratorURL = strings.TrimRight(orchestratorURL, "/")
 	s.eventStream = eventStream
 	s.githubEventStream = githubEventStream
 	app, err := loadGitHubAppFromEnv(s.githubAPI, client, s.now, cfg.githubTokenRefreshSkew)
@@ -208,7 +202,6 @@ func run() error {
 
 	go s.loadUntilDone(ctx)
 	go s.sweepLoop(ctx)
-	go s.runIntake(ctx)
 	go s.runGitHubPoller(ctx)
 	go s.runViewerCleanup(ctx)
 	if len(seedRepositories) > 0 {
@@ -272,7 +265,6 @@ func newService(cfg *config, log *slog.Logger, client *http.Client, kube cluster
 		pods:              map[string]*devPod{},
 		conns:             map[string]podConn{},
 		commands:          map[string]cachedCommands{},
-		intakeStatus:      map[string]bindingStatus{},
 		viewers:           map[string]*viewerSession{},
 		githubIntents:     map[string]githubInstallIntent{},
 		githubWebURL:      "https://github.com",
@@ -385,12 +377,6 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("POST /api/skills/tool", s.skillTool)
 	mux.HandleFunc("GET /api/devpods/{id}/publish-requests", s.listPublishRequests)
 	mux.HandleFunc("POST /api/devpods/{id}/publish-requests/{n}/decision", s.decidePublishRequest)
-	mux.HandleFunc("GET /api/intake/bindings", s.listIntakeBindings)
-	mux.HandleFunc("POST /api/intake/bindings", s.postIntakeBinding)
-	mux.HandleFunc("GET /api/intake/bindings/{id}", s.getIntakeBinding)
-	mux.HandleFunc("PUT /api/intake/bindings/{id}", s.putIntakeBinding)
-	mux.HandleFunc("DELETE /api/intake/bindings/{id}", s.deleteIntakeBinding)
-	mux.HandleFunc("GET /api/intake/bindings/{id}/status", s.intakeBindingStatus)
 	mux.HandleFunc("POST /api/events/sessions", s.createEventSession)
 	mux.HandleFunc("GET /api/events/sessions/{id}", s.fetchEventSession)
 	mux.HandleFunc("DELETE /api/events/sessions/{id}", s.deleteEventSession)

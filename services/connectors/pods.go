@@ -19,6 +19,7 @@ const (
 	stateNew        = "creating"
 	stateReady      = "ready"
 	authorEmail     = "agent@opensoftwarefactory.local"
+	phaseCreating   = "Creating"
 	phaseUnknown    = "Unknown"       // the phase of a pod the cluster did not tell
 	opPath          = "/op"           // the tool server's operations
 	skillScriptPath = "/skill-script" // the tool server's skill scripts
@@ -278,13 +279,13 @@ func (s *service) getDevPodConfig(w http.ResponseWriter, _ *http.Request) {
 func phaseOf(p *devPod, info podInfo, found bool) string {
 	switch {
 	case !found && p.State == stateNew:
-		return "Creating"
+		return phaseCreating
 	case !found:
 		return "Missing"
 	case info.Deleting:
 		return "Terminating"
 	case p.State == stateNew:
-		return "Creating"
+		return phaseCreating
 	case info.Phase == "":
 		return phaseUnknown
 	}

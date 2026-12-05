@@ -1,0 +1,115 @@
+package main
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+import (
+	"opensoftwarefactory/integrations/internal/config"
+	"opensoftwarefactory/integrations/internal/oauth"
+	"opensoftwarefactory/integrations/internal/transport"
+)
+
+func TestRegisterProvidersAndEnvHelpers(t *testing.T) {
+	cfg := config.Config{
+		LinearAPIURL:        "https://api.linear.app/graphql",
+		LinearMCPURL:        "https://mcp.linear.app/mcp",
+		AtlassianMCPURL:     "http://mcp-atlassian:9000/mcp",
+		SlackAPIURL:         "https://slack.com/api",
+		SlackMCPURL:         "https://mcp.slack.com/mcp",
+		DiscordAPIURL:       "https://discord.com/api/v10",
+		DiscordGatewayURL:   "wss://gateway.discord.gg/?v=10&encoding=json",
+		TelegramAPIURL:      "https://api.telegram.org",
+		TwitchAPIURL:        "https://api.twitch.tv/helix",
+		TwitchTokenURL:      "https://id.twitch.tv/oauth2/token",
+		TwitchEventSubURL:   "wss://eventsub.wss.twitch.tv/ws",
+		MentionHandle:       "@factory",
+		DefaultPollInterval: time.Minute,
+		DefaultCooldown:     15 * time.Second,
+	}
+	tc := transport.NewClient(nil, time.Second, 1<<20)
+	oauthMgr := oauth.NewManager(nil, func(id string) string { return id }, time.Minute)
+	reg := registerProviders(&cfg, tc, oauthMgr)
+	meta := reg.Metadata()
+	if len(meta) != 7 {
+		t.Fatalf("expected 7 registered providers, got %d", len(meta))
+	}
+	for _, kind := range []string{"linear", "jira", "confluence", "slack", "telegram", "discord", "twitch"} {
+		if _, ok := reg.Get(kind); !ok {
+			t.Fatalf("missing provider %q", kind)
+		}
+	}
+
+	shut, err := initTelemetry(t.Context())
+	if err != nil {
+		t.Fatalf("initTelemetry err=%v", err)
+	}
+	_ = shut(t.Context())
+
+	t.Setenv("TEST_REQ_ENV", "value")
+	if v, envErr := requiredEnv("TEST_REQ_ENV"); envErr != nil || v != "value" {
+		t.Fatalf("requiredEnv=%q err=%v", v, envErr)
+	}
+	t.Setenv("TEST_REQ_MISSING", "")
+	if _, missErr := requiredEnv("TEST_REQ_MISSING"); missErr == nil {
+		t.Fatal("expected missing env error")
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
+	shutOTLP, err := initTelemetry(t.Context())
+	if err != nil {
+		t.Fatalf("initTelemetry otlp err=%v", err)
+	}
+	_ = shutOTLP(t.Context())
+
+	// run() fails fast on missing env or bad config or unreachable NATS.
+	t.Setenv("INTEGRATIONS_CONFIG", "")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("expected run error without INTEGRATIONS_CONFIG")
+	}
+	cfgPath := filepath.Join(t.TempDir(), "cfg.yaml")
+	_ = os.WriteFile(cfgPath, []byte(`listen_addr: ":0"
+blobstore_url: "http://127.0.0.1:1"
+nats_url: "nats://127.0.0.1:1"
+integration_stream: "INTEGRATION_EVENTS"
+kube_api_url: "https://127.0.0.1:1"
+kube_token_file: "/tmp/absent"
+pod_namespace: "osf"
+linear_mcp_url: "https://mcp.linear.app/mcp"
+linear_api_url: "https://api.linear.app/graphql"
+atlassian_mcp_url: "http://mcp-atlassian:9000/mcp"
+slack_mcp_url: "https://mcp.slack.com/mcp"
+slack_api_url: "https://slack.com/api"
+discord_api_url: "https://discord.com/api/v10"
+discord_gateway_url: "wss://gateway.discord.gg/?v=10&encoding=json"
+telegram_api_url: "https://api.telegram.org"
+twitch_api_url: "https://api.twitch.tv/helix"
+twitch_token_url: "https://id.twitch.tv/oauth2/token"
+twitch_eventsub_url: "wss://eventsub.wss.twitch.tv/ws"
+mention_handle: "@factory"
+api_timeout_seconds: 5
+max_body_bytes: 1024
+max_response_bytes: 1024
+max_mcp_body_bytes: 1024
+max_webhook_body_bytes: 1024
+default_poll_interval_seconds: 60
+sync_lookback_seconds: 60
+reconnect_base_seconds: 1
+reconnect_max_seconds: 5
+token_refresh_skew_seconds: 30
+default_cooldown_seconds: 10
+`), 0o600)
+	t.Setenv("INTEGRATIONS_CONFIG", cfgPath)
+	t.Setenv("NATS_INTEGRATIONS_USER", "")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("expected run error without NATS user")
+	}
+	t.Setenv("NATS_INTEGRATIONS_USER", "u")
+	t.Setenv("NATS_INTEGRATIONS_PASSWORD", "p")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("expected NATS connect error")
+	}
+}

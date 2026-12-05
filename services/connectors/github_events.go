@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,21 +19,7 @@ import (
 
 const githubSyncPrefix = "github-sync"
 
-var (
-	githubEventNamespace      = uuid.MustParse("8b9c232d-4a59-4e11-8e23-1d8a7e5c9012")
-	supportedGitHubEventTypes = map[string]bool{
-		"mention.factory":     true,
-		"issue.opened":        true,
-		"issue.labeled":       true,
-		"comment.created":     true,
-		"pr.opened":           true,
-		"pr.synchronized":     true,
-		"pr.review_requested": true,
-		"pr.merged":           true,
-		"push":                true,
-		"check_run.completed": true,
-	}
-)
+var githubEventNamespace = uuid.MustParse("8b9c232d-4a59-4e11-8e23-1d8a7e5c9012")
 
 type githubEvent struct {
 	OccurredAt     time.Time `json:"occurred_at"`
@@ -140,67 +125,6 @@ func (s *service) publishGitHubEvent(ctx context.Context, ev *githubEvent) error
 	}
 	_, err = s.js.Publish(ctx, githubEventSubject(ev.Repository, ev.Type), payload, jetstream.WithMsgID(ev.ID))
 	return err
-}
-
-func githubBindingMatches(binding *IntakeBinding, ev *githubEvent) bool {
-	if binding == nil || binding.Source != kindGitHub || binding.GitHub == nil || ev.SchemaVersion != 1 {
-		return false
-	}
-	filter := binding.GitHub
-	if !slices.Contains(filter.Repositories, ev.Repository) {
-		return false
-	}
-	if !slices.Contains(filter.EventTypes, ev.Type) {
-		return false
-	}
-	ignoreBots := filter.IgnoreBots == nil || *filter.IgnoreBots
-	if ignoreBots && (ev.ActorType == "Bot" || strings.HasSuffix(strings.ToLower(ev.Actor), "[bot]")) {
-		return false
-	}
-	ignoreDrafts := filter.IgnoreDrafts == nil || *filter.IgnoreDrafts
-	if ignoreDrafts && ev.Draft {
-		return false
-	}
-	if len(filter.Labels) > 0 && !anyFoldMatch(filter.Labels, ev.Labels) {
-		return false
-	}
-	if len(filter.Branches) > 0 && !githubBranchMatches(filter.Branches, ev) {
-		return false
-	}
-	if ev.Type == "mention.factory" && strings.TrimSpace(filter.MentionHandle) != "" {
-		if !containsMentionHandle(ev.Title+"\n"+ev.Body, filter.MentionHandle) {
-			return false
-		}
-	}
-	return true
-}
-
-func anyFoldMatch(want, have []string) bool {
-	for _, w := range want {
-		for _, h := range have {
-			if strings.EqualFold(strings.TrimSpace(w), strings.TrimSpace(h)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func githubBranchMatches(branches []string, ev *githubEvent) bool {
-	candidates := []string{ev.BaseBranch, ev.SourceBranch, ev.HeadBranch}
-	hasBranch := false
-	for _, c := range candidates {
-		if c != "" {
-			hasBranch = true
-			if slices.Contains(branches, c) {
-				return true
-			}
-		}
-	}
-	if !hasBranch && ev.DefaultBranch != "" {
-		return slices.Contains(branches, ev.DefaultBranch)
-	}
-	return false
 }
 
 func containsMentionHandle(text, handle string) bool {

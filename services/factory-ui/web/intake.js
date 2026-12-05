@@ -14,18 +14,32 @@ const IntakeLogic = (() => {
     ["pr.review_requested", "PR review requested"], ["pr.merged", "PR merged"], ["push", "Push"],
     ["check_run.completed", "Check run completed"],
   ];
+  const INTEGRATION_EVENTS = {
+    linear: ["issue.created", "issue.updated", "comment.created", "mention"],
+    jira: ["issue.created", "issue.updated", "comment.created", "mention"],
+    confluence: ["page.created", "page.updated", "comment.created", "mention"],
+    slack: ["mention", "message", "reaction_added"],
+    telegram: ["message", "command", "mention", "channel_post"],
+    discord: ["mention", "message", "thread_message"],
+    twitch: ["chat.command", "chat.mention", "chat.message"],
+  };
   const SOURCES = [
     { id: "factory", name: "Factory events", tip: "Runs of the factory's workflows, as they end", available: true },
     { id: "github", name: "GitHub events", tip: "Issues, pull requests, mentions, pushes, and checks from connected repositories", available: true },
-    { id: "slack", name: "Slack", tip: "Not available yet", available: false },
-    { id: "linear", name: "Linear", tip: "Not available yet", available: false },
-    { id: "jira", name: "Jira", tip: "Not available yet", available: false },
+    { id: "linear", name: "Linear", tip: "Issues, comments, and @mentions from connected Linear instances", available: true },
+    { id: "jira", name: "Jira", tip: "Issues, comments, and @mentions from connected Jira instances", available: true },
+    { id: "confluence", name: "Confluence", tip: "Pages, comments, and @mentions from connected Confluence instances", available: true },
+    { id: "slack", name: "Slack", tip: "Messages, @mentions, and reactions from connected Slack workspaces", available: true },
+    { id: "telegram", name: "Telegram", tip: "Messages, commands, and group posts from connected Telegram bots", available: true },
+    { id: "discord", name: "Discord", tip: "Messages, threads, and @mentions from connected Discord servers", available: true },
+    { id: "twitch", name: "Twitch Chat", tip: "Chat commands and @mentions from connected Twitch channels", available: true },
   ];
+  const isIntegrationSource = (source) => Object.prototype.hasOwnProperty.call(INTEGRATION_EVENTS, source);
   const sourceName = (id) => SOURCES.find((s) => s.id === id)?.name || String(id || "");
   const list = (value) => (Array.isArray(value) ? value.filter((x) => typeof x === "string" && x) : []);
   const csv = (value) => String(value || "").split(",").map((x) => x.trim()).filter(Boolean);
 
-  // triggers reads GET /api/connectors/intake/bindings: an array (or { bindings: [...] }) of
+  // triggers reads GET /api/orchestrator/intake/bindings: an array (or { bindings: [...] }) of
   //   { id, name, source, workflow, workflow_version, source_workflows, outcomes, enabled, revision }
   // Sorted by name.
   function triggers(answer) {
@@ -53,6 +67,13 @@ const IntakeLogic = (() => {
     ghLabels: list(t.github?.labels).join(", "), ghBranches: list(t.github?.branches).join(", "),
     ghMention: typeof t.github?.mention_handle === "string" ? t.github.mention_handle : "",
     ghIgnoreBots: t.github?.ignore_bots !== false, ghIgnoreDrafts: t.github?.ignore_drafts !== false,
+    intInstances: list(t.integration?.instances), intEvents: list(t.integration?.event_types),
+    intScopes: list(t.integration?.scopes).join(", "), intLabels: list(t.integration?.labels).join(", "),
+    intStates: list(t.integration?.states).join(", "),
+    intMention: typeof t.integration?.mention_handle === "string" ? t.integration.mention_handle : "",
+    intPrefix: typeof t.integration?.command_prefix === "string" ? t.integration.command_prefix : "",
+    intRoles: list(t.integration?.allowed_roles).join(", "),
+    intIgnoreBots: t.integration?.ignore_bots !== false,
   });
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -63,6 +84,9 @@ const IntakeLogic = (() => {
     if (source === "github") {
       if (!d.ghRepos.length) out.push("Choose a GitHub repository.");
       if (!d.ghEvents.length) out.push("Choose a GitHub event.");
+    } else if (isIntegrationSource(source)) {
+      if (!d.intInstances.length) out.push(`Choose a ${sourceName(source)} connector instance.`);
+      if (!d.intEvents.length) out.push(`Choose a ${sourceName(source)} event.`);
     } else {
       if (!d.sources.length) out.push("Choose a source workflow.");
       if (!d.outcomes.length) out.push("Choose an outcome.");
@@ -71,7 +95,7 @@ const IntakeLogic = (() => {
     return out;
   }
 
-  // body is what PUT /api/connectors/intake/bindings/<id> takes.
+  // body is what PUT /api/orchestrator/intake/bindings/<id> takes.
   function body(t, d) {
     const source = t.source || "factory";
     if (source === "github") {
@@ -84,6 +108,20 @@ const IntakeLogic = (() => {
       if (branches.length) gh.branches = branches;
       if (mention) gh.mention_handle = mention;
       return { ...t, name: d.name.trim(), source, workflow: d.workflow, workflow_version: d.version, github: gh, enabled: d.enabled };
+    }
+    if (isIntegrationSource(source)) {
+      const integration = {
+        instances: d.intInstances, event_types: d.intEvents, ignore_bots: !!d.intIgnoreBots,
+      };
+      const scopes = csv(d.intScopes), labels = csv(d.intLabels), states = csv(d.intStates), roles = csv(d.intRoles);
+      const mention = String(d.intMention || "").trim(), prefix = String(d.intPrefix || "").trim();
+      if (scopes.length) integration.scopes = scopes;
+      if (labels.length) integration.labels = labels;
+      if (states.length) integration.states = states;
+      if (mention) integration.mention_handle = mention;
+      if (prefix) integration.command_prefix = prefix;
+      if (roles.length) integration.allowed_roles = roles;
+      return { ...t, name: d.name.trim(), source, workflow: d.workflow, workflow_version: d.version, integration, enabled: d.enabled };
     }
     return {
       ...t, name: d.name.trim(), source, workflow: d.workflow, workflow_version: d.version,
@@ -106,19 +144,19 @@ const IntakeLogic = (() => {
     return { pending: pending ? `${pending} event${pending === 1 ? "" : "s"} waiting` : "", accepted, error: status.last_error || "" };
   }
 
-  return { OUTCOMES, GITHUB_EVENTS, SOURCES, sourceName, triggers, workflows, draft, same, problems, body, chosen, statusParts };
+  return { OUTCOMES, GITHUB_EVENTS, INTEGRATION_EVENTS, isIntegrationSource, SOURCES, sourceName, triggers, workflows, draft, same, problems, body, chosen, statusParts };
 })();
 
 // ---- Intake page ----
 
 (() => {
-  const API = "/api/connectors/intake/bindings";
+  const API = "/api/orchestrator/intake/bindings";
   const L = IntakeLogic;
   const enc = encodeURIComponent;
   const SELECTED_KEY = "factory.intake.selected";
   // current is the trigger being edited (a stored one, or a new one without a revision);
   // form is its draft and stored is what the draft started from.
-  const state = { items: [], flows: [], repos: [], current: null, form: null, stored: null, status: null, loaded: false, error: "", active: false, request: 0, saving: false, problems: [] };
+  const state = { items: [], flows: [], repos: [], instances: [], current: null, form: null, stored: null, status: null, loaded: false, error: "", active: false, request: 0, saving: false, problems: [] };
   const rows = $("intake-list"), main = $("intake-main");
 
   const nameOf = (t) => t.name || "New trigger";
@@ -213,6 +251,26 @@ const IntakeLogic = (() => {
     name.style.minWidth = "200px";
     name.oninput = () => { d.name = name.value; fitWidth(name); sync(); };
     const isGitHub = (t.source || "factory") === "github";
+    const src = t.source || "factory";
+    const isInt = L.isIntegrationSource(src);
+    const kindInstances = state.instances.filter((x) => x.kind === src);
+    const intInstanceLabel = (id) => { const found = kindInstances.find((x) => x.id === id); return found ? `${found.name} (${id})` : id; };
+    const intInstances = picker("intake-int-instances", d.intInstances, kindInstances.map((x) => x.id), intInstanceLabel, "instances", "No instances", (next) => { d.intInstances = next; });
+    const intEvents = picker("intake-int-events", d.intEvents, L.INTEGRATION_EVENTS[src] || [], (v) => v, "events", "No events", (next) => { d.intEvents = next; });
+    const intScopes = h("input", { id: "intake-int-scopes", value: d.intScopes, placeholder: "Any scope (comma-separated)" });
+    intScopes.oninput = () => { d.intScopes = intScopes.value; sync(); };
+    const intLabels = h("input", { id: "intake-int-labels", value: d.intLabels, placeholder: "Any labels (comma-separated)" });
+    intLabels.oninput = () => { d.intLabels = intLabels.value; sync(); };
+    const intStates = h("input", { id: "intake-int-states", value: d.intStates, placeholder: "Any states (comma-separated)" });
+    intStates.oninput = () => { d.intStates = intStates.value; sync(); };
+    const intMention = h("input", { id: "intake-int-mention", value: d.intMention, placeholder: "@factory" });
+    intMention.oninput = () => { d.intMention = intMention.value; sync(); };
+    const intPrefix = h("input", { id: "intake-int-prefix", value: d.intPrefix, placeholder: "!factory or /build" });
+    intPrefix.oninput = () => { d.intPrefix = intPrefix.value; sync(); };
+    const intRoles = h("input", { id: "intake-int-roles", value: d.intRoles, placeholder: "broadcaster, moderator" });
+    intRoles.oninput = () => { d.intRoles = intRoles.value; sync(); };
+    const intIgnoreBots = h("input", { id: "intake-int-bots", type: "checkbox", checked: d.intIgnoreBots });
+    intIgnoreBots.onchange = () => { d.intIgnoreBots = intIgnoreBots.checked; sync(); };
     const ghRepos = picker("intake-gh-repos", d.ghRepos, state.repos, (v) => v, "repositories", "No repositories", (next) => { d.ghRepos = next; });
     const ghEvents = picker("intake-gh-events", d.ghEvents, L.GITHUB_EVENTS.map(([v]) => v), ghEventWord, "events", "No events", (next) => { d.ghEvents = next; });
     const ghLabels = h("input", { id: "intake-gh-labels", value: d.ghLabels, placeholder: "Any labels (comma-separated)" });
@@ -257,16 +315,31 @@ const IntakeLogic = (() => {
           field("Branches", ghBranches, "Optional comma-separated target or source branches"),
           field("Mention handle", ghMention, "Handle matched for mention.factory events (default @factory)"),
         ]
-      : [
-          field("Source workflows", sources, "A matching run starts the selected workflow; that destination is excluded to prevent self-triggering"),
-          field("Outcomes", outcomes, "The ways a source run can end that start the workflow"),
-        ];
+      : isInt
+        ? [
+            field("Connectors", intInstances, `Configured ${L.sourceName(src)} instances to listen to`),
+            field("Events", intEvents, `Normalized ${L.sourceName(src)} events that start the workflow`),
+            field("Scopes", intScopes, "Optional comma-separated team keys, project keys, spaces, or channel IDs"),
+            field("Labels", intLabels, "Optional comma-separated labels"),
+            field("States", intStates, "Optional comma-separated issue or page states"),
+            field("Mention handle", intMention, "Optional handle matched in titles or message text"),
+            field("Command prefix", intPrefix, "Optional command prefix matched at start of message"),
+            field("Allowed roles", intRoles, "Optional comma-separated actor roles permitted to trigger runs"),
+          ]
+        : [
+            field("Source workflows", sources, "A matching run starts the selected workflow; that destination is excluded to prevent self-triggering"),
+            field("Outcomes", outcomes, "The ways a source run can end that start the workflow"),
+          ];
     const extraChecks = isGitHub
       ? [
           h("div", { className: "field check-field" }, h("label", { htmlFor: ghIgnoreBots.id, title: "Skip automated bot accounts" }, ghIgnoreBots, "Ignore bots")),
           h("div", { className: "field check-field" }, h("label", { htmlFor: ghIgnoreDrafts.id, title: "Skip draft pull requests" }, ghIgnoreDrafts, "Ignore drafts")),
         ]
-      : [];
+      : isInt
+        ? [
+            h("div", { className: "field check-field" }, h("label", { htmlFor: intIgnoreBots.id, title: "Skip events emitted by bots or automated accounts" }, intIgnoreBots, "Ignore bots")),
+          ]
+        : [];
     const form = h("form", { className: "step-form intake-form", noValidate: true, onsubmit: (ev) => { ev.preventDefault(); store(); } },
       h("div", { className: "field-row" },
         field("Name", name),
@@ -401,14 +474,17 @@ const IntakeLogic = (() => {
   async function load(want = "") {
     const request = ++state.request;
     try {
-      const [bindings, flows, repos] = await Promise.all([
+      const [bindings, flows, repos, extInstances] = await Promise.all([
         api("GET", API),
         api("GET", "/api/orchestrator/workflows"),
         api("GET", "/api/connectors/git/repositories").catch(() => []),
+        api("GET", "/api/integrations/instances").catch(() => []),
       ]);
       if (!state.active || request !== state.request) return;
       const ghRepos = (Array.isArray(repos) ? repos : repos?.repositories || []).filter((r) => r?.kind === "github" && r.name).map((r) => r.name).sort();
-      state.items = L.triggers(bindings); state.flows = L.workflows(flows); state.repos = ghRepos; state.error = ""; state.loaded = true;
+      state.items = L.triggers(bindings); state.flows = L.workflows(flows); state.repos = ghRepos;
+      state.instances = (Array.isArray(extInstances) ? extInstances : []).filter((x) => x && x.id && x.kind).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+      state.error = ""; state.loaded = true;
     } catch (error) {
       if (!state.active || request !== state.request) return;
       state.error = `Cannot load the event triggers: ${error.message}`; state.loaded = true;

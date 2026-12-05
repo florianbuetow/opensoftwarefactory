@@ -23,7 +23,8 @@ flowchart LR
   %% describe skills: The versioned skills: SKILL.md and its files
   %% describe evaluation: Evaluation sets, judges, prices, and the measurements shown on Metrics
   %% describe development: The repositories and the pods in which agents change code
-  %% describe connectors: Knows the Git repositories, the intake triggers, and the dev pods agents work in
+  %% describe connectors: Knows the Git repositories and the dev pods agents work in
+  %% describe integrations: Manages Linear, Jira, Confluence, Slack, Telegram, Discord, and Twitch connectors and relays inbound events
   %% describe git: The Git server for repositories kept inside the factory
   %% describe pods: One working copy of a repository per run, where an agent reads, edits and runs code
   %% describe observability: The logs and traces of everything that runs
@@ -65,6 +66,7 @@ flowchart LR
 
   subgraph development[Git and development]
     connectors[Connectors]
+    integrations[External integrations]
     git[Git host]
     pods[Dev pods]
   end
@@ -82,11 +84,13 @@ flowchart LR
   ui --> skills
   ui --> evaluation
   ui --> connectors
+  ui --> integrations
 
   orchestrator <--> temporal
   orchestrator --> agent
   orchestrator --> blobs
   orchestrator --> jetstream
+  integrations -. events .-> jetstream
 
   agent --> agents
   agent --> policies
@@ -95,6 +99,7 @@ flowchart LR
   agent --> mcp
   agent --> blobs
   mcp --> tools
+  mcp --> integrations
   tools --> connectors
 
   llm --> lmstudio
@@ -117,5 +122,6 @@ flowchart LR
   llm -. traces .-> telemetry
   mcp -. traces .-> telemetry
   connectors -. traces .-> telemetry
+  integrations -. traces .-> telemetry
   telemetry --> observe
   logs --> observe

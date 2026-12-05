@@ -29,6 +29,12 @@ type schedulerConfig struct {
 	MaxHistoryEntries *int `yaml:"max_history_entries"`
 }
 
+type intakeConfig struct {
+	TickInterval   *int `yaml:"tick_interval"`
+	AckWaitSeconds *int `yaml:"ack_wait_seconds"`
+	FetchBatchSize *int `yaml:"fetch_batch_size"`
+}
+
 type teamCommsConfig struct {
 	MaxAge            *int   `yaml:"max_age"`
 	MaxMsgsPerSubject *int64 `yaml:"max_msgs_per_subject"`
@@ -57,7 +63,14 @@ type serviceConfig struct {
 	Pipeline      pipelineConfig      `yaml:"pipeline"`
 	Recalculation recalculationConfig `yaml:"recalculation"`
 	Scheduler     schedulerConfig     `yaml:"scheduler"`
+	Intake        intakeConfig        `yaml:"intake"`
 	TeamComms     teamCommsConfig     `yaml:"team_comms"`
+}
+
+type intakeSettings struct {
+	TickInterval   time.Duration
+	AckWait        time.Duration
+	FetchBatchSize int
 }
 
 type schedulerSettings struct {
@@ -90,6 +103,7 @@ type pipelineSettings struct {
 
 type serviceSettings struct {
 	Scheduler              schedulerSettings
+	Intake                 intakeSettings
 	TeamComms              teamCommsSettings
 	Pipeline               pipelineSettings
 	MetadataSchemaVersion  int
@@ -208,6 +222,18 @@ func (c *serviceConfig) schedulerMaxHistoryEntries() (int, error) {
 	return requiredPositive("scheduler.max_history_entries", c.Scheduler.MaxHistoryEntries)
 }
 
+func (c *serviceConfig) intakeTickInterval() (time.Duration, error) {
+	return requiredSeconds("intake.tick_interval", c.Intake.TickInterval)
+}
+
+func (c *serviceConfig) intakeAckWait() (time.Duration, error) {
+	return requiredSeconds("intake.ack_wait_seconds", c.Intake.AckWaitSeconds)
+}
+
+func (c *serviceConfig) intakeFetchBatchSize() (int, error) {
+	return requiredPositive("intake.fetch_batch_size", c.Intake.FetchBatchSize)
+}
+
 func (c *serviceConfig) teamCommsMaxAge() (time.Duration, error) {
 	return requiredSeconds("team_comms.max_age", c.TeamComms.MaxAge)
 }
@@ -281,6 +307,15 @@ func (c *serviceConfig) settings() (serviceSettings, error) {
 		return serviceSettings{}, err
 	}
 	if settings.Scheduler.MaxHistoryEntries, err = c.schedulerMaxHistoryEntries(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.Intake.TickInterval, err = c.intakeTickInterval(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.Intake.AckWait, err = c.intakeAckWait(); err != nil {
+		return serviceSettings{}, err
+	}
+	if settings.Intake.FetchBatchSize, err = c.intakeFetchBatchSize(); err != nil {
 		return serviceSettings{}, err
 	}
 	if settings.TeamComms.MaxAge, err = c.teamCommsMaxAge(); err != nil {

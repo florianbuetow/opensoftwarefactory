@@ -41,32 +41,27 @@ func (b blobClient) newRequest(ctx context.Context, method, path string, body io
 	return req, nil
 }
 
-func (b blobClient) get(ctx context.Context, id string) ([]byte, error) {
-	data, _, err := b.getWithRevision(ctx, id)
-	return data, err
-}
-
-func (b blobClient) getWithRevision(ctx context.Context, id string) (data []byte, revision string, err error) {
+func (b blobClient) get(ctx context.Context, id string) (data []byte, err error) {
 	req, err := b.newRequest(ctx, http.MethodGet, "/blobs/"+id, http.NoBody)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	resp, err := b.http.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("the blob store is not reachable: %w", err)
+		return nil, fmt.Errorf("the blob store is not reachable: %w", err)
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, "", errNotFound
+		return nil, errNotFound
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, "", fmt.Errorf("reading %s from the blob store: %s", id, resp.Status)
+		return nil, fmt.Errorf("reading %s from the blob store: %s", id, resp.Status)
 	}
 	data, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return data, strings.Trim(resp.Header.Get("ETag"), `"`), nil
+	return data, nil
 }
 
 var errPrecondition = errors.New("precondition failed")

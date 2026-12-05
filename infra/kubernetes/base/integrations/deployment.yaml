@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: integrations
+  labels:
+    app.kubernetes.io/name: integrations
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: integrations
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: integrations
+    spec:
+      serviceAccountName: integrations
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: integrations
+          image: opensoftwarefactory-integrations:local
+          imagePullPolicy: Never
+          env:
+            - name: INTEGRATIONS_CONFIG
+              value: /config/config.yaml
+            - name: NATS_INTEGRATIONS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: factory-events-consumer
+                  key: NATS_USER
+            - name: NATS_INTEGRATIONS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: factory-events-consumer
+                  key: NATS_PASSWORD
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: http://telemetry-collector:4318/v1/traces
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 25m, memory: 48Mi }
+            limits: { cpu: 300m, memory: 192Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: integrations-config

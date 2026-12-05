@@ -3,6 +3,7 @@
 // shows of them, and removes every run it started, also when a check fails. It never touches
 // another workflow. preflight fails unless the factory is fully up.
 import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -18,9 +19,9 @@ const workflowsUnderTest = [
   "test/devpod-timeout",
 ];
 
-export async function api(method, route, body, base = BASE) {
+export async function api(method, route, body, base = BASE, extraHeaders = {}) {
   const res = await fetch(`${base}${route}`, {
-    method, headers: { "Content-Type": "text/plain", "X-Creator": CREATOR }, body,
+    method, headers: { "Content-Type": "text/plain", "X-Creator": CREATOR, ...extraHeaders }, body,
   });
   const text = await res.text();
   if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${text.slice(0, 200)}`);
@@ -210,7 +211,7 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   const ghRepos = await call("GET", "/api/connectors/git/repositories");
   assert.ok(Array.isArray(ghRepos), "connectors repositories endpoint must return a list");
   const probeRepo = ghRepos.find((r) => r.name)?.name || "claims-build";
-  const ghBinding = await call("POST", "/api/connectors/intake/bindings", JSON.stringify({
+  const ghBinding = await call("POST", "/api/orchestrator/intake/bindings", JSON.stringify({
     name: "E2E GitHub probe",
     source: "github",
     workflow: "test/github-issue-to-pr",
@@ -220,10 +221,10 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
   }));
   assert.ok(ghBinding?.id, "GitHub Intake binding creation did not return an id");
   try {
-    const bindingStatus = await call("GET", `/api/connectors/intake/bindings/${encodeURIComponent(ghBinding.id)}/status`);
+    const bindingStatus = await call("GET", `/api/orchestrator/intake/bindings/${encodeURIComponent(ghBinding.id)}/status`);
     assert.equal(typeof bindingStatus?.pending, "number", "GitHub Intake binding status must return JetStream pending count");
   } finally {
-    await call("DELETE", `/api/connectors/intake/bindings/${encodeURIComponent(ghBinding.id)}`).catch(() => {});
+    await call("DELETE", `/api/orchestrator/intake/bindings/${encodeURIComponent(ghBinding.id)}`).catch(() => {});
   }
   const ghMcpService = "e2e-github-mcp-probe";
   await call("PUT", `/api/mcp-gateway/api/services/${ghMcpService}`, JSON.stringify({
@@ -247,6 +248,50 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
     log("github-mcp: live github-mcp tool discovery and allow/deny gating verified");
   } finally {
     await call("DELETE", `/api/mcp-gateway/api/services/${ghMcpService}`).catch(() => {});
+  }
+
+  // External Integrations: verify 7 provider schemas, instance lifecycle without secret leakage, native MCP tools/list, gateway registration, and Intake binding creation.
+  assert.match(await text("/connectors.js"), /EXTERNAL_KINDS/, "connectors.js is missing external connector kinds: run just update-ui");
+  assert.match(await text("/intake.js"), /INTEGRATION_EVENTS/, "intake.js is missing external connector triggers: run just update-ui");
+  const intProviders = await call("GET", "/api/integrations/providers");
+  assert.deepEqual(intProviders.map((p) => p.kind).sort(), ["confluence", "discord", "jira", "linear", "slack", "telegram", "twitch"]);
+  const probeConnId = "e2e-tg-probe";
+  await call("DELETE", `/api/integrations/instances/${probeConnId}`).catch(() => {});
+  const createdConn = await call("POST", "/api/integrations/instances", JSON.stringify({
+    id: probeConnId, kind: "telegram", name: "E2E Telegram Probe", config: { poll_timeout_seconds: 5 },
+    secrets: { bot_token: "000000:e2e-secret-token", webhook_secret: "e2e-wh-sec" }, enabled: true, intake_enabled: false,
+  }));
+  try {
+    assert.ok(createdConn?.revision, "created connector instance must return ETag revision");
+    assert.equal(JSON.stringify(createdConn).includes("e2e-secret-token"), false, "connector API must never expose secrets");
+    const toolsRes = await call("GET", `/api/integrations/instances/${probeConnId}/tools`);
+    assert.equal(toolsRes?.mode, "native");
+    assert.ok(toolsRes.tools.some((t) => t.name === "telegram_send_message"));
+    const intGatewaySvc = "e2e-ext-telegram-probe";
+    await call("PUT", `/api/mcp-gateway/api/services/${intGatewaySvc}`, JSON.stringify({
+      mcpconfig: { transport: "streamable-http", url: `http://integrations:8080/api/instances/${probeConnId}/mcp` },
+      allowlist: ["telegram_send_message"], denylist: ["telegram_edit_message"],
+    }));
+    try {
+      const filteredTools = await tools(intGatewaySvc, BASE, "mcp-gateway");
+      assert.deepEqual(filteredTools.map((t) => t.name), ["telegram_send_message"]);
+    } finally {
+      await call("DELETE", `/api/mcp-gateway/api/services/${intGatewaySvc}`).catch(() => {});
+    }
+    const slackBinding = await call("POST", "/api/orchestrator/intake/bindings", JSON.stringify({
+      name: "E2E Slack probe", source: "slack", workflow: "test/one-step", workflow_version: 1, enabled: false,
+      integration: { instances: [probeConnId], event_types: ["mention"] },
+    }));
+    assert.ok(slackBinding?.id, "Integration Intake binding creation did not return an id");
+    try {
+      const st = await call("GET", `/api/orchestrator/intake/bindings/${encodeURIComponent(slackBinding.id)}/status`);
+      assert.equal(typeof st?.pending, "number");
+    } finally {
+      await call("DELETE", `/api/orchestrator/intake/bindings/${encodeURIComponent(slackBinding.id)}`).catch(() => {});
+    }
+    log("integrations: 7 providers, secret isolation, native MCP gateway gating, and Intake binding lifecycle verified");
+  } finally {
+    await call("DELETE", `/api/integrations/instances/${probeConnId}`).catch(() => {});
   }
   // Runs: the trace of an event is read from the telemetry store; a trace that is not there is
   // an empty answer, never an error.
@@ -437,6 +482,71 @@ export async function run({ call = api, log = console.log } = {}) {
     }, 90000);
     createdPodId = "";
     log("test/devpod-timeout: dev pod auto-shut down after expiry");
+
+    // In-cluster external integration event: Slack signed webhook -> INTEGRATION_EVENTS -> orchestrator Intake -> test/one-step run + callback metadata.
+    const slackIntId = "e2e-slack-intake";
+    const slackSecret = "e2e-slack-signing-secret";
+    await call("DELETE", `/api/integrations/instances/${slackIntId}`).catch(() => {});
+    await call("POST", "/api/integrations/instances", JSON.stringify({
+      id: slackIntId,
+      kind: "slack",
+      name: "E2E Slack Intake",
+      config: { workspace: "e2e-ws", channels: "C_E2E" },
+      secrets: { bot_token: "xoxb-e2e-dummy", signing_secret: slackSecret },
+      enabled: true,
+      intake_enabled: true,
+    }));
+    let intBindingId = "";
+    try {
+      const binding = await call("POST", "/api/orchestrator/intake/bindings", JSON.stringify({
+        name: "E2E Slack Intake Trigger",
+        source: "slack",
+        workflow: "test/one-step",
+        workflow_version: 1,
+        enabled: true,
+        integration: { instances: [slackIntId], event_types: ["mention"], scopes: ["C_E2E"] },
+      }));
+      intBindingId = binding.id;
+      const eventId = `e2e-slack-${Date.now()}`;
+      const ts = String(Math.floor(Date.now() / 1000));
+      const whBody = JSON.stringify({
+        type: "event_callback",
+        event_id: eventId,
+        team_id: "T_E2E",
+        event: { type: "app_mention", user: "U_E2E", channel: "C_E2E", text: "hey @factory summarize", ts: `${ts}.1` },
+      });
+      const sig = `v0=${createHmac("sha256", slackSecret).update(`v0:${ts}:${whBody}`).digest("hex")}`;
+      const whRes = await call("POST", `/api/integrations/instances/${slackIntId}/webhook`, whBody, undefined, {
+        "Content-Type": "application/json",
+        "X-Slack-Request-Timestamp": ts,
+        "X-Slack-Signature": sig,
+      });
+      assert.equal(whRes?.accepted, 1, `slack webhook accepted=${whRes?.accepted}`);
+
+      const claimHash = createHash("sha256").update(JSON.stringify([intBindingId, eventId])).digest("hex");
+      const claimed = await waitFor("slack intake claim", async () => {
+        const c = await call("GET", `/api/blobs/blobs/intake-claims/${claimHash}.json`);
+        return c?.trace_id ? { done: true, trace_id: c.trace_id } : { done: false };
+      }, 60000);
+      started.push(claimed.trace_id);
+      const intDone = await waitFor("slack intake test/one-step", async () => {
+        const st = await call("GET", `/api/orchestrator/runs/${claimed.trace_id}`);
+        return { done: st.status !== "Running", status: st.status };
+      });
+      assert.equal(intDone.status, "Completed", `slack intake test/one-step ended ${intDone.status}`);
+      const intObjs = await call("GET", `/api/blobs/list/runs/${claimed.trace_id}`);
+      assert.ok((intObjs.objects || []).some((o) => o.id === `runs/${claimed.trace_id}/answer`), "slack intake run stored its answer");
+      const intInput = await call("GET", `/api/blobs/blobs/runs/${claimed.trace_id}/input`);
+      assert.equal(intInput?.kind, "slack");
+      assert.equal(intInput?.instance_id, slackIntId);
+      assert.equal(intInput?.target?.channel_or_chat, "C_E2E");
+      log(`integrations intake -> run completed (${claimed.trace_id})`);
+    } finally {
+      if (intBindingId) {
+        await call("DELETE", `/api/orchestrator/intake/bindings/${encodeURIComponent(intBindingId)}`).catch(() => {});
+      }
+      await call("DELETE", `/api/integrations/instances/${slackIntId}`).catch(() => {});
+    }
   } finally {
     if (createdPodId) {
       try { await call("DELETE", `/api/connectors/devpods/${encodeURIComponent(createdPodId)}`); log(`removed pod ${createdPodId}`); }

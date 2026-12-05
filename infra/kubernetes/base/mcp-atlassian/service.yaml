@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-atlassian
+  labels:
+    app.kubernetes.io/name: mcp-atlassian
+spec:
+  selector:
+    app.kubernetes.io/name: mcp-atlassian
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http

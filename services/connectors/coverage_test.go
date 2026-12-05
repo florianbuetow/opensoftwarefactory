@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -278,14 +280,13 @@ func newConditionalBlobs(t *testing.T) *conditionalBlobs {
 	return b
 }
 
-func newIntakeService(t *testing.T, blobs *conditionalBlobs, js *fakeJetStream, orchURL string) (*service, http.Handler) {
+func newViewerService(t *testing.T, blobs *conditionalBlobs, js *fakeJetStream) (*service, http.Handler) {
 	t.Helper()
 	cfg := config{viewerMaxRows: testConnectorRuntime.ViewerMaxRows, viewerMaxBytes: testConnectorRuntime.ViewerMaxBytes, workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort}
 	s := newService(&cfg, slog.New(slog.DiscardHandler), http.DefaultClient, nil)
 	s.blobs = blobClient{base: blobs.srv.URL, http: http.DefaultClient}
 	s.js = js
 	s.eventStream = "FACTORY_WORKFLOW_EVENTS"
-	s.orchestratorURL = orchURL
 	s.loaded = true
 	routes := s.routes()
 	return s, routes
@@ -302,312 +303,6 @@ func doReq(t *testing.T, h http.Handler, method, path, body string) *httptest.Re
 	return rec
 }
 
-func TestIntakeBindingCRUDAndStatus(t *testing.T) {
-	blobs := newConditionalBlobs(t)
-	js := newFakeJetStream()
-	js.streams["FACTORY_WORKFLOW_EVENTS"] = &fakeStream{
-		js:   js,
-		info: &jetstream.StreamInfo{State: jetstream.StreamState{FirstSeq: 1, LastSeq: 5, Msgs: 5}},
-	}
-	s, h := newIntakeService(t, blobs, js, "")
-
-	// Empty list
-	rec := doReq(t, h, http.MethodGet, "/api/intake/bindings", "")
-	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
-		t.Fatalf("empty list: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Not found get & status
-	if rec = doReq(t, h, http.MethodGet, "/api/intake/bindings/missing", ""); rec.Code != 404 {
-		t.Fatalf("get missing = %d", rec.Code)
-	}
-	if rec = doReq(t, h, http.MethodGet, "/api/intake/bindings/missing/status", ""); rec.Code != 404 {
-		t.Fatalf("status missing = %d", rec.Code)
-	}
-
-	// Bad JSON & validation error
-	if rec = doReq(t, h, http.MethodPut, "/api/intake/bindings/b1", "{bad"); rec.Code != 400 {
-		t.Fatalf("bad json = %d", rec.Code)
-	}
-	if rec = doReq(t, h, http.MethodPut, "/api/intake/bindings/b1", `{"name":""}`); rec.Code != 422 {
-		t.Fatalf("invalid binding = %d", rec.Code)
-	}
-
-	// Create valid binding
-	validBody := `{"name":"Score","source":"factory","source_workflows":["apps/a"],"outcomes":["completed"],"workflow":"judges/b","workflow_version":1,"enabled":true}`
-	rec = doReq(t, h, http.MethodPut, "/api/intake/bindings/b1", validBody)
-	if rec.Code != 200 {
-		t.Fatalf("create b1 = %d %s", rec.Code, rec.Body.String())
-	}
-	var created IntakeBinding
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.Revision == "" {
-		t.Fatalf("created=%+v err=%v", created, err)
-	}
-
-	// Get & List
-	rec = doReq(t, h, http.MethodGet, "/api/intake/bindings/b1", "")
-	if rec.Code != 200 {
-		t.Fatalf("get b1 = %d", rec.Code)
-	}
-	rec = doReq(t, h, http.MethodGet, "/api/intake/bindings", "")
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"b1"`) {
-		t.Fatalf("list b1 = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Cycle detection on second binding
-	cycleBody := `{"name":"Loop","source":"factory","source_workflows":["judges/b"],"outcomes":["completed"],"workflow":"apps/a","workflow_version":1,"enabled":true}`
-	if rec = doReq(t, h, http.MethodPut, "/api/intake/bindings/b2", cycleBody); rec.Code != 422 {
-		t.Fatalf("cycle = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Stale revision update -> 412
-	if rec = doReq(t, h, http.MethodPut, "/api/intake/bindings/b1", validBody); rec.Code != 412 {
-		t.Fatalf("stale update = %d", rec.Code)
-	}
-
-	// Valid update with revision
-	updateBody := fmt.Sprintf(`{"revision":%q,"name":"Score v2","source":"factory","source_workflows":["apps/a"],"outcomes":["completed"],"workflow":"judges/b","workflow_version":2,"enabled":false}`, created.Revision)
-	rec = doReq(t, h, http.MethodPut, "/api/intake/bindings/b1", updateBody)
-	if rec.Code != 200 {
-		t.Fatalf("update b1 = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Status with pending events from consumer
-	js.consumers[durableBindingName("b1")].info = &jetstream.ConsumerInfo{NumPending: 3, NumAckPending: 2}
-	s.setBindingError("b1", errors.New("boom"))
-	rec = doReq(t, h, http.MethodGet, "/api/intake/bindings/b1/status", "")
-	if rec.Code != 200 {
-		t.Fatalf("status = %d", rec.Code)
-	}
-	var st bindingStatus
-	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || st.Pending != 5 || st.LastError != "boom" {
-		t.Fatalf("status=%+v err=%v", st, err)
-	}
-
-	// Delete binding (consumer exists, then again when consumer already gone -> still 204)
-	if rec = doReq(t, h, http.MethodDelete, "/api/intake/bindings/b1", ""); rec.Code != 204 {
-		t.Fatalf("delete b1 = %d", rec.Code)
-	}
-	if rec = doReq(t, h, http.MethodDelete, "/api/intake/bindings/b1", ""); rec.Code != 204 {
-		t.Fatalf("delete b1 again = %d", rec.Code)
-	}
-
-	// POST creates a binding with a server-generated UUIDv7 id and refuses a caller-supplied id.
-	if rec = doReq(t, h, http.MethodPost, "/api/intake/bindings", "{bad"); rec.Code != 400 {
-		t.Fatalf("post bad json = %d", rec.Code)
-	}
-	if rec = doReq(t, h, http.MethodPost, "/api/intake/bindings", `{"id":"client-id","name":"Score","source":"factory","source_workflows":["apps/a"],"outcomes":["completed"],"workflow":"judges/b","workflow_version":1,"enabled":true}`); rec.Code != 400 {
-		t.Fatalf("post with caller id = %d", rec.Code)
-	}
-	rec = doReq(t, h, http.MethodPost, "/api/intake/bindings", validBody)
-	if rec.Code != 201 {
-		t.Fatalf("post binding = %d %s", rec.Code, rec.Body.String())
-	}
-	var posted IntakeBinding
-	if err := json.Unmarshal(rec.Body.Bytes(), &posted); err != nil || posted.ID == "" || posted.Revision == "" {
-		t.Fatalf("posted=%+v err=%v", posted, err)
-	}
-	if rec := doReq(t, h, http.MethodDelete, "/api/intake/bindings/"+posted.ID, ""); rec.Code != 204 {
-		t.Fatalf("delete posted = %d", rec.Code)
-	}
-}
-
-func TestIntakeBindingErrorPaths(t *testing.T) {
-	blobs := newConditionalBlobs(t)
-	js := newFakeJetStream()
-	js.streams["FACTORY_WORKFLOW_EVENTS"] = &fakeStream{
-		js:   js,
-		info: &jetstream.StreamInfo{State: jetstream.StreamState{LastSeq: 0}},
-	}
-	_, h := newIntakeService(t, blobs, js, "")
-
-	// Corrupt stored JSON -> get 500, list 503
-	blobs.mu.Lock()
-	blobs.objects[bindingObject("bad")] = []byte("{not-json")
-	blobs.revs[bindingObject("bad")] = "r1"
-	blobs.mu.Unlock()
-	if rec := doReq(t, h, http.MethodGet, "/api/intake/bindings/bad", ""); rec.Code != 500 {
-		t.Fatalf("corrupt get = %d", rec.Code)
-	}
-	if rec := doReq(t, h, http.MethodGet, "/api/intake/bindings", ""); rec.Code != 503 {
-		t.Fatalf("corrupt list = %d", rec.Code)
-	}
-	blobs.mu.Lock()
-	delete(blobs.objects, bindingObject("bad"))
-	blobs.mu.Unlock()
-
-	// Blob get/list/delete failures -> 503
-	blobs.failGet = true
-	if rec := doReq(t, h, http.MethodGet, "/api/intake/bindings/x", ""); rec.Code != 503 {
-		t.Fatalf("get 503 = %d", rec.Code)
-	}
-	if rec := doReq(t, h, http.MethodGet, "/api/intake/bindings/x/status", ""); rec.Code != 503 {
-		t.Fatalf("status 503 = %d", rec.Code)
-	}
-	blobs.failGet = false
-
-	blobs.failLst = true
-	validBody := `{"name":"N","source":"factory","source_workflows":["a/b"],"outcomes":["completed"],"workflow":"c/d","workflow_version":1}`
-	if rec := doReq(t, h, http.MethodPut, "/api/intake/bindings/x", validBody); rec.Code != 503 {
-		t.Fatalf("put loadBindings 503 = %d", rec.Code)
-	}
-	blobs.failLst = false
-
-	// Provision failure -> 503
-	js.streamErr = errors.New("nats down")
-	if rec := doReq(t, h, http.MethodPut, "/api/intake/bindings/x", validBody); rec.Code != 503 {
-		t.Fatalf("provision 503 = %d", rec.Code)
-	}
-	js.streamErr = nil
-
-	// Put failure rolls back provisioned consumer
-	blobs.failPut = true
-	if rec := doReq(t, h, http.MethodPut, "/api/intake/bindings/x", validBody); rec.Code != 503 {
-		t.Fatalf("put 503 = %d", rec.Code)
-	}
-	blobs.failPut = false
-
-	// Delete blob failure & consumer delete failure
-	blobs.failDel = true
-	if rec := doReq(t, h, http.MethodDelete, "/api/intake/bindings/x", ""); rec.Code != 503 {
-		t.Fatalf("delete blob 503 = %d", rec.Code)
-	}
-	blobs.failDel = false
-	js.deleteErr = errors.New("nats delete failed")
-	if rec := doReq(t, h, http.MethodDelete, "/api/intake/bindings/x", ""); rec.Code != 503 {
-		t.Fatalf("delete consumer 503 = %d", rec.Code)
-	}
-}
-
-func TestIntakeConsumeAndSubmitBinding(t *testing.T) {
-	blobs := newConditionalBlobs(t)
-	js := newFakeJetStream()
-	var orchStatus int
-	orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(orchStatus)
-		_, _ = w.Write([]byte(`{"error":"msg"}`))
-	}))
-	t.Cleanup(orch.Close)
-
-	s, _ := newIntakeService(t, blobs, js, orch.URL)
-
-	// Store two bindings: one enabled, one disabled.
-	enabled := IntakeBinding{ID: "en", Name: "En", Source: "factory", SourceWorkflows: []string{"apps/a"}, Outcomes: []string{"completed"}, Workflow: "judges/b", WorkflowVersion: 1, Enabled: true}
-	disabled := IntakeBinding{ID: "dis", Name: "Dis", Source: "factory", SourceWorkflows: []string{"apps/a"}, Outcomes: []string{"completed"}, Workflow: "judges/b", WorkflowVersion: 1, Enabled: false}
-	enRaw, _ := json.Marshal(enabled)
-	disRaw, _ := json.Marshal(disabled)
-	blobs.objects[bindingObject("en")] = enRaw
-	blobs.revs[bindingObject("en")] = "r1"
-	blobs.objects[bindingObject("dis")] = disRaw
-	blobs.revs[bindingObject("dis")] = "r1"
-
-	badMsg := &fakeMsg{data: []byte("{bad"), seq: 1}
-	nonMatch, _ := json.Marshal(factoryEvent{SchemaVersion: 1, Type: "workflow.finished", Workflow: "apps/a", Status: "failed"})
-	nonMatchMsg := &fakeMsg{data: nonMatch, seq: 2}
-	match, _ := json.Marshal(factoryEvent{ID: "e1", SchemaVersion: 1, Type: "workflow.finished", Workflow: "apps/a", Status: "completed"})
-	matchMsg := &fakeMsg{data: match, seq: 3}
-
-	enConsumer := &fakeConsumer{
-		info:  &jetstream.ConsumerInfo{NumPending: 1, NumAckPending: 0},
-		batch: newFakeMessageBatch([]*fakeMsg{badMsg, nonMatchMsg, matchMsg}, nil),
-	}
-	disConsumer := &fakeConsumer{info: &jetstream.ConsumerInfo{NumPending: 4, NumAckPending: 1}}
-	js.consumers[durableBindingName("en")] = enConsumer
-	js.consumers[durableBindingName("dis")] = disConsumer
-
-	// Happy path submit (200)
-	orchStatus = 200
-	s.consumeBindings(t.Context())
-	if !badMsg.termed || !nonMatchMsg.acked || !matchMsg.doubleAcked {
-		t.Fatalf("flags termed=%v acked=%v doubleAcked=%v", badMsg.termed, nonMatchMsg.acked, matchMsg.doubleAcked)
-	}
-	s.intakeMu.Lock()
-	enSt, disSt := s.intakeStatus["en"], s.intakeStatus["dis"]
-	s.intakeMu.Unlock()
-	if enSt.LastAccepted.IsZero() || enSt.Pending != 1 || disSt.Pending != 5 {
-		t.Fatalf("en=%+v dis=%+v", enSt, disSt)
-	}
-
-	// Submit 404 & 500 & unreachable
-	orchStatus = 404
-	failMsg := &fakeMsg{data: match, seq: 4}
-	enConsumer.batch = newFakeMessageBatch([]*fakeMsg{failMsg}, nil)
-	s.consumeBindings(t.Context())
-	if !failMsg.naked {
-		t.Fatal("expected NakWithDelay on 404")
-	}
-
-	orchStatus = 500
-	if err := s.submitBinding(t.Context(), &enabled, &factoryEvent{ID: "e2"}, match); err == nil || !strings.Contains(err.Error(), "500") {
-		t.Fatalf("500 err = %v", err)
-	}
-
-	// Batch error & fetch error & loadBindings error
-	enConsumer.batch = newFakeMessageBatch(nil, errors.New("batch boom"))
-	if err := s.consumeBinding(t.Context(), &enabled); err == nil {
-		t.Fatal("expected batch error")
-	}
-	enConsumer.fetchErr = errors.New("fetch boom")
-	if err := s.consumeBinding(t.Context(), &enabled); err == nil {
-		t.Fatal("expected fetch error")
-	}
-	enConsumer.fetchErr = nil
-
-	// runIntake exits cleanly when context is already canceled
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	blobs.failLst = true
-	s.runIntake(ctx)
-	blobs.failLst = false
-
-	// submitBinding unreachable & bad URL
-	s.orchestratorURL = "http://127.0.0.1:1"
-	if err := s.submitBinding(t.Context(), &enabled, &factoryEvent{ID: "e3"}, match); err == nil {
-		t.Fatal("expected unreachable error")
-	}
-	s.orchestratorURL = "://bad-url"
-	if err := s.submitBinding(t.Context(), &enabled, &factoryEvent{ID: "e3"}, match); err == nil {
-		t.Fatal("expected bad url error")
-	}
-}
-
-func TestValidateBindingAndCyclesEdgeCases(t *testing.T) {
-	base := IntakeBinding{ID: "ok", Name: "Ok", Source: "factory", SourceWorkflows: []string{"a/b"}, Outcomes: []string{"completed"}, Workflow: "c/d", WorkflowVersion: 1}
-	cases := []func(*IntakeBinding){
-		func(b *IntakeBinding) { b.ID = "../bad" },
-		func(b *IntakeBinding) { b.Name = "   " },
-		func(b *IntakeBinding) { b.Source = "other" },
-		func(b *IntakeBinding) { b.Workflow = "bad workflow!" },
-		func(b *IntakeBinding) { b.Outcomes = nil },
-		func(b *IntakeBinding) { b.SourceWorkflows = []string{"bad name!"} },
-		func(b *IntakeBinding) { b.Outcomes = []string{"unknown"} },
-	}
-	for i, mutate := range cases {
-		b := base
-		mutate(&b)
-		if err := validateBinding(&b); err == nil {
-			t.Errorf("case %d accepted invalid binding %+v", i, b)
-		}
-	}
-	// bindingMatches wrong schema & wrong outcome
-	if bindingMatches(&base, &factoryEvent{SchemaVersion: 2, Type: "workflow.finished", Workflow: "a/b", Status: "completed"}) {
-		t.Fatal("wrong schema matched")
-	}
-	if bindingMatches(&base, &factoryEvent{SchemaVersion: 1, Type: "workflow.finished", Workflow: "a/b", Status: "failed"}) {
-		t.Fatal("wrong outcome matched")
-	}
-	// createsCycle diamond (revisits node) + same ID different revision skipped
-	existing := []IntakeBinding{
-		{ID: "b1", Revision: "old", SourceWorkflows: []string{"a/x"}, Workflow: "a/y"},
-		{ID: "b2", SourceWorkflows: []string{"a/y"}, Workflow: "a/z"},
-		{ID: "b3", SourceWorkflows: []string{"a/y"}, Workflow: "a/w"},
-		{ID: "b4", SourceWorkflows: []string{"a/w"}, Workflow: "a/z"},
-	}
-	if createsCycle(existing, &IntakeBinding{ID: "b1", Revision: "new", SourceWorkflows: []string{"a/x"}, Workflow: "a/y"}) {
-		t.Fatal("acyclic diamond flagged as cycle")
-	}
-}
-
 func TestEventViewerSessions(t *testing.T) {
 	blobs := newConditionalBlobs(t)
 	js := newFakeJetStream()
@@ -616,7 +311,7 @@ func TestEventViewerSessions(t *testing.T) {
 		info: &jetstream.StreamInfo{State: jetstream.StreamState{FirstSeq: 1, LastSeq: 10, Msgs: 10}},
 	}
 	js.streams["FACTORY_WORKFLOW_EVENTS"] = stream
-	s, h := newIntakeService(t, blobs, js, "")
+	s, h := newViewerService(t, blobs, js)
 
 	// Create session errors: bad JSON, stream error, info error, create error
 	if rec := doReq(t, h, http.MethodPost, "/api/events/sessions", "{bad"); rec.Code != 400 {
@@ -762,7 +457,7 @@ func TestBlobClientAndHelpers(t *testing.T) {
 	blobs.failPut = false
 
 	blobs.failGet = true
-	if _, _, err := client.getWithRevision(t.Context(), "k1"); err == nil {
+	if _, err := client.get(t.Context(), "k1"); err == nil {
 		t.Fatal("expected 500 get error")
 	}
 	blobs.failGet = false
@@ -781,7 +476,7 @@ func TestBlobClientAndHelpers(t *testing.T) {
 
 	// Unreachable blob store
 	down := blobClient{base: "http://127.0.0.1:1", http: http.DefaultClient}
-	if _, _, err := down.getWithRevision(t.Context(), "k1"); err == nil {
+	if _, err := down.get(t.Context(), "k1"); err == nil {
 		t.Fatal("expected unreachable get")
 	}
 	if _, err := down.putConditionalJSON(t.Context(), "k1", map[string]string{}, "", true); err == nil {
@@ -878,7 +573,7 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 	// loadUntilDone, seedUntilDone
 	blobs := newConditionalBlobs(t)
 
-	s, _ := newIntakeService(t, blobs, js, "")
+	s, _ := newViewerService(t, blobs, js)
 	s.loadUntilDone(t.Context())
 	s.seedUntilDone(t.Context(), []repository{{Name: "demo", Kind: kindPlain, URL: "http://git:8080/demo.git", DefaultBranch: "main", TimeoutSeconds: 1800, TimeoutMode: timeoutModeSinceLastUsage, Credential: credentialNone}})
 
@@ -894,5 +589,197 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 	}
 	if o, n, err := githubRepository("git@github.com:org/repo.git"); err != nil || o != "org" || n != "repo" {
 		t.Fatalf("github scp owner=%q name=%q err=%v", o, n, err)
+	}
+
+	// Kube client validation and GitHub sync endpoints.
+	if _, err := newKubeClient("://bad", "ns", "/tmp/tok"); err == nil {
+		t.Fatal("expected invalid kube URL error")
+	}
+	if kc, err := newKubeClient("https://127.0.0.1:6443", "ns", "/tmp/tok"); err != nil || kc == nil {
+		t.Fatalf("valid kube client failed: %v", err)
+	}
+	_, vh := newViewerService(t, blobs, js)
+	if rec := doReq(t, vh, http.MethodGet, "/api/git/repositories/missing/sync", ""); rec.Code != 404 {
+		t.Fatalf("missing repo sync=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodPost, "/api/git/repositories/missing/sync", "{}"); rec.Code != 404 {
+		t.Fatalf("missing repo sync now=%d", rec.Code)
+	}
+	blobs.objects[repositoryObject("plain-repo")] = []byte(`{"name":"plain-repo","kind":"plain","url":"http://git:8080/plain.git"}`)
+	if rec := doReq(t, vh, http.MethodPost, "/api/git/repositories/plain-repo/sync", "{}"); rec.Code != 409 {
+		t.Fatalf("plain repo sync now=%d", rec.Code)
+	}
+	// runViewerCleanup exits cleanly on cancel.
+	vs, _ := newViewerService(t, blobs, js)
+	vs.viewers["expired"] = &viewerSession{name: "expired", lastUsed: time.Now().Add(-20 * time.Minute)}
+	vctx, vcancel := context.WithCancel(t.Context())
+	vcancel()
+	vs.runViewerCleanup(vctx)
+}
+
+func TestGitHubAppAndSyncErrorBranches(t *testing.T) {
+	t.Parallel()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/json-err":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"bad bearer tok-secret-123"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/text-err":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, "upstream failure tok-secret-123")
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/10/access_tokens":
+			_, _ = io.WriteString(w, `{"token":""}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/11/access_tokens":
+			_, _ = io.WriteString(w, `{"token":"inst-tok-11","expires_at":"2026-12-03T05:00:00Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/11":
+			_, _ = io.WriteString(w, `{"id":11,"account":{"login":"acme-org"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	app := &githubApp{
+		appID:       "1",
+		key:         key,
+		apiBase:     srv.URL,
+		http:        srv.Client(),
+		tokens:      map[int64]cachedInstallationToken{99: {token: "cached-99", expiresAt: now.Add(time.Hour)}},
+		refreshSkew: 5 * time.Minute,
+		now:         func() time.Time { return now },
+	}
+	if _, err := app.doAPI(t.Context(), "tok-secret-123", http.MethodGet, "/json-err", map[string]string{"k": "v"}, nil); err == nil || strings.Contains(err.Error(), "tok-secret-123") {
+		t.Fatalf("expected scrubbed json error, got %v", err)
+	}
+	if _, err := app.doAPI(t.Context(), "tok-secret-123", http.MethodGet, "/text-err", nil, nil); err == nil || strings.Contains(err.Error(), "tok-secret-123") {
+		t.Fatalf("expected scrubbed text error, got %v", err)
+	}
+	if _, err := app.installationToken(t.Context(), 0); err == nil {
+		t.Fatal("expected installation id error")
+	}
+	if tok, err := app.installationToken(t.Context(), 99); err != nil || tok != "cached-99" {
+		t.Fatalf("expected cached token, got %q err=%v", tok, err)
+	}
+	if _, err := app.installationToken(t.Context(), 10); err == nil {
+		t.Fatal("expected empty token error")
+	}
+	if tok, err := app.installationToken(t.Context(), 11); err != nil || tok != "inst-tok-11" {
+		t.Fatalf("expected minted token, got %q err=%v", tok, err)
+	}
+	if _, err := app.verifyInstallation(t.Context(), 0); err == nil {
+		t.Fatal("expected verifyInstallation id error")
+	}
+	if login, err := app.verifyInstallation(t.Context(), 11); err != nil || login != "acme-org" {
+		t.Fatalf("verifyInstallation login=%q err=%v", login, err)
+	}
+
+	// Pod timeout & phase helper branches.
+	if got := phaseOf(&devPod{State: stateNew}, podInfo{}, false); got != phaseCreating {
+		t.Fatalf("phase new/missing=%q", got)
+	}
+	if got := phaseOf(&devPod{State: stateReady}, podInfo{}, false); got != "Missing" {
+		t.Fatalf("phase missing=%q", got)
+	}
+	if got := phaseOf(&devPod{State: stateReady}, podInfo{Deleting: true}, true); got != "Terminating" {
+		t.Fatalf("phase deleting=%q", got)
+	}
+	if got := phaseOf(&devPod{State: stateNew}, podInfo{Phase: "Pending"}, true); got != phaseCreating {
+		t.Fatalf("phase stateNew=%q", got)
+	}
+	if got := phaseOf(&devPod{State: stateReady}, podInfo{}, true); got != phaseUnknown {
+		t.Fatalf("phase empty=%q", got)
+	}
+
+	// Repository CRUD + GitHub MCP error branches.
+	blobs2 := newConditionalBlobs(t)
+	blobs2.objects[repositoryObject("plain-repo")] = []byte(`{"name":"plain-repo","kind":"plain","url":"http://git:8080/plain.git"}`)
+	vs, vh := newViewerService(t, blobs2, newFakeJetStream())
+	if vs.effectiveTimeoutSeconds(&devPod{TimeoutSeconds: 120}) != 120 {
+		t.Fatal("explicit timeout mismatch")
+	}
+	if vs.effectiveTimeoutMode(&devPod{TimeoutMode: timeoutModeAfterStart}) != timeoutModeAfterStart {
+		t.Fatal("explicit timeout mode mismatch")
+	}
+	if _, err := parseRSAPrivateKey([]byte("not-a-pem")); err == nil {
+		t.Fatal("expected invalid PEM error")
+	}
+	if rec := doReq(t, vh, http.MethodGet, "/api/git/repositories", ""); rec.Code != 200 {
+		t.Fatalf("list repositories=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodGet, "/api/git/repositories/plain-repo", ""); rec.Code != 200 {
+		t.Fatalf("get plain repo=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodPut, "/api/git/repositories/bad", `{bad`); rec.Code != 400 {
+		t.Fatalf("bad put repo json=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodDelete, "/api/git/repositories/missing", ""); rec.Code != 404 {
+		t.Fatalf("delete missing repo=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodPost, "/api/github/mcp/missing", `{}`); rec.Code != 422 && rec.Code != 404 {
+		t.Fatalf("github mcp missing=%d", rec.Code)
+	}
+	if err := validateSkillNameVersion("a/b/c/d/e", "v1"); err == nil {
+		t.Fatal("expected segment count error")
+	}
+	if err := validateSkillNameVersion("..", "v1"); err == nil {
+		t.Fatal("expected dot segment error")
+	}
+	if err := validateSkillNameVersion("good-skill", "badver"); err == nil {
+		t.Fatal("expected version error")
+	}
+	if err := validateSkillFile("/abs/path"); err == nil {
+		t.Fatal("expected relative path error")
+	}
+	hRetry := http.Header{}
+	hRetry.Set("Retry-After", "15")
+	if got := vs.parseRateLimitReset(hRetry); got.Before(vs.now()) {
+		t.Fatalf("expected future retry reset")
+	}
+	hReset := http.Header{}
+	hReset.Set("X-RateLimit-Reset", "2000000000")
+	if got := vs.parseRateLimitReset(hReset); got.Unix() != 2000000000 {
+		t.Fatalf("expected unix 2000000000, got %d", got.Unix())
+	}
+	hEmpty := http.Header{}
+	if got := vs.parseRateLimitReset(hEmpty); !got.After(vs.now()) {
+		t.Fatal("expected default minute reset")
+	}
+	if rec := doReq(t, vh, http.MethodGet, "/api/devpods/config", ""); rec.Code != 200 {
+		t.Fatalf("get devpods config=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, vh, http.MethodPost, "/api/git/github/public", "{bad"); rec.Code != 400 {
+		t.Fatalf("import bad json=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodPost, "/api/git/github/app/select", "{bad"); rec.Code != 422 {
+		t.Fatalf("select without app=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodGet, "/api/git/github/installations/1/repositories", ""); rec.Code != 422 {
+		t.Fatalf("install repos without app=%d", rec.Code)
+	}
+	if rec := doReq(t, vh, http.MethodPost, "/api/git/github/app/start", ""); rec.Code != 422 {
+		t.Fatalf("app start without app=%d", rec.Code)
+	}
+	vs.cfg.defaultTimeoutSeconds = 900
+	vs.cfg.defaultTimeoutMode = timeoutModeSinceLastUsage
+	if vs.effectiveTimeoutSeconds(&devPod{}) != 900 || vs.effectiveTimeoutMode(&devPod{}) != timeoutModeSinceLastUsage {
+		t.Fatal("default devpod timeout mismatch")
+	}
+	// Additional GitHub webhook signature & rate-limit helpers.
+	if newGitHubApp := (&githubApp{webhookSecret: "sec"}); !newGitHubApp.verifyWebhookSignature([]byte("hi"), "") && newGitHubApp.verifyWebhookSignature([]byte("hi"), "sha256=deadbeef") {
+		t.Fatal("invalid sig should fail")
+	}
+	if rec := doReq(t, vh, http.MethodPost, "/api/github/webhook", "{}"); rec.Code != 403 {
+		t.Fatalf("webhook without app=%d", rec.Code)
+	}
+	if err := validateSkillFile("scripts/ok.sh"); err != nil {
+		t.Fatalf("valid skill file rejected: %v", err)
+	}
+	if err := validateSkillFile("../escape"); err == nil {
+		t.Fatal("expected traversal error")
 	}
 }

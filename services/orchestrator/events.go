@@ -29,6 +29,7 @@ import "opensoftwarefactory/orchestrator/pipeline"
 const (
 	workflowEventStartedSubject         = "factory.workflow.started"
 	workflowEventFinishedSubject        = "factory.workflow.finished"
+	workflowEventTypeFinished           = "workflow.finished"
 	workflowEventPrefix                 = "workflow-events"
 	workflowEventPublishedPrefix        = "workflow-event-publications"
 	workflowOpenPrefix                  = "workflow-events-open"
@@ -424,7 +425,7 @@ func (s *eventService) persistExecutionIdentity(ctx context.Context, info *workf
 }
 
 func rootBlockedEligible(event *WorkflowEvent) bool {
-	return event.Type == "workflow.finished" && event.Status == "completed" && event.ParentExecutionID == ""
+	return event.Type == workflowEventTypeFinished && event.Status == "completed" && event.ParentExecutionID == ""
 }
 
 func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) ([]WorkflowEvent, error) {
@@ -461,7 +462,7 @@ func eventsForExecution(info *workflowpb.WorkflowExecutionInfo) ([]WorkflowEvent
 	out := []WorkflowEvent{started}
 	if closeTime := info.GetCloseTime(); closeTime != nil {
 		finished := base
-		finished.Type = "workflow.finished"
+		finished.Type = workflowEventTypeFinished
 		finished.OccurredAt = closeTime.AsTime()
 		finished.Status = workflowOutcome(info.GetStatus())
 		finished.ID = workflowEventID(finished.ExecutionID, finished.Type)

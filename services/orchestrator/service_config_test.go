@@ -32,6 +32,9 @@ func TestLoadServiceConfig(t *testing.T) {
 	if settings.Scheduler.TickInterval != 10*time.Second || settings.Scheduler.DueGraceWindow != time.Minute || settings.Scheduler.MaxHistoryEntries != 50 {
 		t.Fatalf("scheduler settings = %+v", settings.Scheduler)
 	}
+	if settings.Intake.TickInterval != time.Second || settings.Intake.AckWait != 30*time.Second || settings.Intake.FetchBatchSize != 32 {
+		t.Fatalf("intake settings = %+v", settings.Intake)
+	}
 	if settings.TeamComms.MaxAge != 168*time.Hour || settings.TeamComms.MaxMsgsPerSubject != 10000 || settings.TeamComms.MaxMessageBytes != 100000 || settings.TeamComms.DefaultPullLimit != 10 || settings.TeamComms.MaxPullLimit != 100 || settings.TeamComms.PullBatchSize != 64 {
 		t.Fatalf("team_comms settings = %+v", settings.TeamComms)
 	}
@@ -66,6 +69,9 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 		{"scheduler tick interval", func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.TickInterval = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerTickInterval(); return err }, "scheduler.tick_interval"},
 		{"scheduler grace window", func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.DueGraceWindow = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerDueGraceWindow(); return err }, "scheduler.due_grace_window"},
 		{"scheduler history entries", func(c serviceConfig) serviceConfig { c.Scheduler.MaxHistoryEntries = nil; return c }, func(c serviceConfig) serviceConfig { c.Scheduler.MaxHistoryEntries = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.schedulerMaxHistoryEntries(); return err }, "scheduler.max_history_entries"},
+		{"intake tick interval", func(c serviceConfig) serviceConfig { c.Intake.TickInterval = nil; return c }, func(c serviceConfig) serviceConfig { c.Intake.TickInterval = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.intakeTickInterval(); return err }, "intake.tick_interval"},
+		{"intake ack wait", func(c serviceConfig) serviceConfig { c.Intake.AckWaitSeconds = nil; return c }, func(c serviceConfig) serviceConfig { c.Intake.AckWaitSeconds = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.intakeAckWait(); return err }, "intake.ack_wait_seconds"},
+		{"intake fetch batch size", func(c serviceConfig) serviceConfig { c.Intake.FetchBatchSize = nil; return c }, func(c serviceConfig) serviceConfig { c.Intake.FetchBatchSize = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.intakeFetchBatchSize(); return err }, "intake.fetch_batch_size"},
 		{"team comms max age", func(c serviceConfig) serviceConfig { c.TeamComms.MaxAge = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxAge = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxAge(); return err }, "team_comms.max_age"},
 		{"team comms max msgs per subject", func(c serviceConfig) serviceConfig { c.TeamComms.MaxMsgsPerSubject = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxMsgsPerSubject = &zeroInt64; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxMsgsPerSubject(); return err }, "team_comms.max_msgs_per_subject"},
 		{"team comms max message bytes", func(c serviceConfig) serviceConfig { c.TeamComms.MaxMessageBytes = nil; return c }, func(c serviceConfig) serviceConfig { c.TeamComms.MaxMessageBytes = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.teamCommsMaxMessageBytes(); return err }, "team_comms.max_message_bytes"},
@@ -91,17 +97,17 @@ func TestServiceConfigRejectsInvalidDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := map[string]string{
-		"empty":                      "",
-		"unknown":                    string(valid) + "unknown: true\n",
-		"multiple documents":         string(valid) + "---\nhttp: {}\n",
-		"inverted command timeouts":  strings.Replace(string(valid), "default_command_timeout: 120", "default_command_timeout: 660", 1),
+		"empty":                        "",
+		"unknown":                      string(valid) + "unknown: true\n",
+		"multiple documents":           string(valid) + "---\nhttp: {}\n",
+		"inverted command timeouts":    strings.Replace(string(valid), "default_command_timeout: 120", "default_command_timeout: 660", 1),
 		"duration string turn timeout": strings.Replace(string(valid), "default_turn_timeout: 900", "default_turn_timeout: 15m", 1),
-		"inverted team pull limits":  strings.Replace(string(valid), "default_pull_limit: 10", "default_pull_limit: 200", 1),
-		"bad team max_age":           strings.Replace(string(valid), "max_age: 604800", "max_age: 0", 1),
-		"bad team max_msgs":          strings.Replace(string(valid), "max_msgs_per_subject: 10000", "max_msgs_per_subject: 0", 1),
-		"bad team max_message_bytes": strings.Replace(string(valid), "max_message_bytes: 100000", "max_message_bytes: 0", 1),
-		"bad team max_pull_limit":    strings.Replace(string(valid), "max_pull_limit: 100", "max_pull_limit: 0", 1),
-		"bad team pull_batch_size":   strings.Replace(string(valid), "pull_batch_size: 64", "pull_batch_size: 0", 1),
+		"inverted team pull limits":    strings.Replace(string(valid), "default_pull_limit: 10", "default_pull_limit: 200", 1),
+		"bad team max_age":             strings.Replace(string(valid), "max_age: 604800", "max_age: 0", 1),
+		"bad team max_msgs":            strings.Replace(string(valid), "max_msgs_per_subject: 10000", "max_msgs_per_subject: 0", 1),
+		"bad team max_message_bytes":   strings.Replace(string(valid), "max_message_bytes: 100000", "max_message_bytes: 0", 1),
+		"bad team max_pull_limit":      strings.Replace(string(valid), "max_pull_limit: 100", "max_pull_limit: 0", 1),
+		"bad team pull_batch_size":     strings.Replace(string(valid), "pull_batch_size: 64", "pull_batch_size: 0", 1),
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {

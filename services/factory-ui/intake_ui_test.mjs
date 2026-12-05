@@ -104,8 +104,11 @@ test("the status line counts waiting events and ignores a zero time", () => {
   assert.deepEqual(plain(L.statusParts({ pending: 3, last_accepted: "2026-11-21T10:00:00Z", last_error: "boom" })), { pending: "3 events waiting", accepted: "2026-11-21T10:00:00Z", error: "boom" });
 });
 
-test("a new trigger chooses its input connector; Factory and GitHub events can be chosen", () => {
-  assert.deepEqual(plain(L.SOURCES.map((s) => [s.name, s.available])), [["Factory events", true], ["GitHub events", true], ["Slack", false], ["Linear", false], ["Jira", false]]);
+test("a new trigger chooses its input connector; all 9 sources including all 7 external connectors are available", () => {
+  assert.deepEqual(plain(L.SOURCES.map((s) => [s.name, s.available])), [
+    ["Factory events", true], ["GitHub events", true], ["Linear", true], ["Jira", true],
+    ["Confluence", true], ["Slack", true], ["Telegram", true], ["Discord", true], ["Twitch Chat", true],
+  ]);
   assert.equal(L.sourceName("factory"), "Factory events");
   assert.equal(L.sourceName("github"), "GitHub events");
   assert.match(source, /title: "New trigger"[\s\S]*"Input connector"/);
@@ -137,4 +140,21 @@ test("Intake follows the page structure and the shared controls", () => {
   assert.match(source, /Unticked, the trigger starts nothing and its events are kept; ticked again, it catches up/);
   assert.doesNotMatch(source, /randomUUID/, "the browser must never generate an intake binding id");
   assert.match(source, /api\("POST", API, value\)/, "a new trigger is created with POST so the connectors service assigns its id");
+});
+
+test("external connector trigger drafts validate instances/events and round-trip scopes, roles, and prefixes", () => {
+  const stored = {
+    id: "tw1", revision: "r2", name: "Twitch mod commands", source: "twitch",
+    workflow: "ops/triage", workflow_version: 1, enabled: true,
+    integration: {
+      instances: ["twitch-main"], event_types: ["chat.command"], scopes: ["streamer"],
+      allowed_roles: ["broadcaster", "moderator"], command_prefix: "!factory", mention_handle: "@factory", ignore_bots: true,
+    },
+  };
+  const draft = L.draft(stored);
+  assert.deepEqual(plain(L.problems(draft, "twitch")), []);
+  assert.deepEqual(plain(L.body(stored, draft)), stored);
+  assert.deepEqual(plain(L.problems(L.draft({ source: "slack" }), "slack")), [
+    "Enter a name.", "Choose a Slack connector instance.", "Choose a Slack event.", "Choose the workflow to start.",
+  ]);
 });

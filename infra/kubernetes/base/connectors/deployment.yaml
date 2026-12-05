@@ -52,8 +52,6 @@ spec:
               value: /var/run/secrets/kubernetes.io/serviceaccount/token
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
-            - name: ORCHESTRATOR_URL
-              value: http://orchestrator:8080
             - name: GIT_HOST_URL
               value: http://git-host:8080
             - name: GITHUB_API_URL

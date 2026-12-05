@@ -149,11 +149,14 @@ try {
     EVALUATION_URL: url("evaluation"), ORCHESTRATOR_URL: url("orchestrator"),
     AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
     SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: "http://127.0.0.1:1",
-    CONNECTORS_URL: "http://127.0.0.1:1", AGENT_URL: url("agent"),
+    CONNECTORS_URL: "http://127.0.0.1:1", INTEGRATIONS_URL: "http://127.0.0.1:1", AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: "http://127.0.0.1:1", TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`,
     TEMPORAL_NAMESPACE: "default", NATS_URL: `nats://127.0.0.1:${ports.nats}`,
     NATS_STREAM: "FACTORY_WORKFLOW_EVENTS",
+    GITHUB_NATS_STREAM: "GITHUB_EVENTS",
+    INTEGRATION_NATS_STREAM: "INTEGRATION_EVENTS",
     NATS_USER: "fixture-publisher", NATS_PASSWORD: "fixture-publisher",
+    NATS_INTAKE_USER: "fixture-consumer", NATS_INTAKE_PASSWORD: "fixture-consumer",
   };
 
   await ready(launch("blobstore", path.join(dir, "blobstore"), [

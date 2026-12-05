@@ -10,7 +10,7 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 # Central deployment list, in rollout order. Images are built from every services/*/Dockerfile.
-services := "jetstream llm-gateway openobserve telemetry-collector temporal blobstore sqldb agent-registry policy-registry skill-registry tool-gateway mcp-gateway playwright-mcp git-host connectors orchestrator evaluation agent factory-ui"
+services := "jetstream llm-gateway openobserve telemetry-collector temporal blobstore sqldb agent-registry policy-registry skill-registry tool-gateway mcp-gateway playwright-mcp mcp-atlassian git-host connectors integrations orchestrator evaluation agent factory-ui"
 cluster := "opensoftwarefactory"
 context := "kind-" + cluster
 namespace := "opensoftwarefactory"
@@ -559,6 +559,32 @@ _verify-connectors:
         sleep 0.25
     done
     curl -fsS http://127.0.0.1:18086/healthz >/dev/null
+
+# Build and deploy only integrations with its generated configuration.
+_update-integrations:
+    docker build --tag opensoftwarefactory-integrations:local services/integrations
+    kind load docker-image opensoftwarefactory-integrations:local --name {{cluster}}
+    kubectl --context {{context}} --namespace {{namespace}} apply -k infra/kubernetes/base/integrations
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart deployment/integrations
+    kubectl --context {{context}} --namespace {{namespace}} rollout status deployment/integrations --timeout=300s
+
+# Verify the running integrations service loaded its generated YAML settings.
+_verify-integrations:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/port-forward-cleanup.sh
+    config_name=$(kubectl --context {{context}} --namespace {{namespace}} get deployment/integrations -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+    config=$(kubectl --context {{context}} --namespace {{namespace}} get "configmap/$config_name" -o jsonpath='{.data.config\.yaml}')
+    diff -u infra/kubernetes/base/integrations/config.yaml <(printf '%s\n' "$config")
+    port_forward_log=$(mktemp)
+    kubectl --context {{context}} --namespace {{namespace}} port-forward service/integrations 18087:8080 >"$port_forward_log" 2>&1 &
+    port_forward_pid=$!
+    trap 'cleanup_port_forward "$?" "$port_forward_pid" "$port_forward_log"' EXIT
+    for _ in {1..20}; do
+        if curl -fsS http://127.0.0.1:18087/readyz >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+    curl -fsS http://127.0.0.1:18087/readyz >/dev/null
 
 # Load and roll out only the already-built evaluation image.
 _deploy-evaluation:

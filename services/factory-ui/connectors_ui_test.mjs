@@ -282,7 +282,7 @@ test("Git and MCP share the Connectors menu, with the dev pod view attached to G
 test("the page lists the Git repositories and the live dev pods", async () => {
   const ui = pages();
   await ui.open();
-  assert.equal(ui.context.$("connector-kinds").textContent, "Git", "the one connector kind");
+  assert.equal(ui.context.$("connector-kinds").textContent, "GitLinearJiraConfluenceSlackTelegramDiscordTwitch Chat", "Git plus the seven external connector kinds");
   assert.deepEqual(ui.rows(0), [
     ["claims-build", "Plain", "/git/browse/claims-build.git", "main", "No credential"],
     ["site", "GitHub", "https://github.com/acme/site", "trunk", "Read and write"],
@@ -429,7 +429,7 @@ test("deleting a repository and destroying a dev pod ask first", async () => {
   ui.answers.confirm = false;
   await destroy.onclick();
   await settle();
-  assert.equal(ui.questions.at(-1), "Destroy the dev pod on agent/pay-1a2b3c4d? Warning: a run still uses it (Ex06 Implementation · 3 min ago). Work that was not pushed is lost. [Destroy]");
+  assert.equal(ui.questions.at(-1), "Destroy the dev pod on agent/pay-1a2b3c4d?\nWarning: a run still uses it (Ex06 Implementation · 3 min ago).\nWork that was not pushed is lost. [Destroy]");
   assert.equal(ui.writes().length, 1);
   ui.answers.confirm = true;
   await find(ui.row(1, "agent/pay"), (n) => n.tag === "button" && n.textContent === "Destroy").onclick();
@@ -441,7 +441,7 @@ test("deleting a repository and destroying a dev pod ask first", async () => {
 });
 
 test("the dev pods are read again every 10 s while the page is open", () => {
-  assert.match(source, /state\.timer = setInterval\(async \(\) => \{ if \(document\.hidden\) return; await loadPods\(\); render\(\); \}, 10000\);/);
+  assert.match(source, /state\.timer = setInterval\(async \(\) => \{ if \(document\.hidden\) return; if \(state\.kind === "git"\) await loadPods\(\); else await loadIntegrations\(\); render\(\); \}, 10000\);/);
   assert.match(source, /hide\(\) \{ clearInterval\(state\.timer\); state\.timer = null; \},/);
 });
 
@@ -532,11 +532,11 @@ test("a dev pod that no longer exists is said to be gone, plainly", async () => 
 
 test("a dev pod is shut down from the Dev Pods list and from its own view, with a warning while a run uses it", async () => {
   const { destroyQuestion } = logic();
-  assert.equal(destroyQuestion({ workBranch: "agent/x", runs: [] }), "Destroy the dev pod on agent/x? Work that was not pushed is lost.");
-  assert.equal(destroyQuestion({ workBranch: "agent/x", runs: ["t1"] }, () => "Build · now"), "Destroy the dev pod on agent/x? Warning: a run still uses it (Build · now). Work that was not pushed is lost.");
-  assert.equal(destroyQuestion({ workBranch: "agent/x", runs: ["t1", "t2"] }), "Destroy the dev pod on agent/x? Warning: 2 runs still use it. Work that was not pushed is lost.");
-  assert.equal(destroyQuestion({ id: "pod-3", name: "scratch", runs: [] }), "Destroy the dev pod scratch? Its files are lost.");
-  assert.equal(destroyQuestion({ id: "pod-4", runs: [] }), "Destroy this dev pod? Its files are lost.");
+  assert.equal(destroyQuestion({ workBranch: "agent/x", runs: [] }), "Destroy the dev pod on agent/x?\nWork that was not pushed is lost.");
+  assert.equal(destroyQuestion({ workBranch: "agent/x", runs: ["t1"] }, () => "Build · now"), "Destroy the dev pod on agent/x?\nWarning: a run still uses it (Build · now).\nWork that was not pushed is lost.");
+  assert.equal(destroyQuestion({ workBranch: "agent/x", runs: ["t1", "t2"] }), "Destroy the dev pod on agent/x?\nWarning: 2 runs still use it.\nWork that was not pushed is lost.");
+  assert.equal(destroyQuestion({ id: "pod-3", name: "scratch", runs: [] }), "Destroy the dev pod scratch?\nIts files are lost.");
+  assert.equal(destroyQuestion({ id: "pod-4", runs: [] }), "Destroy this dev pod?\nIts files are lost.");
   // From the list: the pod a run holds warns; declined, nothing is deleted.
   const list = pages();
   await list.openPod("");
@@ -551,7 +551,7 @@ test("a dev pod is shut down from the Dev Pods list and from its own view, with 
   list.answers.confirm = true;
   destroy(rowsOf(list)[1]).onclick({ stopPropagation() {} });
   await settle();
-  assert.equal(list.questions.at(-1), "Destroy the dev pod on agent/nightly? Work that was not pushed is lost. [Destroy]");
+  assert.equal(list.questions.at(-1), "Destroy the dev pod on agent/nightly?\nWork that was not pushed is lost. [Destroy]");
   assert.deepEqual(list.writes().at(-1), { method: "DELETE", path: "/api/connectors/devpods/pod-2", body: undefined });
   assert.equal(list.notices.at(-1).text, "Destroyed");
   assert.equal(rowsOf(list).length, 1);
@@ -671,4 +671,34 @@ test("GitHub App connection callback and public GitHub import work through Conne
   assert.equal(parsed.githubInstallationId, 42);
   assert.deepEqual(plain(formProblems(parsed, parsed, ["claims"])), {});
   assert.equal(repositoryBody(parsed).github_installation_id, 42);
+});
+
+test("external integration adapters validate instances, convert minutes to seconds, keep edit secrets optional, and prepare MCP Gateway payloads", () => {
+  const { externalProviders, externalInstances, externalStatus, instanceProblems, instanceBody, gatewayServiceName, gatewayServiceBody } = logic();
+  const provs = externalProviders([
+    { kind: "twitch", display_name: "Twitch Chat", mode: "native", allowlist: ["twitch_send_chat_message"], denylist: ["twitch_update_channel_title"] },
+    { kind: "linear", display_name: "Linear", mode: "proxy", config_fields: [{ name: "workspace", label: "Workspace", type: "text", required: true }, { name: "poll_interval_seconds", label: "Poll interval", type: "minutes" }], secret_fields: [{ name: "api_key", label: "API key", type: "password", required: true }] },
+  ]);
+  assert.deepEqual(provs.map((p) => p.kind), ["linear", "twitch"], "sorted in canonical connector order");
+
+  const insts = externalInstances([{ id: "lin-eng", kind: "linear", name: "Engineering", revision: "r1", config: { workspace: "eng", poll_interval_seconds: 300 }, enabled: true, intake_enabled: true, last_status: { checked_at: "2026-12-03T10:00:00Z", ok: true } }]);
+  assert.deepEqual(plain(externalStatus(insts[0])), { tone: "done", label: "Connected", title: "Checked 2026-12-03T10:00:00Z" });
+
+  assert.deepEqual(plain(instanceProblems(provs[0], { id: "BAD", name: "", config: {}, secrets: {} }, null)), {
+    id: "Use lowercase letters, digits, or dashes (2-63 chars).",
+    name: "Enter a name.",
+    "cfg:workspace": "Enter workspace.",
+    "sec:api_key": "Enter api key.",
+  });
+  // Existing edit skips secret requirement when blank, and converts minutes -> seconds.
+  assert.deepEqual(plain(instanceProblems(provs[0], { name: "Eng", config: { workspace: "eng", poll_interval_seconds: "5" }, secrets: {} }, insts[0])), {});
+  const body = instanceBody(provs[0], { name: "Eng", config: { workspace: "eng", poll_interval_seconds: "5" }, secrets: { api_key: "" }, enabled: true, intakeEnabled: true }, insts[0]);
+  assert.deepEqual(plain(body), { kind: "linear", name: "Eng", config: { workspace: "eng", poll_interval_seconds: 300 }, enabled: true, intake_enabled: true, revision: "r1" });
+
+  assert.equal(gatewayServiceName(insts[0]), "ext-linear-lin-eng");
+  assert.deepEqual(plain(gatewayServiceBody(provs[1], { id: "tw-1", kind: "twitch" })), {
+    mcpconfig: { transport: "streamable-http", url: "http://integrations:8080/api/instances/tw-1/mcp" },
+    allowlist: ["twitch_send_chat_message"],
+    denylist: ["twitch_update_channel_title"],
+  });
 });

@@ -354,68 +354,7 @@ func TestGitHubPollerColdStartETagRateLimitAndDeterministicDedupe(t *testing.T) 
 	}
 }
 
-func TestGitHubIntakeBindingRoutingAndFiltering(t *testing.T) {
-	js := newFakeJetStream()
-	js.streams["GITHUB_EVENTS"] = &fakeStream{js: js, info: &jetstream.StreamInfo{State: jetstream.StreamState{LastSeq: 9}}}
-
-	blobs := newConditionalBlobs(t)
-	var submissions []map[string]any
-	orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		submissions = append(submissions, payload)
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"trace_id":"t-1","reused":false}`))
-	}))
-	defer orch.Close()
-
-	s, _ := newIntakeService(t, blobs, js, orch.URL)
-	s.githubEventStream = "GITHUB_EVENTS"
-
-	// Create enabled source: "github" binding.
-	body, _ := json.Marshal(IntakeBinding{
-		Name:            "Claims mentions",
-		Source:          "github",
-		Workflow:        "dev/issue-to-pr",
-		WorkflowVersion: 1,
-		Enabled:         true,
-		GitHub: &GitHubIntakeFilter{
-			Repositories: []string{"claims"},
-			EventTypes:   []string{"mention.factory"},
-			Labels:       []string{"Bug"},
-		},
-	})
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/intake/bindings", bytes.NewReader(body)))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create github binding status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var saved IntakeBinding
-	_ = json.Unmarshal(rec.Body.Bytes(), &saved)
-	consumerName := durableBindingName(saved.ID)
-	consumer, ok := js.consumers[consumerName]
-	if !ok || js.streams["GITHUB_EVENTS"].lastCreated.FilterSubjects[0] != "factory.github.>" {
-		t.Fatalf("consumer not created on GITHUB_EVENTS: %+v", js.streams["GITHUB_EVENTS"].lastCreated)
-	}
-
-	nonMatching, _ := json.Marshal(githubEvent{
-		ID: "ev-ignore", SchemaVersion: 1, Source: "github", Type: "mention.factory",
-		Repository: "claims", Actor: "ci-bot[bot]", ActorType: "Bot", Labels: []string{"bug"},
-	})
-	matching, _ := json.Marshal(githubEvent{
-		ID: "ev-match", SchemaVersion: 1, Source: "github", Type: "mention.factory",
-		Repository: "claims", Actor: "alice", ActorType: "User", Labels: []string{"bug"},
-		SourceBranch: defaultBranch, Number: 42,
-	})
-	msgIgnore := &fakeMsg{data: nonMatching, seq: 1}
-	msgMatch := &fakeMsg{data: matching, seq: 2}
-	consumer.batch = newFakeMessageBatch([]*fakeMsg{msgIgnore, msgMatch}, nil)
-
-	s.consumeBindings(context.Background())
-	if !msgIgnore.acked || !msgMatch.doubleAcked || len(submissions) != 1 || submissions[0]["event_id"] != "ev-match" {
-		t.Fatalf("ignore.acked=%v match.doubleAcked=%v submissions=%+v", msgIgnore.acked, msgMatch.doubleAcked, submissions)
-	}
-
+func TestGitHubSubjectAndIssueURLHelpers(t *testing.T) {
 	// Ensure nats subject sanitization replaces dots cleanly.
 	if got := githubEventSubject("acme.claims", "issue.opened"); got != "factory.github.acme_claims.issue.opened" {
 		t.Fatalf("subject=%q", got)
@@ -518,28 +457,6 @@ func TestGitHubWebhookEventVariantsAndBranchMatching(t *testing.T) {
 	// Unregistered repo is ignored without failing.
 	if code := sendWH("push", map[string]any{"ref": "refs/heads/" + defaultBranch, "after": "abc", "repository": map[string]any{"id": 1, "full_name": "other/repo"}}); code != 202 {
 		t.Fatalf("unregistered repo=%d", code)
-	}
-
-	// Branch & draft & mention handle filters on githubBindingMatches.
-	draftFalse := false
-	b := IntakeBinding{
-		Source: kindGitHub,
-		GitHub: &GitHubIntakeFilter{
-			Repositories:  []string{"claims"},
-			EventTypes:    []string{"check_run.completed", "pr.opened", "mention.factory"},
-			Branches:      []string{defaultBranch},
-			IgnoreDrafts:  &draftFalse,
-			MentionHandle: "@factory",
-		},
-	}
-	if !githubBindingMatches(&b, &githubEvent{SchemaVersion: 1, Type: "pr.opened", Repository: "claims", BaseBranch: defaultBranch, Draft: true}) {
-		t.Fatal("expected draft PR on matching base branch to pass with IgnoreDrafts=false")
-	}
-	if githubBindingMatches(&b, &githubEvent{SchemaVersion: 1, Type: "pr.opened", Repository: "claims", BaseBranch: "other"}) {
-		t.Fatal("unexpected branch match")
-	}
-	if !githubBindingMatches(&b, &githubEvent{SchemaVersion: 1, Type: "mention.factory", Repository: "claims", DefaultBranch: defaultBranch, Body: "@factory ping"}) {
-		t.Fatal("expected default branch & mention handle match")
 	}
 
 	// Canceled poller loop exits immediately.

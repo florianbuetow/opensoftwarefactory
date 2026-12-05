@@ -14,8 +14,10 @@ resources:
   - mcp-gateway
   - playwright-mcp
   - github-mcp
+  - mcp-atlassian
   - git-host
   - connectors
+  - integrations
   - orchestrator
   - evaluation
   - agent

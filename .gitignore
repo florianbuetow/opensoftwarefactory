@@ -43,6 +43,7 @@ PLAN.md
 /services/agent/agent
 /services/blobstore/blobstore
 /services/connectors/connectors
+/services/integrations/integrations
 /services/evaluation/evaluation
 /services/factory-ui/factory-ui
 /services/llm-gateway/llm-gateway

@@ -200,14 +200,14 @@ const ConnectorsLogic = (() => {
   const agentFiles = (entries) => (entries || []).filter((e) => !e.dir && AGENT_FILES.test(e.name));
 
   // destroyQuestion asks before a dev pod is shut down. A pod that a run still uses says so
-  // first, with the word Warning and the run's name: that run loses its working copy.
+  // on its own line with the word Warning and the run's name, before the loss notice.
   function destroyQuestion(pod, runLabel = (trace) => trace) {
     const held = (pod.runs || []).length;
-    const warning = held === 1 ? ` Warning: a run still uses it (${runLabel(pod.runs[0])}).` : held ? ` Warning: ${held} runs still use it.` : "";
+    const warning = held === 1 ? `Warning: a run still uses it (${runLabel(pod.runs[0])}).` : held ? `Warning: ${held} runs still use it.` : "";
     const target = pod.workBranch || pod.repository ? ` on ${pod.workBranch || pod.repository}` : pod.name ? ` ${pod.name}` : "";
     const subject = target ? `the dev pod${target}` : "this dev pod";
     const loss = pod.repository || pod.workBranch ? "Work that was not pushed is lost." : "Its files are lost.";
-    return `Destroy ${subject}?${warning} ${loss}`;
+    return [`Destroy ${subject}?`, warning, loss].filter(Boolean).join("\n");
   }
 
   // childPath joins a folder of the pod and a name in it; the root is "" or ".".
@@ -227,6 +227,101 @@ const ConnectorsLogic = (() => {
     KINDS, CREDENTIALS, TIMEOUT_MODES, kindWord, accessWord, timeoutModeWord, minutesFromSeconds, minutesText,
     podConfig, ttlText, ttlTip, repositories, repositoryLink, devPods, fileList, fileContent, gitOutput,
     repositoryBody, formProblems, timeLeft, phaseState, podHash, parsePodHash, childPath, agentFiles, destroyQuestion, diffLines,
+    EXTERNAL_KINDS: [["linear", "Linear"], ["jira", "Jira"], ["confluence", "Confluence"], ["slack", "Slack"], ["telegram", "Telegram"], ["discord", "Discord"], ["twitch", "Twitch Chat"]],
+    externalProviders(answer) {
+      const list = Array.isArray(answer) ? answer : [];
+      const order = ["linear", "jira", "confluence", "slack", "telegram", "discord", "twitch"];
+      return list.filter((p) => p && p.kind).map((p) => ({
+        kind: text(p.kind),
+        displayName: text(p.display_name) || text(p.kind),
+        mode: p.mode === "native" ? "native" : "proxy",
+        description: text(p.description),
+        eventTypes: Array.isArray(p.event_types) ? p.event_types.map(text) : [],
+        allowlist: Array.isArray(p.allowlist) ? p.allowlist.map(text) : [],
+        denylist: Array.isArray(p.denylist) ? p.denylist.map(text) : [],
+        configFields: Array.isArray(p.config_fields) ? p.config_fields : [],
+        secretFields: Array.isArray(p.secret_fields) ? p.secret_fields : [],
+      })).sort((a, b) => {
+        const ai = order.indexOf(a.kind), bi = order.indexOf(b.kind);
+        return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || a.displayName.localeCompare(b.displayName);
+      });
+    },
+    externalInstances(answer, kind = "") {
+      return (Array.isArray(answer) ? answer : []).filter((x) => x && x.id && (!kind || x.kind === kind)).map((x) => ({
+        id: text(x.id),
+        kind: text(x.kind),
+        name: text(x.name),
+        revision: text(x.revision),
+        config: x.config && typeof x.config === "object" ? x.config : {},
+        enabled: x.enabled !== false,
+        intakeEnabled: x.intake_enabled !== false,
+        lastStatus: {
+          checkedAt: time(x.last_status?.checked_at),
+          lastSyncedAt: time(x.last_status?.last_synced_at),
+          lastError: text(x.last_status?.last_error),
+          ok: x.last_status?.ok === true,
+        },
+      })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    },
+    externalStatus(inst) {
+      if (!inst.enabled) return { tone: "idle", label: "Disabled", title: "" };
+      const st = inst.lastStatus || {};
+      if (!st.checkedAt && !st.lastError) return { tone: "idle", label: "Not tested", title: "" };
+      if (st.ok) return { tone: "done", label: "Connected", title: st.checkedAt ? `Checked ${st.checkedAt}` : "" };
+      return { tone: "failed", label: "Failing", title: st.lastError || "Connection test failed" };
+    },
+    instanceProblems(meta, form, existing) {
+      const problems = {};
+      if (!existing) {
+        const id = String(form.id || "").trim();
+        if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(id)) problems.id = "Use lowercase letters, digits, or dashes (2-63 chars).";
+      }
+      if (!String(form.name || "").trim()) problems.name = "Enter a name.";
+      for (const f of meta?.configFields || []) {
+        const val = String(form.config?.[f.name] ?? "").trim();
+        if (f.required && !val) problems[`cfg:${f.name}`] = `Enter ${f.label.toLowerCase()}.`;
+        if (f.type === "minutes" && val && (!Number.isFinite(Number(val)) || Number(val) <= 0)) problems[`cfg:${f.name}`] = "Enter a positive number of minutes.";
+      }
+      for (const f of meta?.secretFields || []) {
+        const val = String(form.secrets?.[f.name] ?? "").trim();
+        if (!existing && f.required && !val) problems[`sec:${f.name}`] = `Enter ${f.label.toLowerCase()}.`;
+      }
+      return problems;
+    },
+    instanceBody(meta, form, existing) {
+      const config = {};
+      for (const f of meta?.configFields || []) {
+        const raw = String(form.config?.[f.name] ?? "").trim();
+        if (!raw) continue;
+        config[f.name] = f.type === "minutes" ? Math.round(Number(raw) * 60) : raw;
+      }
+      const secrets = {};
+      for (const f of meta?.secretFields || []) {
+        const raw = String(form.secrets?.[f.name] ?? "").trim();
+        if (raw) secrets[f.name] = raw;
+      }
+      const body = {
+        kind: meta.kind,
+        name: String(form.name || "").trim(),
+        config,
+        enabled: !!form.enabled,
+        intake_enabled: !!form.intakeEnabled,
+      };
+      if (!existing) body.id = String(form.id || "").trim();
+      if (existing?.revision) body.revision = existing.revision;
+      if (Object.keys(secrets).length) body.secrets = secrets;
+      return body;
+    },
+    gatewayServiceName(inst) {
+      return `ext-${inst.kind}-${inst.id}`;
+    },
+    gatewayServiceBody(meta, inst) {
+      return {
+        mcpconfig: { transport: "streamable-http", url: `http://integrations:8080/api/instances/${inst.id}/mcp` },
+        allowlist: [...(meta?.allowlist || [])],
+        denylist: [...(meta?.denylist || [])],
+      };
+    },
   };
 })();
 
@@ -234,10 +329,16 @@ const ConnectorsLogic = (() => {
 
 (() => {
   const API = "/api/connectors";
+  const IAPI = "/api/integrations";
   const L = ConnectorsLogic;
   const enc = encodeURIComponent;
-  const state = { repos: [], pods: [], defaults: null, defaultsError: "", github: { configured: false, slug: "" }, loaded: false, error: "", podsLoaded: false, podsError: "", timer: null, key: "" };
-  const kinds = $("connector-kinds"), main = $("connector-main");
+  const state = {
+    kind: "git",
+    repos: [], pods: [], defaults: null, defaultsError: "", github: { configured: false, slug: "" }, loaded: false, error: "", podsLoaded: false, podsError: "",
+    providers: [], providersLoaded: false, providersError: "", instances: [], instancesLoaded: false, instancesError: "",
+    timer: null, key: "",
+  };
+  const kinds = $("connector-kinds"), main = $("connector-main"), panelTitle = $("connector-panel-title"), newSlot = $("connector-new-slot");
 
   const runLabel = (trace) => (runIndex.records.has(trace) ? runIndex.label(trace) : midTruncate(trace, 13));
 
@@ -270,6 +371,284 @@ const ConnectorsLogic = (() => {
     try { state.pods = L.devPods(await api("GET", `${API}/devpods`)); state.podsError = ""; }
     catch (e) { state.podsError = `Cannot list the dev pods: ${e.message}`; }
     state.podsLoaded = true;
+  }
+
+  async function loadIntegrations() {
+    try {
+      const [provs, insts] = await Promise.all([api("GET", `${IAPI}/providers`), api("GET", `${IAPI}/instances`)]);
+      state.providers = L.externalProviders(provs);
+      state.instances = L.externalInstances(insts);
+      state.providersError = "";
+      state.instancesError = "";
+    } catch (e) {
+      if (!state.providers.length) state.providers = L.EXTERNAL_KINDS.map(([kind, displayName]) => ({ kind, displayName, mode: "proxy", configFields: [], secretFields: [], eventTypes: [], allowlist: [], denylist: [] }));
+      state.instancesError = `Cannot load external connectors: ${e.message}`;
+    }
+    state.providersLoaded = true;
+    state.instancesLoaded = true;
+  }
+
+  function currentProvider() {
+    return state.providers.find((p) => p.kind === state.kind) || L.EXTERNAL_KINDS.map(([kind, displayName]) => ({ kind, displayName, mode: "proxy", configFields: [], secretFields: [], eventTypes: [], allowlist: [], denylist: [] })).find((p) => p.kind === state.kind) || null;
+  }
+
+  function openExternalDialog(meta, inst) {
+    const existing = !!inst;
+    const id = (name) => `ext-conn-${name}`;
+    const errs = {};
+    const form = {
+      id: inst?.id || "",
+      name: inst?.name || "",
+      enabled: inst ? inst.enabled : true,
+      intakeEnabled: inst ? inst.intakeEnabled : true,
+      config: {},
+      secrets: {},
+    };
+    for (const f of meta.configFields || []) {
+      const raw = inst?.config?.[f.name];
+      form.config[f.name] = f.type === "minutes" && Number(raw) > 0 ? String(L.minutesFromSeconds(Number(raw))) : raw !== undefined && raw !== null ? String(raw) : "";
+    }
+    for (const f of meta.secretFields || []) form.secrets[f.name] = "";
+
+    const makeProblem = (key) => {
+      const p = h("p", { className: "error-text field-problem", role: "alert", hidden: true });
+      errs[key] = p;
+      return p;
+    };
+    const row = (label, control, key, tip = "") => {
+      control.id = id(key);
+      return h("div", { className: "field" }, h("label", { htmlFor: control.id, title: tip || undefined }, label), control, makeProblem(key));
+    };
+
+    const idInput = h("input", { value: form.id, disabled: existing, autocomplete: "off", spellcheck: false, placeholder: `${meta.kind}-prod` });
+    idInput.oninput = () => { form.id = idInput.value; };
+    const nameInput = h("input", { value: form.name, autocomplete: "off", placeholder: `${meta.displayName} workspace` });
+    nameInput.oninput = () => { form.name = nameInput.value; };
+
+    const cfgRows = (meta.configFields || []).map((f) => {
+      const inp = h("input", {
+        type: f.type === "url" ? "url" : "text",
+        inputMode: f.type === "minutes" ? "numeric" : undefined,
+        value: form.config[f.name] || "",
+        placeholder: f.placeholder || "",
+        autocomplete: "off",
+      });
+      inp.oninput = () => { form.config[f.name] = inp.value; };
+      return row(f.label, inp, `cfg:${f.name}`, f.tip || "");
+    });
+    const secRows = (meta.secretFields || []).map((f) => {
+      const inp = h("input", {
+        type: "password",
+        value: "",
+        autocomplete: "new-password",
+        spellcheck: false,
+        placeholder: existing ? "Unchanged" : (f.placeholder || ""),
+      });
+      inp.oninput = () => { form.secrets[f.name] = inp.value; };
+      return row(f.label, inp, `sec:${f.name}`, f.tip || "");
+    });
+
+    const enabledBox = h("input", { id: id("enabled"), type: "checkbox", checked: form.enabled });
+    enabledBox.onchange = () => { form.enabled = enabledBox.checked; };
+    const intakeBox = h("input", { id: id("intake"), type: "checkbox", checked: form.intakeEnabled });
+    intakeBox.onchange = () => { form.intakeEnabled = intakeBox.checked; };
+
+    const banner = h("p", { className: "error-text", role: "alert", hidden: true });
+    let busy = false;
+    const cancel = h("button", { type: "button", onclick: () => dlg.close() }, "Cancel");
+    const save = h("button", { type: "submit", className: "primary" }, "Save");
+    const dlg = openDialog({
+      title: existing ? `Edit ${inst.name}` : `New ${meta.displayName} connector`,
+      body: h("form", {
+        id: id("form"), className: "edit-form", noValidate: true,
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          if (busy) return;
+          const problems = L.instanceProblems(meta, form, inst);
+          for (const [k, el] of Object.entries(errs)) {
+            el.textContent = problems[k] || "";
+            el.hidden = !problems[k];
+          }
+          if (Object.keys(problems).length) return;
+          busy = true; save.disabled = true; cancel.disabled = true; banner.hidden = true;
+          try {
+            const payload = L.instanceBody(meta, form, inst);
+            if (existing) await api("PUT", `${IAPI}/instances/${enc(inst.id)}`, payload);
+            else await api("POST", `${IAPI}/instances`, payload);
+            dlg.close();
+            notify("Saved");
+            await loadIntegrations();
+            render(true);
+          } catch (e) {
+            banner.textContent = e.message;
+            banner.hidden = false;
+          } finally {
+            busy = false; save.disabled = false; cancel.disabled = false;
+          }
+        },
+      },
+        row("ID", idInput, "id", "Unique lowercase slug used in webhook and MCP URLs"),
+        row("Name", nameInput, "name", "Display name shown in Connectors and Intake"),
+        ...cfgRows,
+        ...secRows,
+        h("div", { className: "field check-field" }, h("label", { htmlFor: enabledBox.id, title: "Enables outbound MCP and webhook handling for this instance" }, enabledBox, "Enabled")),
+        h("div", { className: "field check-field" }, h("label", { htmlFor: intakeBox.id, title: "Forwards inbound events from this instance into JetStream" }, intakeBox, "Intake enabled")),
+        banner),
+      footer: [cancel, save],
+    });
+    if (!existing) idInput.focus(); else nameInput.focus();
+  }
+
+  async function testExternalInstance(inst) {
+    setStatus(`Testing ${inst.name}…`);
+    try {
+      const res = await api("POST", `${IAPI}/instances/${enc(inst.id)}/test`);
+      await loadIntegrations();
+      render(true);
+      setStatus(res?.probe?.detail || `${inst.name} connected`);
+    } catch (e) {
+      await loadIntegrations();
+      render(true);
+      setStatus(`Connection test failed: ${e.message}`, "error");
+    }
+  }
+
+  async function syncExternalInstance(inst) {
+    try {
+      const res = await api("POST", `${IAPI}/instances/${enc(inst.id)}/sync`);
+      await loadIntegrations();
+      render(true);
+      notify(`Synced (${Number(res?.events_published || 0)} event${res?.events_published === 1 ? "" : "s"})`);
+    } catch (e) {
+      setStatus(`Sync failed: ${e.message}`, "error");
+    }
+  }
+
+  async function deleteExternalInstance(inst) {
+    if (!(await confirmAction(`Delete ${inst.name} (${inst.id})? Its stored credentials are removed.`, "Delete"))) return;
+    try {
+      await api("DELETE", `${IAPI}/instances/${enc(inst.id)}`);
+      notify("Deleted");
+      await loadIntegrations();
+      render(true);
+    } catch (e) {
+      setStatus(`Not deleted: ${e.message}`, "error");
+    }
+  }
+
+  async function registerGatewayService(meta, inst) {
+    const svcName = L.gatewayServiceName(inst);
+    const body = L.gatewayServiceBody(meta, inst);
+    try {
+      await api("PUT", `/api/mcp-gateway/api/services/${enc(svcName)}`, body);
+      notify(`Registered ${svcName} in MCP Gateway`);
+    } catch (e) {
+      setStatus(`Gateway registration failed: ${e.message}`, "error");
+    }
+  }
+
+  async function inspectExternalTools(meta, inst) {
+    const status = h("p", { className: "muted" }, "Loading MCP tools…");
+    const list = h("div", { className: "connector-block" });
+    const toolSelect = h("select", { id: "ext-tool-name" });
+    const argsArea = h("textarea", { id: "ext-tool-args", rows: 5, className: "code", value: "{}" });
+    const outBox = h("pre", { id: "ext-tool-output", className: "file-block code", hidden: true });
+    const callErr = h("p", { className: "error-text", role: "alert", hidden: true });
+    const runBtn = h("button", { type: "button", className: "primary", disabled: true }, "Run tool");
+
+    let tools = [];
+    const fillSampleArgs = (toolName) => {
+      const spec = tools.find((t) => t.name === toolName);
+      const props = spec?.inputSchema?.properties || {};
+      const sample = {};
+      for (const [k, def] of Object.entries(props)) {
+        sample[k] = def?.type === "integer" || def?.type === "number" ? 1 : def?.type === "boolean" ? false : "";
+      }
+      argsArea.value = JSON.stringify(sample, null, 2);
+    };
+    toolSelect.onchange = () => fillSampleArgs(toolSelect.value);
+    runBtn.onclick = async () => {
+      callErr.hidden = true; outBox.hidden = true; runBtn.disabled = true;
+      try {
+        const parsed = JSON.parse(argsArea.value || "{}");
+        const res = await api("POST", `${IAPI}/instances/${enc(inst.id)}/tools/call`, { name: toolSelect.value, arguments: parsed });
+        outBox.textContent = typeof res?.result === "string" ? res.result : JSON.stringify(res, null, 2);
+        outBox.hidden = false;
+      } catch (e) {
+        callErr.textContent = e.message;
+        callErr.hidden = false;
+      } finally {
+        runBtn.disabled = false;
+      }
+    };
+
+    const dlg = openDialog({
+      title: `${inst.name} tools`,
+      body: h("div", { className: "edit-form" },
+        h("div", { className: "field" }, h("label", {}, "MCP endpoint"), h("code", {}, `/api/integrations/instances/${inst.id}/mcp`)),
+        h("div", { className: "field" }, h("label", {}, "Webhook endpoint"), h("code", {}, `/api/integrations/instances/${inst.id}/webhook`)),
+        status,
+        list,
+        h("div", { className: "field" }, h("label", { htmlFor: toolSelect.id }, "Tool"), toolSelect),
+        h("div", { className: "field" }, h("label", { htmlFor: argsArea.id }, "Arguments JSON"), argsArea),
+        h("div", { className: "intake-actions" }, runBtn),
+        callErr,
+        outBox),
+      footer: [
+        h("button", { type: "button", onclick: () => registerGatewayService(meta, inst), title: "Registers this connector inside MCP Gateway with starter allowlist and denylist" }, "Register in MCP Gateway"),
+        h("button", { type: "button", onclick: () => dlg.close() }, "Close"),
+      ],
+    });
+
+    try {
+      const res = await api("GET", `${IAPI}/instances/${enc(inst.id)}/tools`);
+      tools = Array.isArray(res?.tools) ? res.tools : [];
+      if (!tools.length) { status.textContent = "No MCP tools reported."; return; }
+      status.textContent = `${tools.length} tool${tools.length === 1 ? "" : "s"} (${res?.mode === "native" ? "Native MCP" : "Proxy MCP"})`;
+      toolSelect.replaceChildren(...tools.map((t) => h("option", { value: t.name }, t.name)));
+      fillSampleArgs(tools[0].name);
+      runBtn.disabled = false;
+      list.replaceChildren(dataTable(["Tool", "Description"], tools.map((t) => {
+        const tr = h("tr", {}, h("td", {}, h("code", {}, t.name)), h("td", {}, t.description || ""));
+        return clickableRow(tr, () => { toolSelect.value = t.name; fillSampleArgs(t.name); });
+      })));
+    } catch (e) {
+      status.textContent = `Cannot load tools: ${e.message}`;
+    }
+  }
+
+  function externalTable(meta) {
+    if (state.instancesError) return errorPanel(state.instancesError);
+    if (!state.instancesLoaded) return null;
+    const rows = state.instances.filter((x) => x.kind === meta.kind);
+    if (!rows.length) return emptyPanel(`No ${meta.displayName} connectors yet`);
+    const isPoller = (meta.configFields || []).some((f) => f.name === "poll_interval_seconds");
+    return dataTable(["Name", "ID", "Mode", "Status", "Intake", ""], rows.map((inst) => {
+      const st = L.externalStatus(inst);
+      const stop = (ev) => ev.stopPropagation();
+      const tr = h("tr", {},
+        h("td", {}, inst.name),
+        h("td", {}, h("code", {}, inst.id)),
+        h("td", {}, meta.mode === "native" ? "Native MCP" : "Proxy MCP"),
+        h("td", {}, statusChip(st.tone, st.label, st.title)),
+        h("td", {}, inst.intakeEnabled ? "Enabled" : "Paused"),
+        h("td", { className: "fit connector-actions", onclick: stop, onkeydown: stop },
+          h("button", { type: "button", title: "Probes credentials and upstream API reachability", onclick: () => testExternalInstance(inst) }, "Test"),
+          h("button", { type: "button", title: "Inspects exposed MCP tools and runs live tool calls", onclick: () => inspectExternalTools(meta, inst) }, "Tools"),
+          ...(isPoller ? [h("button", { type: "button", title: "Runs an immediate delta poll for new events", onclick: () => syncExternalInstance(inst) }, "Sync")] : []),
+          h("button", { type: "button", title: "Registers this connector inside MCP Gateway", onclick: () => registerGatewayService(meta, inst) }, "Gateway"),
+          h("button", { type: "button", className: "danger", title: `Deletes ${inst.name}`, onclick: () => deleteExternalInstance(inst) }, "Delete")));
+      tr.addEventListener("contextmenu", (ev) => openMenu(ev, [
+        ["Edit…", () => openExternalDialog(meta, inst), "", `Edits ${inst.name}`],
+        ["Test connection", () => testExternalInstance(inst), "", `Tests ${inst.name}`],
+        ["Inspect & test tools…", () => inspectExternalTools(meta, inst), "", "Lists and invokes MCP tools"],
+        ...(isPoller ? [["Sync now", () => syncExternalInstance(inst), "", `Polls ${meta.displayName} events now`]] : []),
+        ["Register in MCP Gateway", () => registerGatewayService(meta, inst), "", "Registers instance URL and starter policy in MCP Gateway"],
+        "-",
+        ["Delete", () => deleteExternalInstance(inst), "danger", `Deletes ${inst.name} and its credentials`],
+      ]));
+      return clickableRow(tr, () => openExternalDialog(meta, inst));
+    }), { name: 0 });
   }
 
   function timeoutControls(idPrefix, seconds, mode, defaults) {
@@ -587,23 +966,57 @@ const ConnectorsLogic = (() => {
     }), { name: 3, optional: [4] });
   }
 
+  function updateHeader(newBtn) {
+    if (panelTitle) panelTitle.textContent = state.kind === "git" ? "Git" : currentProvider()?.displayName || L.kindWord(state.kind);
+    if (newSlot) newSlot.replaceChildren(newBtn);
+  }
+
+  function renderKinds() {
+    const entries = [["git", "Git"], ...(state.providers.length ? state.providers.map((p) => [p.kind, p.displayName]) : L.EXTERNAL_KINDS)];
+    kinds.replaceChildren(...entries.map(([k, label]) => {
+      const li = h("li", { role: "option", tabIndex: 0, "aria-selected": String(state.kind === k) }, h("div", { className: "row-title" }, label));
+      const selectKind = () => {
+        if (state.kind === k) return;
+        state.kind = k;
+        location.hash = k === "git" ? "#connectors" : `#connectors/${enc(k)}`;
+        render(true);
+      };
+      li.onclick = selectKind;
+      li.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectKind(); } };
+      return li;
+    }));
+  }
+
   // render draws the page; without force it redraws only when something changed, and never
   // while a menu is open, so the outlined row stays.
   function render(force = false) {
-    const key = JSON.stringify([state.repos, state.pods, state.defaults, state.defaultsError, state.error, state.podsError, state.loaded, state.podsLoaded, state.pods.some((p) => p.timeoutMode === "after_start" || !p.runs.length) ? Math.floor(Date.now() / 60000) : 0,
+    const key = JSON.stringify([state.kind, state.providers, state.instances, state.instancesError, state.repos, state.pods, state.defaults, state.defaultsError, state.error, state.podsError, state.loaded, state.podsLoaded, state.pods.some((p) => p.timeoutMode === "after_start" || !p.runs.length) ? Math.floor(Date.now() / 60000) : 0,
       state.pods.flatMap((p) => p.runs).map(runLabel)]);
     if (!force && (key === state.key || !menu.hidden)) return;
     state.key = key;
-    kinds.replaceChildren(h("li", { role: "option", tabIndex: 0, "aria-selected": "true" }, h("div", { className: "row-title" }, "Git")));
+    renderKinds();
+    if (state.kind !== "git") {
+      const meta = currentProvider();
+      updateHeader(iconButton("plus", `New ${meta?.displayName || state.kind} connector`, () => meta && openExternalDialog(meta, null)));
+      fill(main,
+        h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title", title: meta?.description || undefined }, `${meta?.displayName || state.kind} instances`), meta ? externalTable(meta) : null));
+      return;
+    }
+    updateHeader(iconButton("plus", "New repository", () => editRepository(null)));
     fill(main,
       state.defaultsError ? errorPanel(state.defaultsError) : null,
       h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title" }, "Repositories"), repositoryTable()),
       h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title" }, "Dev pods"), podTable()));
   }
 
-  $("connector-new-slot").append(iconButton("plus", "New repository", () => editRepository(null)));
+  updateHeader(iconButton("plus", "New repository", () => editRepository(null)));
   main.addEventListener("contextmenu", (ev) => {
     if (ev.target.closest("tr")) return;
+    if (state.kind !== "git") {
+      const meta = currentProvider();
+      if (meta) openMenu(ev, [[`New ${meta.displayName} connector`, () => openExternalDialog(meta, null), "", `Adds a ${meta.displayName} connector`]]);
+      return;
+    }
     openMenu(ev, [
       ["Connect GitHub App…", startGitHubApp, "", state.github.configured ? "Installs or selects repositories from the Factory GitHub App" : "GitHub App is not configured", !state.github.configured],
       ["Import public GitHub…", importPublicGitHub, "", "Imports and tests a public GitHub repository by URL"],
@@ -613,10 +1026,13 @@ const ConnectorsLogic = (() => {
 
   tabs.connectors = {
     show(rest = "") {
+      const [sub = "", query = ""] = String(rest || "").split("?");
+      const cleanSub = decodeURIComponent(sub.replace(/^\/+/, ""));
+      if (cleanSub === "git" || L.EXTERNAL_KINDS.some(([k]) => k === cleanSub)) state.kind = cleanSub;
+      else if (!cleanSub) state.kind = "git";
       render(true);
-      loadDefaults().then(() => Promise.all([loadRepositories(), loadPods(), loadGitHubStatus()])).then(() => render(true));
+      loadDefaults().then(() => Promise.all([loadRepositories(), loadPods(), loadGitHubStatus(), loadIntegrations()])).then(() => render(true));
       runIndex.refresh().then(() => render(), () => {}); // the runs of a pod are named by their workflow
-      const query = String(rest || "").split("?")[1] || "";
       if (query) {
         const params = new URLSearchParams(query);
         const installID = params.get("github_installation_id");
@@ -631,7 +1047,7 @@ const ConnectorsLogic = (() => {
       }
       clearInterval(state.timer);
       // The dev pods are read again every 10 s while the page is open.
-      state.timer = setInterval(async () => { if (document.hidden) return; await loadPods(); render(); }, 10000);
+      state.timer = setInterval(async () => { if (document.hidden) return; if (state.kind === "git") await loadPods(); else await loadIntegrations(); render(); }, 10000);
     },
     hide() { clearInterval(state.timer); state.timer = null; },
   };

@@ -110,6 +110,11 @@ func run() error {
 		return fmt.Errorf("connecting to JetStream: %w", err)
 	}
 	defer nc.Close()
+	intakeNC, intakeJS, err := connectIntakeNATS()
+	if err != nil {
+		return fmt.Errorf("connecting intake JetStream: %w", err)
+	}
+	defer intakeNC.Close()
 	w := worker.New(c, pipeline.TaskQueue, worker.Options{})
 	w.RegisterWorkflowWithOptions(pipeline.Pipeline, workflow.RegisterOptions{Name: pipeline.WorkflowName})
 	w.RegisterWorkflowWithOptions(pipeline.Team, workflow.RegisterOptions{Name: pipeline.TeamWorkflowName})
@@ -122,7 +127,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	var evaluationURL, agentURL, temporalNamespace string
+	var evaluationURL, agentURL, temporalNamespace, workflowStream, githubStream, integrationStream string
 	for _, b := range []struct {
 		target *string
 		key    string
@@ -130,6 +135,9 @@ func run() error {
 		{&evaluationURL, "EVALUATION_URL"},
 		{&agentURL, "AGENT_URL"},
 		{&temporalNamespace, "TEMPORAL_NAMESPACE"},
+		{&workflowStream, "NATS_STREAM"},
+		{&githubStream, "GITHUB_NATS_STREAM"},
+		{&integrationStream, "INTEGRATION_NATS_STREAM"},
 	} {
 		v, envErr := requiredEnv(b.key)
 		if envErr != nil {
@@ -179,8 +187,10 @@ func run() error {
 	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: evaluationURL, maxBodyBytes: settings.MaxBodyBytes}
 	s.events = events
 	s.scheduler = newSchedulerService(s, blobs, settings.Scheduler)
+	s.intake = newIntakeService(blobs, intakeJS, s.acceptIntakeRun, logger, workflowStream, githubStream, integrationStream, settings.MaxBodyBytes, settings.Intake)
 	go events.run(ctx)
 	go s.scheduler.run(ctx)
+	go s.intake.run(ctx)
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("orchestrator listening", "address", httpServer.Addr)

@@ -283,9 +283,12 @@ try {
     BLOBSTORE_URL: url("blobstore"), BLOB_URL: url("blobstore") + "/blobs", EVALUATION_URL: url("evaluation"),
     ORCHESTRATOR_URL: url("orchestrator"), AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
     SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: "http://127.0.0.1:1",
-    CONNECTORS_URL: url("connectors"), AGENT_URL: url("agent"),
+    CONNECTORS_URL: url("connectors"), INTEGRATIONS_URL: "http://127.0.0.1:1", AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: url("mcp-gateway"), TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`, TEMPORAL_NAMESPACE: "default",
-    NATS_URL: `nats://127.0.0.1:${ports.nats}`, NATS_STREAM: "FACTORY_WORKFLOW_EVENTS", NATS_USER: "fixture-publisher", NATS_PASSWORD: "fixture-publisher",
+    NATS_URL: `nats://127.0.0.1:${ports.nats}`, NATS_STREAM: "FACTORY_WORKFLOW_EVENTS",
+    GITHUB_NATS_STREAM: "GITHUB_EVENTS", INTEGRATION_NATS_STREAM: "INTEGRATION_EVENTS",
+    NATS_USER: "fixture-publisher", NATS_PASSWORD: "fixture-publisher",
+    NATS_INTAKE_USER: "fixture-consumer", NATS_INTAKE_PASSWORD: "fixture-consumer",
   };
 
   await ready(launch("blobstore", path.join(dir, "blobstore"), ["-config", path.join(root, "infra/kubernetes/base/blobstore/config.yaml"), "-data", path.join(dir, "blobs"), "-addr", `127.0.0.1:${ports.blobstore}`], shared), url("blobstore") + "/healthz");
@@ -360,7 +363,7 @@ try {
   await api(url("orchestrator"), "POST", `/api/workflows/${encodeURIComponent("fixture/gh-handler")}/versions`, {
     steps: [{ id: "run", service: "agent", agent: "fixture/gh-worker@v1" }],
   }, 201);
-  await api(url("connectors"), "PUT", "/api/intake/bindings/gh-mentions", {
+  await api(url("orchestrator"), "PUT", "/api/intake/bindings/gh-mentions", {
     id: "gh-mentions", name: "GH Mentions", enabled: true, source: "github",
     workflow: "fixture/gh-handler", workflow_version: 1,
     github: { repositories: ["claims"], event_types: ["mention.factory"] },

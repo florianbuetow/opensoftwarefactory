@@ -152,6 +152,7 @@ type server struct {
 	logger                 *slog.Logger
 	events                 *eventService
 	scheduler              *schedulerService
+	intake                 *intakeService
 	now                    func() time.Time
 	httpClient             *http.Client
 	agentURL               string
@@ -173,6 +174,16 @@ func (s *server) withScheduler(fn func(http.ResponseWriter, *http.Request)) http
 	}
 }
 
+func (s *server) withIntake(fn func(*intakeService, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.intake == nil {
+			s.fail(w, http.StatusServiceUnavailable, errors.New("intake is unavailable"))
+			return
+		}
+		fn(s.intake, w, r)
+	}
+}
+
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -186,6 +197,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/workflows/{name}", s.deleteWorkflow)
 	mux.HandleFunc("POST /api/workflows/{name}/runs", s.startRun)
 	mux.HandleFunc("POST /api/intake/runs", s.startIntakeRun)
+	mux.HandleFunc("GET /api/intake/bindings", s.withIntake(func(i *intakeService, w http.ResponseWriter, r *http.Request) { i.listBindingsHandler(w, r) }))
+	mux.HandleFunc("POST /api/intake/bindings", s.withIntake(func(i *intakeService, w http.ResponseWriter, r *http.Request) { i.postBindingHandler(w, r) }))
+	mux.HandleFunc("GET /api/intake/bindings/{id}", s.withIntake(func(i *intakeService, w http.ResponseWriter, r *http.Request) { i.getBindingHandler(w, r) }))
+	mux.HandleFunc("PUT /api/intake/bindings/{id}", s.withIntake(func(i *intakeService, w http.ResponseWriter, r *http.Request) { i.putBindingHandler(w, r) }))
+	mux.HandleFunc("DELETE /api/intake/bindings/{id}", s.withIntake(func(i *intakeService, w http.ResponseWriter, r *http.Request) { i.deleteBindingHandler(w, r) }))
+	mux.HandleFunc("GET /api/intake/bindings/{id}/status", s.withIntake(func(i *intakeService, w http.ResponseWriter, r *http.Request) { i.bindingStatusHandler(w, r) }))
 	mux.HandleFunc("GET /api/schedules", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.listSchedulesHandler(w, r) }))
 	mux.HandleFunc("POST /api/schedules", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.postScheduleHandler(w, r) }))
 	mux.HandleFunc("POST /api/schedules/preview", s.withScheduler(func(w http.ResponseWriter, r *http.Request) { s.scheduler.previewScheduleHandler(w, r) }))

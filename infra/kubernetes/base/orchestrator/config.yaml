@@ -19,6 +19,10 @@ scheduler:
   tick_interval: 10
   due_grace_window: 60
   max_history_entries: 50
+intake:
+  tick_interval: 1
+  ack_wait_seconds: 30
+  fetch_batch_size: 32
 team_comms:
   max_age: 604800
   max_msgs_per_subject: 10000

@@ -50,6 +50,7 @@ type backends struct {
 	sqldb                                                               string
 	skills                                                              string
 	connectors                                                          string // the connector service: repositories and dev pods
+	integrations                                                        string // external SaaS connectors and webhook/stream ingestion
 	gitHost                                                             string // the demo Git server
 	chatTimeout                                                         time.Duration
 }
@@ -70,10 +71,11 @@ func run() error {
 		return err
 	}
 	var (
-		orchestratorURL, agentsURL, policiesURL, skillsURL, blobsURL     string
-		llmURL, mcpURL, toolsURL, evaluationsURL, sqldbURL               string
-		connectorsURL, gitHostURL, observabilityURL, observabilityConfig string
-		logCollectorURL, tracingHealthURL, tracingMetricsURL, seedDir    string
+		orchestratorURL, agentsURL, policiesURL, skillsURL, blobsURL  string
+		llmURL, mcpURL, toolsURL, evaluationsURL, sqldbURL            string
+		connectorsURL, integrationsURL, gitHostURL                    string
+		observabilityURL, observabilityConfig                         string
+		logCollectorURL, tracingHealthURL, tracingMetricsURL, seedDir string
 	)
 	if loadErr := loadRequiredEnv([]envBinding{
 		{&orchestratorURL, "ORCHESTRATOR_URL"},
@@ -87,6 +89,7 @@ func run() error {
 		{&evaluationsURL, "EVALUATION_URL"},
 		{&sqldbURL, "SQLDB_URL"},
 		{&connectorsURL, "CONNECTORS_URL"},
+		{&integrationsURL, "INTEGRATIONS_URL"},
 		{&gitHostURL, "GIT_HOST_URL"},
 		{&observabilityURL, "OBSERVABILITY_URL"},
 		{&observabilityConfig, "OBSERVABILITY_CONFIG"},
@@ -111,6 +114,7 @@ func run() error {
 		evaluations:  evaluationsURL,
 		sqldb:        sqldbURL,
 		connectors:   connectorsURL,
+		integrations: integrationsURL,
 		gitHost:      gitHostURL,
 		cluster:      &clusterProxy{apiBase: inClusterAPI(), dir: serviceAccountDir, logger: logger},
 		observability: loadObservability(config, validateObservabilityURL(observabilityURL),
@@ -199,6 +203,13 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 			return nil, err
 		}
 		mux.Handle("/api/connectors/", p)
+	}
+	if b.integrations != "" {
+		p, err := newProxy("/api/integrations", b.integrations, "/api", logger)
+		if err != nil {
+			return nil, err
+		}
+		mux.Handle("/api/integrations/", p)
 	}
 	if b.gitHost != "" {
 		p, err := newProxy("/git", b.gitHost, "", logger)
