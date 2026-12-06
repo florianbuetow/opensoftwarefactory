@@ -516,9 +516,12 @@ func TestUpstreamErrorBodyIsLoggedAcrossErrorShapes(t *testing.T) {
 		body string
 		want string
 	}{
-		"openai_object": {`{"error":{"message":"bad model"}}`, "bad model"},
-		"plain_string":  {`{"error":"The oMLX adapter does not support assistant response prefill."}`, "The oMLX adapter does not support assistant response prefill."},
-		"plain_text":    {"upstream refused\n", "upstream refused"},
+		"openai_object":    {`{"error":{"message":"bad model"}}`, "bad model"},
+		"object_with_code": {`{"error":{"code":"timeout","message":"pasted prompt verification timed out"}}`, "[timeout] pasted prompt verification timed out"},
+		"object_code_only": {`{"error":{"code":"timeout"}}`, "timeout"},
+		"object_same_code": {`{"error":{"code":"bad_request","message":"bad_request"}}`, "bad_request"},
+		"plain_string":     {`{"error":"The oMLX adapter does not support assistant response prefill."}`, "The oMLX adapter does not support assistant response prefill."},
+		"plain_text":       {"upstream refused\n", "upstream refused"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

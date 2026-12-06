@@ -245,8 +245,17 @@ func extractUpstreamError(raw []byte) string {
 				return msg
 			}
 		case map[string]any:
-			if msg, ok := v["message"].(string); ok && strings.TrimSpace(msg) != "" {
-				return strings.TrimSpace(msg)
+			msg, _ := v["message"].(string)
+			msg = strings.TrimSpace(msg)
+			code, _ := v["code"].(string)
+			code = strings.TrimSpace(code)
+			switch {
+			case code != "" && msg != "" && code != msg:
+				return fmt.Sprintf("[%s] %s", code, msg)
+			case msg != "":
+				return msg
+			case code != "":
+				return code
 			}
 		}
 	}

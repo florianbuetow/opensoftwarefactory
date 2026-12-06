@@ -124,8 +124,17 @@ func chat(ctx context.Context, client *http.Client, baseURL string, req *chatReq
 					reason = msg
 				}
 			case map[string]any:
-				if message, ok := v["message"].(string); ok && strings.TrimSpace(message) != "" {
-					reason = strings.TrimSpace(message)
+				msg, _ := v["message"].(string)
+				msg = strings.TrimSpace(msg)
+				code, _ := v["code"].(string)
+				code = strings.TrimSpace(code)
+				switch {
+				case code != "" && msg != "" && code != msg:
+					reason = fmt.Sprintf("[%s] %s", code, msg)
+				case msg != "":
+					reason = msg
+				case code != "":
+					reason = code
 				}
 			}
 		}
