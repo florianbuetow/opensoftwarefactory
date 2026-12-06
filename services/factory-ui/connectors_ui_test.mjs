@@ -96,6 +96,32 @@ test("a saved repository sends the contract's fields, and the token only when on
   assert.equal(repositoryBody({ ...form, timeoutMode: "after_start" }).timeout_mode, "after_start");
   assert.equal("timeout_mode" in repositoryBody({ ...form, timeoutMode: "" }), false, "empty timeout_mode lets server config apply");
   assert.equal(repositoryBody({ ...form, kind: "other" }).kind, "plain");
+  assert.equal(repositoryBody({ ...form, kind: "github", url: "florianbuetow/touchtask" }).url, "https://github.com/florianbuetow/touchtask");
+  assert.equal(repositoryBody({ ...form, kind: "github", url: "github.com/florianbuetow/touchtask.git" }).url, "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(repositoryBody({ ...form, kind: "github", url: "git@github.com:acme/site.git" }).url, "git@github.com:acme/site.git");
+  assert.equal(repositoryBody({ ...form, kind: "plain", url: "owner/repo" }).url, "owner/repo", "plain repositories are not rewritten");
+});
+
+test("GitHub URLs accept complete and partial forms and derive a valid lowercase name", () => {
+  const { normalizeGitHubURL, githubRepoName } = logic();
+  assert.equal(normalizeGitHubURL("https://github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(normalizeGitHubURL("https://github.com/florianbuetow/touchtask/", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
+  assert.equal(normalizeGitHubURL("https://www.github.com/florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
+  assert.equal(normalizeGitHubURL("http://github.com/florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
+  assert.equal(normalizeGitHubURL("github.com/florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
+  assert.equal(normalizeGitHubURL("www.github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(normalizeGitHubURL("florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
+  assert.equal(normalizeGitHubURL("/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(normalizeGitHubURL("git@github.com:florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(normalizeGitHubURL("ssh://git@github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
+  // Invalid or non-GitHub inputs pass through unchanged for backend validation.
+  assert.equal(normalizeGitHubURL("only-owner", { httpsOnly: true }), "only-owner");
+  assert.equal(normalizeGitHubURL("https://gitlab.com/acme/repo", { httpsOnly: true }), "https://gitlab.com/acme/repo");
+  assert.equal(normalizeGitHubURL("https://github.com/acme/repo?x=1", { httpsOnly: true }), "https://github.com/acme/repo?x=1");
+  // Derived names are lowercased and sanitized.
+  assert.equal(githubRepoName("https://github.com/florianbuetow/TouchTask.git"), "touchtask");
+  assert.equal(githubRepoName("florianbuetow/My_Repo"), "my-repo");
+  assert.equal(githubRepoName("only-owner"), "");
 });
 
 test("the repository form names what is missing, by field", () => {
@@ -640,7 +666,7 @@ test("GitHub App connection callback and public GitHub import work through Conne
     confirmAction: async () => true,
     setStatus: (text, kind = "") => notices.push({ text, kind }),
     setSaveState: (text = "Saved") => notices.push({ text, kind: "" }),
-    iconButton: (n, label, onclick) => new FakeNode("button"),
+    iconButton: (n, label, onclick) => { const b = new FakeNode("button"); b.onclick = onclick; return b; },
     emptyPanel: (t) => new FakeNode("div"), errorPanel: (t) => new FakeNode("div"), errorState: (t) => new FakeNode("div"),
     statusChip: () => new FakeNode("span"), dataTable: (_h, rows) => { const t = new FakeNode("table"); t.append(...rows); return t; },
     clickableRow: (tr, fn) => { tr.addEventListener("click", fn); return tr; },
@@ -671,6 +697,49 @@ test("GitHub App connection callback and public GitHub import work through Conne
   assert.equal(parsed.githubInstallationId, 42);
   assert.deepEqual(plain(formProblems(parsed, parsed, ["claims"])), {});
   assert.equal(repositoryBody(parsed).github_installation_id, 42);
+
+  // Public GitHub import accepts partial and complete URLs and auto-fills a valid lowercase name.
+  const openImport = async () => {
+    const newBtn = byId("connector-new-slot").children[0];
+    await newBtn.onclick();
+    const importBtn = find(dialogs.at(-1).body, (n) => n.tag === "button" && n.textContent === "Import public GitHub…");
+    importBtn.onclick();
+    await settle();
+    return dialogs.at(-1);
+  };
+
+  const partialDlg = await openImport();
+  assert.equal(partialDlg.title, "Import public GitHub repository");
+  const partialName = find(partialDlg.body, (n) => n.id === "gh-public-name");
+  const partialUrl = find(partialDlg.body, (n) => n.id === "gh-public-url");
+  partialUrl.value = "florianbuetow/TouchTask";
+  await fire(partialUrl, "input");
+  assert.equal(partialName.value, "touchtask", "auto-fills a lowercase name from a partial URL");
+  await partialDlg.footer[1].onclick();
+  await settle();
+  assert.equal(partialDlg.closed, true);
+  assert.deepEqual(ghCalls.filter((c) => c.method === "POST").at(-1), {
+    method: "POST",
+    path: "/api/connectors/git/github/public",
+    body: { name: "touchtask", url: "https://github.com/florianbuetow/TouchTask", default_branch: "", setup_command: "", timeout_mode: "since_last_usage" },
+  });
+
+  const completeDlg = await openImport();
+  const completeName = find(completeDlg.body, (n) => n.id === "gh-public-name");
+  const completeUrl = find(completeDlg.body, (n) => n.id === "gh-public-url");
+  completeName.value = "custom-name";
+  await fire(completeName, "input");
+  completeUrl.value = "github.com/florianbuetow/touchtask.git";
+  await fire(completeUrl, "input");
+  assert.equal(completeName.value, "custom-name", "manual name is preserved when URL changes");
+  await completeDlg.footer[1].onclick();
+  await settle();
+  assert.equal(completeDlg.closed, true);
+  assert.deepEqual(ghCalls.filter((c) => c.method === "POST").at(-1), {
+    method: "POST",
+    path: "/api/connectors/git/github/public",
+    body: { name: "custom-name", url: "https://github.com/florianbuetow/touchtask.git", default_branch: "", setup_command: "", timeout_mode: "since_last_usage" },
+  });
 });
 
 test("external integration adapters validate instances, convert minutes to seconds, keep edit secrets optional, and prepare MCP Gateway payloads", () => {

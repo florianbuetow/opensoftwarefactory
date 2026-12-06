@@ -12,6 +12,60 @@ const ConnectorsLogic = (() => {
   const CREDENTIALS = [["none", "No credential"], ["read", "Read"], ["read-write", "Read and write"]];
   const TIMEOUT_MODES = [["since_last_usage", "Since last usage"], ["after_start", "After start"]];
   const REPOSITORY_NAME = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
+  const GITHUB_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+  const validGitHubPair = (owner, repo) => owner !== "." && owner !== ".." && repo !== "." && repo !== ".."
+    && GITHUB_SEGMENT.test(owner) && GITHUB_SEGMENT.test(repo);
+  const sanitizeRepositoryName = (raw) => text(raw).split("/").pop().toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 63).replace(/[.-]+$/g, "");
+
+  // normalizeGitHubURL turns complete or partial GitHub repository URLs (owner/repo,
+  // github.com/owner/repo, https://(www.)github.com/owner/repo(.git), and when httpsOnly
+  // also http/ssh GitHub forms) into an https://github.com/owner/repo(.git) URL. Unrecognized
+  // inputs are returned trimmed so backend validation reports the exact error.
+  function normalizeGitHubURL(raw, { httpsOnly = false } = {}) {
+    const trimmed = text(raw).trim();
+    if (!trimmed || /\s/.test(trimmed)) return trimmed;
+    const sshShort = /^git@github\.com:([^/]+)\/([^/]+?)\/?$/i.exec(trimmed);
+    if (sshShort) {
+      if (!httpsOnly) return trimmed;
+      const hasGit = /\.git$/i.test(sshShort[2]);
+      const repo = sshShort[2].replace(/\.git$/i, "");
+      return validGitHubPair(sshShort[1], repo) ? `https://github.com/${sshShort[1]}/${repo}${hasGit ? ".git" : ""}` : trimmed;
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+      let url;
+      try { url = new URL(trimmed); }
+      catch { return trimmed; }
+      const host = url.hostname.toLowerCase();
+      if (host !== "github.com" && host !== "www.github.com") return trimmed;
+      const isHTTP = url.protocol === "https:" || (httpsOnly && url.protocol === "http:");
+      const isSSH = httpsOnly && url.protocol === "ssh:";
+      if (!isHTTP && !isSSH) return trimmed;
+      if (url.search || url.hash) return trimmed;
+      if (isHTTP && (url.username || url.password)) return trimmed;
+      const okPort = !url.port || (url.protocol === "https:" && url.port === "443")
+        || (url.protocol === "http:" && url.port === "80") || (url.protocol === "ssh:" && url.port === "22");
+      if (!okPort) return trimmed;
+      const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
+      if (parts.length !== 2) return trimmed;
+      const hasGit = /\.git$/i.test(parts[1]);
+      const repo = parts[1].replace(/\.git$/i, "");
+      if (!validGitHubPair(parts[0], repo)) return trimmed;
+      return `https://github.com/${parts[0]}/${repo}${hasGit ? ".git" : ""}`;
+    }
+    const cleaned = trimmed.replace(/^\/+|\/+$/g, "").replace(/^(?:www\.)?github\.com\//i, "");
+    const parts = cleaned.split("/");
+    if (parts.length !== 2) return trimmed;
+    const hasGit = /\.git$/i.test(parts[1]);
+    const repo = parts[1].replace(/\.git$/i, "");
+    return validGitHubPair(parts[0], repo) ? `https://github.com/${parts[0]}/${repo}${hasGit ? ".git" : ""}` : trimmed;
+  }
+
+  function githubRepoName(raw) {
+    const normalized = normalizeGitHubURL(raw, { httpsOnly: true });
+    const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(normalized);
+    return match ? sanitizeRepositoryName(match[2]) : "";
+  }
   const word = (pairs, value, fallback) => (pairs.find(([v]) => v === value) || [])[1] || fallback;
   const kindWord = (kind) => word(KINDS, kind, String(kind || ""));
   // accessWord says what the stored credential allows: "Read", "Read and write" or "No credential".
@@ -112,8 +166,9 @@ const ConnectorsLogic = (() => {
   // token as it is; a repository without a credential keeps none.
   function repositoryBody(form) {
     const mins = text(form.timeoutMinutes).trim();
+    const kind = form.kind === "github" ? "github" : "plain";
     const body = {
-      kind: form.kind === "github" ? "github" : "plain", url: text(form.url).trim(),
+      kind, url: kind === "github" ? normalizeGitHubURL(form.url) : text(form.url).trim(),
       default_branch: text(form.defaultBranch).trim() || "main", setup_command: text(form.setupCommand).trim(),
       approve_publish: !!form.approvePublish,
       credential: ["read", "read-write"].includes(form.credential) ? form.credential : "none",
@@ -225,7 +280,7 @@ const ConnectorsLogic = (() => {
 
   return {
     KINDS, CREDENTIALS, TIMEOUT_MODES, kindWord, accessWord, timeoutModeWord, minutesFromSeconds, minutesText,
-    podConfig, ttlText, ttlTip, repositories, repositoryLink, devPods, fileList, fileContent, gitOutput,
+    podConfig, ttlText, ttlTip, repositories, repositoryLink, normalizeGitHubURL, sanitizeRepositoryName, githubRepoName, devPods, fileList, fileContent, gitOutput,
     repositoryBody, formProblems, timeLeft, phaseState, podHash, parsePodHash, childPath, agentFiles, destroyQuestion, diffLines,
     EXTERNAL_KINDS: [["linear", "Linear"], ["jira", "Jira"], ["confluence", "Confluence"], ["slack", "Slack"], ["telegram", "Telegram"], ["discord", "Discord"], ["twitch", "Twitch Chat"]],
     externalProviders(answer) {
@@ -811,6 +866,13 @@ const ConnectorsLogic = (() => {
     const url = h("input", { id: "gh-public-url", autocomplete: "off", spellcheck: false, placeholder: "https://github.com/owner/repo" });
     const branch = h("input", { id: "gh-public-branch", autocomplete: "off", spellcheck: false, placeholder: "Default branch" });
     const setup = h("input", { id: "gh-public-setup", autocomplete: "off", spellcheck: false, placeholder: "No setup command" });
+    let nameTouched = false;
+    name.addEventListener("input", () => { nameTouched = name.value.trim() !== ""; });
+    url.addEventListener("input", () => {
+      if (nameTouched) return;
+      const derived = L.githubRepoName(url.value);
+      if (derived) name.value = derived;
+    });
     const { minutes: timeout, modeSelect: timeoutMode } = timeoutControls("gh-public", 0, "", state.defaults);
     const status = h("p", { className: "error-text field-problem", role: "alert", hidden: true });
     const save = h("button", { type: "button", className: "primary" }, "Test and save");
@@ -823,8 +885,11 @@ const ConnectorsLogic = (() => {
       try {
         const mins = timeout.value.trim();
         if (mins && !(Number.isInteger(Number(mins)) && Number(mins) >= 1)) throw new Error("Timeout must be whole minutes, 1 or more.");
+        const normalizedUrl = L.normalizeGitHubURL(url.value, { httpsOnly: true });
+        const repoName = name.value.trim() || L.githubRepoName(normalizedUrl);
+        if (repoName && !name.value.trim()) name.value = repoName;
         await api("POST", `${API}/git/github/public`, {
-          name: name.value.trim(), url: url.value.trim(), default_branch: branch.value.trim(),
+          name: repoName, url: normalizedUrl, default_branch: branch.value.trim(),
           setup_command: setup.value.trim(),
           timeout_seconds: mins ? Number(mins) * 60 : undefined,
           timeout_mode: timeoutMode.value,
@@ -861,15 +926,14 @@ const ConnectorsLogic = (() => {
     const repos = Array.isArray(listing?.repositories) ? listing.repositories : [];
     if (!repos.length) { setStatus(`No repositories are accessible for GitHub installation ${installationId}`, "error"); return; }
     const repoSelect = h("select", { id: "gh-app-repo" }, ...repos.map((r) => h("option", { value: r.full_name }, r.full_name)));
-    const sanitizeName = (full) => String(full || "").split("/").pop().toLowerCase().replace(/[^a-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
-    const name = h("input", { id: "gh-app-name", autocomplete: "off", spellcheck: false, value: sanitizeName(repos[0].full_name) });
+    const name = h("input", { id: "gh-app-name", autocomplete: "off", spellcheck: false, value: L.sanitizeRepositoryName(repos[0].full_name) });
     const branch = h("input", { id: "gh-app-branch", autocomplete: "off", spellcheck: false, value: repos[0].default_branch || "" });
     const setup = h("input", { id: "gh-app-setup", autocomplete: "off", spellcheck: false, placeholder: "No setup command" });
     const { minutes: timeout, modeSelect: timeoutMode } = timeoutControls("gh-app", 0, "", state.defaults);
     const approve = h("input", { id: "gh-app-approve", type: "checkbox", checked: false });
     repoSelect.onchange = () => {
       const picked = repos.find((r) => r.full_name === repoSelect.value);
-      name.value = sanitizeName(repoSelect.value);
+      name.value = L.sanitizeRepositoryName(repoSelect.value);
       branch.value = picked?.default_branch || "";
     };
     const status = h("p", { className: "error-text field-problem", role: "alert", hidden: true });
