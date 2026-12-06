@@ -1018,7 +1018,7 @@ func (s *Service) persistRunRecord(record *RunRecord, output string, meta Meta) 
 			parent = trace.ContextWithRemoteSpanContext(parent, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled, Remote: true}))
 		}
 	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, s.Settings.ChatSaveTimeout)
 	defer cancel()
 	attemptID := output + ".attempt-" + strconv.Itoa(int(record.Attempt)) + ".run.json"
 	if err = s.Store.Put(ctx, attemptID, data, meta); err != nil {

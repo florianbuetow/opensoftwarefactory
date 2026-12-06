@@ -12,7 +12,7 @@ pipeline:
   max_nudges: 3
   default_capacity: 16
   default_input_timeout: 300
-  default_command_timeout: 120
+  default_command_timeout: 600
   max_command_timeout: 600
   max_group_label: 80
 scheduler:

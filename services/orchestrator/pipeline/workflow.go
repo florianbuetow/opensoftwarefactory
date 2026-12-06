@@ -257,6 +257,7 @@ type Decision struct {
 const (
 	Approved = "approved"
 	Rejected = "rejected"
+	Failed   = "failed"
 )
 
 // PendingGate describes a gate step that waits for a decision.
@@ -925,8 +926,12 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 		var d Decision
 		c.Receive(ctx, &d)
 		gate, ok := gates[d.Step]
-		if !ok || (d.Decision != Approved && d.Decision != Rejected) || d.DecidedBy == "" {
+		if !ok || (d.Decision != Approved && d.Decision != Rejected && d.Decision != Failed) || d.DecidedBy == "" {
 			logger.Warn("ignoring decision without a waiting gate", "step", d.Step, "decision", d.Decision)
+			return
+		}
+		if gate.Publish != nil && d.Decision == Failed {
+			logger.Warn("ignoring fail decision on a publish request", "step", d.Step)
 			return
 		}
 		if gate.OnReject != "" && d.Decision == Rejected && strings.TrimSpace(d.Comment) == "" {
@@ -984,6 +989,16 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			if err := f.Get(ctx, &out); err != nil {
 				if failure == nil {
 					failure = fmt.Errorf("step %q failed: %w", gate.Step, err)
+				}
+				return
+			}
+			if d.Decision == Failed {
+				if failure == nil {
+					if strings.TrimSpace(d.Comment) != "" {
+						failure = fmt.Errorf("step %q failed by %s: %s", gate.Step, d.DecidedBy, d.Comment)
+					} else {
+						failure = fmt.Errorf("step %q failed by %s", gate.Step, d.DecidedBy)
+					}
 				}
 				return
 			}

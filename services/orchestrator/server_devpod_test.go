@@ -78,6 +78,10 @@ func TestDecisionsListPublishRequests(t *testing.T) {
 	if d := runner.decided["t"]; d.Step != "deliver.publish-2" || d.Decision != pipeline.Rejected {
 		t.Fatalf("decided %+v", runner.decided)
 	}
+	// A publish decision cannot be failed.
+	if code, body = call(t, http.MethodPost, srv.URL+"/api/decisions", `{"workflow_id":"t","step":"deliver.publish-2","decision":"failed","decided_by":"flo"}`); code != http.StatusBadRequest {
+		t.Fatalf("failed publish decision: %d %s", code, body)
+	}
 }
 
 func TestSavingDevPodStepsAndBackEdges(t *testing.T) {

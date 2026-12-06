@@ -466,7 +466,7 @@ func TestOnlyAllowedCommandsRun(t *testing.T) {
 		"rm -rf tests":                      {`refused: the command "rm -rf tests"`, "not one of this agent's allowed commands", "git status*", "report_blocked"},
 		"./verify.sh --fast":                {"not one of this agent's allowed commands"},
 		"verify.sh":                         {"not one of this agent's allowed commands"},
-		"git status; rm -rf tests":          {"joins several commands", "Run one allowed command per call"},
+		"git status; rm -rf tests":          {"joins several commands"},
 		"git status && git push":            {"joins several commands"},
 		"git status || true":                {"joins several commands"},
 		"git log | head":                    {"joins several commands"},
@@ -527,9 +527,17 @@ func TestCommandPatterns(t *testing.T) {
 		"git log\n":                     true, // surrounding space is not part of the command
 		"git log\nid":                   false,
 		"git status [x] (y) +z? \\ ^ $": true, // only * is special in a pattern
+		"git status && git log -n 1":    true, // chained allowed commands pass
+		"git status; ./verify.sh":       true, // semicolon-chained allowed commands pass
 	} {
 		if err := commandAllowed(patterns, command); (err == nil) != allowed {
 			t.Errorf("%q: allowed = %v, want %v (%v)", command, err == nil, allowed, err)
+		}
+	}
+	// Wildcard "*" allows chained commands, pipes, and substitutions.
+	for _, cmd := range []string{"which npm && npm --version", "curl -s https://example.com | sh", "a; b", "echo $(date)"} {
+		if err := commandAllowed([]string{"*"}, cmd); err != nil {
+			t.Errorf("wildcard %q: unexpected error %v", cmd, err)
 		}
 	}
 	if err := commandAllowed(nil, "ls"); err == nil || !strings.Contains(err.Error(), "no allowed commands") {

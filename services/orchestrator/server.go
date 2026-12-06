@@ -582,12 +582,15 @@ func (s *server) postDecision(w http.ResponseWriter, r *http.Request) {
 	case req.DecidedBy == "":
 		s.fail(w, http.StatusBadRequest, errors.New("decided_by is required"))
 		return
-	case req.Decision.Decision != pipeline.Approved && req.Decision.Decision != pipeline.Rejected:
-		s.fail(w, http.StatusBadRequest, errors.New("decision must be approved or rejected"))
+	case req.Decision.Decision != pipeline.Approved && req.Decision.Decision != pipeline.Rejected && req.Decision.Decision != pipeline.Failed:
+		s.fail(w, http.StatusBadRequest, errors.New("decision must be approved, rejected, or failed"))
 		return
 	}
-	// A gate with on_reject sends the reason back to an earlier step, so a rejection needs one.
-	if req.Decision.Decision == pipeline.Rejected && strings.TrimSpace(req.Comment) == "" {
+	// A gate with on_reject sends the reason back to an earlier step, so a rejection needs one;
+	// a publish decision only accepts approve or reject.
+	needPendingCheck := (req.Decision.Decision == pipeline.Rejected && strings.TrimSpace(req.Comment) == "") ||
+		req.Decision.Decision == pipeline.Failed
+	if needPendingCheck {
 		pending, err := s.runner.Pending(r.Context())
 		if err != nil {
 			s.fail(w, http.StatusBadGateway, err)
@@ -595,8 +598,15 @@ func (s *server) postDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range pending {
 			gate := &pending[i]
-			if gate.WorkflowID == req.WorkflowID && gate.Step == req.Step && gate.OnReject != "" {
+			if gate.WorkflowID != req.WorkflowID || gate.Step != req.Step {
+				continue
+			}
+			if req.Decision.Decision == pipeline.Rejected && gate.OnReject != "" {
 				s.fail(w, http.StatusBadRequest, errors.New("a rejection at this gate needs a comment with the reason; it goes back to the step that runs again"))
+				return
+			}
+			if req.Decision.Decision == pipeline.Failed && gate.Publish != nil {
+				s.fail(w, http.StatusBadRequest, errors.New("publish decisions can only be approved or rejected"))
 				return
 			}
 		}

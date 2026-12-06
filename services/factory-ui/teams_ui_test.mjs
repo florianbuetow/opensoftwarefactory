@@ -498,8 +498,10 @@ test("after a decision the selection goes to that decision's own record, never t
   assert.deepEqual(Array.from(recordIds(gate, undefined, "rejected", true)), [`${gate}.1`, gate]);
   // Every other decision is the gate's final record: never the Rejected record of an earlier round.
   assert.deepEqual(Array.from(recordIds(gate, 2, "approved", true)), [gate]);
+  assert.deepEqual(Array.from(recordIds(gate, 1, "failed", true)), [gate]);
   assert.deepEqual(Array.from(recordIds(gate, 1, "rejected", false)), [gate]);
   assert.deepEqual(Array.from(recordIds(gate, 1, "approved", false)), [gate]);
+  assert.deepEqual(Array.from(recordIds(gate, 1, "failed", false)), [gate]);
 
   // A selected item that was shown and is gone leaves nothing selected, whatever else waits.
   const other = "p:3f60/build|review", shown = { selected: "p:711f/build|review", seen: "p:711f/build|review", none: false };
@@ -834,10 +836,18 @@ test("a decision shows its gate's place in the workflow and says what Approve an
   assert.deepEqual([...accept.next], ["build", "docs"]);
   assert.equal(accept.approve, "Approve: Build and Docs run next.");
   assert.equal(accept.reject, "Reject: Plan runs again with your reason.");
+  assert.equal(accept.fail, "Fail: the gate fails and ends the run.");
   const end = context.out.outcomes(def, "end", title);
   assert.equal(end.approve, "Approve: the run completes.");
   assert.equal(end.reject, "Reject: the run ends.");
+  assert.equal(end.fail, "Fail: the gate fails and ends the run.");
   assert.equal(context.out.outcomes(def, "gone", title), null);
+  // Fail is offered on human gates (not publish decisions), does not require a reason, and renders Failed state.
+  assert.match(decisions, /const fail = publish \? null : h\("button", \{ type: "button", className: "danger", onclick: \(\) => decide\(c, "failed", comment\.value\.trim\(\)\) \}, "Fail"\);/);
+  assert.match(decisions, /fail\.disabled = !!blocked;/);
+  assert.match(decisions, /fail\.title = blocked \|\| "Fails this gate and ends the run";/);
+  assert.match(decisions, /if \(decision === "failed"\) return statusChip\("failed", "Failed"\);/);
+  assert.match(decisions, /decision === "failed" \? "Failed" : "Rejected"/);
   // Drawn read-only from the version the run used, under the question; never for a publish decision.
   assert.match(decisions, /if \(!publish\) gateMap\(c, \(box\) => detail\.querySelector\("\.panel-body > \.section"\)\?\.after\(box\)\);/);
   assert.match(decisions, /runWorkflow\(c\.workflow, version\),/);

@@ -78,3 +78,58 @@ test("confirmAction separates the question title from warning/loss notes and aut
   assert.match(style, /\.dialog\.confirm-dialog\s*\{\s*width:\s*fit-content;\s*min-width:\s*min\(440px,\s*calc\(100vw - 32px\)\);\s*max-width:\s*min\(680px,\s*calc\(100vw - 32px\)\);\s*\}/);
   assert.match(style, /\.dialog-title\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;[^}]*\}/);
 });
+
+test("openDialog passes dismissal reason to beforeClose and blocks backdrop dismissal until confirmed", async () => {
+  class Element {
+    constructor(tag) {
+      this.tagName = tag;
+      this.attributes = {};
+      this.children = [];
+      this.className = "";
+      this.onclick = null;
+      this.listeners = new Map();
+      this.removed = false;
+    }
+    setAttribute(k, v) { this.attributes[k] = v; }
+    append(...nodes) { this.children.push(...nodes); }
+    addEventListener(type, fn) { this.listeners.set(type, fn); }
+    removeEventListener(type) { this.listeners.delete(type); }
+    contains() { return false; }
+    querySelectorAll() { return []; }
+    focus() {}
+    remove() { this.removed = true; }
+  }
+  const appended = [];
+  const ctx = {
+    Node: Element,
+    document: {
+      createElement: (tag) => new Element(tag),
+      body: { append: (el) => appended.push(el) },
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    requestAnimationFrame: (fn) => fn(),
+    trapFocus: () => () => {},
+    menu: {},
+    closeMenu() {},
+  };
+  vm.runInNewContext(`"use strict"; ${helper}\n${dialogSection}`, ctx);
+
+  const reasons = [];
+  let allow = false;
+  ctx.openDialog({
+    title: "Import",
+    body: new Element("div"),
+    beforeClose: async (reason) => { reasons.push(reason); return allow; },
+  });
+  const backdrop = appended.at(-1);
+  backdrop.listeners.get("pointerdown")({ target: backdrop });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(reasons, ["backdrop"]);
+  assert.equal(backdrop.removed, false, "stays open when beforeClose rejects");
+
+  allow = true;
+  backdrop.listeners.get("keydown")({ key: "Escape", stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(reasons, ["backdrop", "escape"]);
+  assert.equal(backdrop.removed, true, "closes once beforeClose confirms");
+});

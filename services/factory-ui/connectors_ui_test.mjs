@@ -771,3 +771,39 @@ test("external integration adapters validate instances, convert minutes to secon
     denylist: ["twitch_update_channel_title"],
   });
 });
+
+test("repository and public GitHub import dialogs require confirmation before clicking away", async () => {
+  const ui = pages();
+  await ui.open();
+  await ui.context.$("connector-new-slot").children[0].onclick();
+  const repoDlg = ui.dialogs.at(-1);
+  assert.equal(repoDlg.title, "New repository");
+  assert.equal(typeof repoDlg.beforeClose, "function");
+
+  ui.answers.confirm = false;
+  assert.equal(await repoDlg.beforeClose("backdrop"), false, "backdrop click asks and stays open when declined");
+  assert.equal(ui.questions.at(-1), "Close without saving? [Close]");
+  assert.equal(await repoDlg.beforeClose("cancel"), true, "Cancel on untouched form closes without asking");
+
+  ui.field("Name").value = "touchtask";
+  assert.equal(await repoDlg.beforeClose("cancel"), false, "Cancel on dirty form asks before discarding");
+  assert.equal(ui.questions.at(-1), "Discard your unsaved changes? [Discard]");
+  ui.answers.confirm = true;
+  assert.equal(await repoDlg.beforeClose("backdrop"), true, "confirmed backdrop click closes");
+
+  // Public GitHub import dialog also requires confirmation when clicking away.
+  const importBtn = find(repoDlg.body, (n) => n.tag === "button" && n.textContent === "Import public GitHub…");
+  importBtn.onclick();
+  await settle();
+  const importDlg = ui.dialogs.at(-1);
+  assert.equal(importDlg.title, "Import public GitHub repository");
+  assert.equal(typeof importDlg.beforeClose, "function");
+  ui.answers.confirm = false;
+  assert.equal(await importDlg.beforeClose("backdrop"), false);
+  assert.equal(ui.questions.at(-1), "Close without saving? [Close]");
+  find(importDlg.body, (n) => n.id === "gh-public-url").value = "florianbuetow/touchtask";
+  assert.equal(await importDlg.beforeClose("backdrop"), false);
+  assert.equal(ui.questions.at(-1), "Discard your unsaved changes? [Discard]");
+  ui.answers.confirm = true;
+  assert.equal(await importDlg.beforeClose("backdrop"), true);
+});

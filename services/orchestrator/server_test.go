@@ -443,6 +443,15 @@ func TestDecisions(t *testing.T) {
 	if d := runner.decided["t/route"]; d.Step != "approve" || d.Decision != pipeline.Approved || d.DecidedBy != testUser || d.Comment != "go" {
 		t.Fatalf("decided %+v", runner.decided)
 	}
+	// Failing a gate with on_reject needs no comment.
+	runner.pending[0].OnReject = "spec"
+	failBody := `{"workflow_id":"t/route","step":"approve","decision":"failed","decided_by":"flo"}`
+	if code, body = call(t, http.MethodPost, srv.URL+"/api/decisions", failBody); code != http.StatusAccepted {
+		t.Fatalf("fail %d %s", code, body)
+	}
+	if d := runner.decided["t/route"]; d.Step != "approve" || d.Decision != pipeline.Failed || d.DecidedBy != testUser || d.Comment != "" {
+		t.Fatalf("failed decision %+v", runner.decided)
+	}
 	for name, bad := range map[string]string{
 		"no workflow": `{"step":"approve","decision":"approved","decided_by":"flo"}`,
 		"no step":     `{"workflow_id":"t","decision":"approved","decided_by":"flo"}`,

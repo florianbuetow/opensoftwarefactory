@@ -23,6 +23,7 @@ const DecisionsLogic = {
       next, back,
       approve: next.length ? `Approve: ${list(next)} ${next.length === 1 ? "runs" : "run"} next.` : "Approve: the run completes.",
       reject: back ? `Reject: ${title(back)} runs again with your reason.` : "Reject: the run ends.",
+      fail: "Fail: the gate fails and ends the run.",
     };
   },
 
@@ -200,9 +201,15 @@ const DecisionsLogic = {
   }
   const find = (id) => pending.get(id) || past.get(id);
 
+  function decisionChip(decision) {
+    if (decision === "approved") return statusChip("done", "Approved");
+    if (decision === "failed") return statusChip("failed", "Failed");
+    return statusChip("failed", "Rejected");
+  }
+
   function chip(c) {
     if (c.kind === "pending") return statusChip("waiting", "Waiting");
-    return c.rec.decision === "approved" ? statusChip("done", "Approved") : statusChip("failed", "Rejected");
+    return decisionChip(c.rec.decision);
   }
 
   function hashFor(id = state.selected) {
@@ -337,7 +344,7 @@ const DecisionsLogic = {
       if (!records.length) return;
       fill(box, h("h3", { className: "section-title" }, "Earlier rounds"), ...records.flatMap((r) => [
         h("div", { className: "run-meta" },
-          r.rec.decision === "approved" ? statusChip("done", "Approved") : statusChip("failed", "Rejected"),
+          decisionChip(r.rec.decision),
           h("span", { className: "sep" }, "·"), h("span", {}, `Round ${r.round}`),
           r.rec.decided_by ? [h("span", { className: "sep" }, "·"), h("span", { dataset: { full: r.rec.decided_by } }, r.rec.decided_by)] : null,
           r.rec.decided_at ? [h("span", { className: "sep" }, "·"), timeEl(r.rec.decided_at)] : null),
@@ -379,10 +386,11 @@ const DecisionsLogic = {
       comment.addEventListener("input", () => { comment.style.height = "auto"; comment.style.height = `${comment.scrollHeight + 2}px`; });
       const approve = h("button", { type: "button", className: "primary", onclick: () => decide(c, "approved", comment.value.trim()) }, "Approve");
       const reject = h("button", { type: "button", className: "danger", onclick: () => decide(c, "rejected", comment.value.trim()) }, "Reject");
+      const fail = publish ? null : h("button", { type: "button", className: "danger", onclick: () => decide(c, "failed", comment.value.trim()) }, "Fail");
       // A gate that returns rejections to a team asks for the reason: it is the message the team works from.
       const back = returns(c);
       if (back) comment.title = "Sent back to the team as a message to its lead agent when you reject";
-      // Both stay disabled, with the reason as their tooltip, until the documents the decision is based on are shown.
+      // All stay disabled, with the reason as their tooltip, until the documents the decision is based on are shown.
       const renderButtons = () => {
         const blocked = DecisionsLogic.blocked(creator(), state.ready === c.id);
         approve.disabled = !!blocked;
@@ -390,11 +398,15 @@ const DecisionsLogic = {
         const reason = blocked || (back && !comment.value.trim() ? "Needs a reason" : "");
         reject.disabled = !!reason;
         reject.title = reason || (back ? "Records your rejection and sends the reason back to the team" : "Records your rejection and ends the run");
+        if (fail) {
+          fail.disabled = !!blocked;
+          fail.title = blocked || "Fails this gate and ends the run";
+        }
       };
       comment.addEventListener("input", renderButtons);
       renderButtons();
       blocks.loaded.then(() => { if (state.blocks === blocks) { state.ready = c.id; renderButtons(); } });
-      outcome = h("div", { className: "section" }, h("div", { className: "actions" }, h("div", { className: "field" }, h("label", { htmlFor: comment.id }, back ? "Reason" : "Comment"), comment), reject, approve));
+      outcome = h("div", { className: "section" }, h("div", { className: "actions" }, h("div", { className: "field" }, h("label", { htmlFor: comment.id }, back ? "Reason" : "Comment"), comment), fail, reject, approve));
     } else if (c.rec.comment) {
       const comment = docView();
       comment.setText(c.rec.comment);
@@ -449,7 +461,7 @@ const DecisionsLogic = {
       svg.setAttribute("width", width);
       svg.setAttribute("height", 200);
       svg.setAttribute("role", "img");
-      svg.setAttribute("aria-label", `${titleCase(gate)} in ${titleCase(c.workflow)}. ${out.approve} ${out.reject}`);
+      svg.setAttribute("aria-label", `${titleCase(gate)} in ${titleCase(c.workflow)}. ${out.approve} ${out.reject} ${out.fail}`);
       const pending = c.kind === "pending";
       WorkflowGraph.drawGraph(svg, w, {
         view, selected: gate, idPrefix: "gate-",
@@ -461,7 +473,7 @@ const DecisionsLogic = {
       });
       place(h("div", { className: "section gate-map-section" },
         h("div", { className: "run-graph-wrap" }, svg),
-        h("p", { className: "gate-outcomes" }, h("span", {}, out.approve), " ", h("span", {}, out.reject))));
+        h("p", { className: "gate-outcomes" }, h("span", {}, out.approve), " ", h("span", {}, out.reject), " ", h("span", {}, out.fail))));
     })().catch(() => { /* the decision still shows; the map is only where it sits */ });
   }
 
@@ -481,7 +493,7 @@ const DecisionsLogic = {
     deciding.add(key);
     try {
       await api("POST", API, { workflow_id: c.d.workflow_id, step: c.d.step, decision, comment, decided_by: by });
-      setSaveState(decision === "approved" ? "Approved" : "Rejected");
+      setSaveState(decision === "approved" ? "Approved" : decision === "failed" ? "Failed" : "Rejected");
       decided.add(key);
       pending.delete(c.id);
       // The menu badge and the run's waiting state follow at once, not at the next poll; the

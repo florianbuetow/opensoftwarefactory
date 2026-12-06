@@ -997,9 +997,9 @@ function openDialog({ title, body, footer, width = 440, className = "", onClose,
   const backdrop = h("div", { className: "dialog-backdrop" }, box);
   document.body.append(backdrop);
   const release = trapFocus(box);
-  const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); void attemptClose(); } };
+  const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); void attemptClose("escape"); } };
   backdrop.addEventListener("keydown", onKey);
-  backdrop.addEventListener("pointerdown", (ev) => { if (ev.target === backdrop) void attemptClose(); });
+  backdrop.addEventListener("pointerdown", (ev) => { if (ev.target === backdrop) void attemptClose("backdrop"); });
   window.addEventListener("hashchange", close, { once: true }); // navigating away closes it
   let closed = false;
   let closing = false;
@@ -1012,12 +1012,12 @@ function openDialog({ title, body, footer, width = 440, className = "", onClose,
     release();
     onClose?.();
   }
-  async function attemptClose() {
+  async function attemptClose(reason = "") {
     if (closed || closing) return;
     if (!beforeClose) { close(); return; }
     closing = true;
     try {
-      if (await beforeClose()) close();
+      if (await beforeClose(reason)) close();
     } finally {
       closing = false;
     }

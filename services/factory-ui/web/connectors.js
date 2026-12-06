@@ -396,6 +396,10 @@ const ConnectorsLogic = (() => {
   const kinds = $("connector-kinds"), main = $("connector-main"), panelTitle = $("connector-panel-title"), newSlot = $("connector-new-slot");
 
   const runLabel = (trace) => (runIndex.records.has(trace) ? runIndex.label(trace) : midTruncate(trace, 13));
+  const confirmDialogDismiss = (reason, dirty) => {
+    if (reason === "cancel" && !dirty) return true;
+    return confirmAction(dirty ? "Discard your unsaved changes?" : "Close without saving?", dirty ? "Discard" : "Close");
+  };
 
   async function loadDefaults() {
     try {
@@ -508,12 +512,15 @@ const ConnectorsLogic = (() => {
     const intakeBox = h("input", { id: id("intake"), type: "checkbox", checked: form.intakeEnabled });
     intakeBox.onchange = () => { form.intakeEnabled = intakeBox.checked; };
 
+    const initialForm = JSON.stringify(form);
+    const isDirty = () => JSON.stringify(form) !== initialForm;
     const banner = h("p", { className: "error-text", role: "alert", hidden: true });
     let busy = false;
-    const cancel = h("button", { type: "button", onclick: () => dlg.close() }, "Cancel");
+    const cancel = h("button", { type: "button", onclick: () => dlg.attemptClose("cancel") }, "Cancel");
     const save = h("button", { type: "submit", className: "primary" }, "Save");
     const dlg = openDialog({
       title: existing ? `Edit ${inst.name}` : `New ${meta.displayName} connector`,
+      beforeClose: (reason) => confirmDialogDismiss(reason, isDirty()),
       body: h("form", {
         id: id("form"), className: "edit-form", noValidate: true,
         onsubmit: async (ev) => {
@@ -803,8 +810,10 @@ const ConnectorsLogic = (() => {
       timeoutMinutes: timeout.value, timeoutMode: timeoutMode.value, approvePublish: approve.checked, credential: credential.value, token: token.value,
       githubInstallationId: repo?.githubInstallationId || 0, githubRepositoryId: repo?.githubRepositoryId || 0,
     });
+    const initialForm = JSON.stringify(read());
+    const isDirty = () => JSON.stringify(read()) !== initialForm;
     const save = h("button", { type: "button", className: "primary" }, "Save");
-    const cancel = h("button", { type: "button", onclick: () => dlg.close() }, "Cancel");
+    const cancel = h("button", { type: "button", onclick: () => dlg.attemptClose("cancel") }, "Cancel");
     const submit = async () => {
       const form = read();
       const problems = L.formProblems(form, repo, state.repos.map((r) => r.name));
@@ -843,7 +852,12 @@ const ConnectorsLogic = (() => {
     const footer = repo?.githubInstallationId
       ? [h("button", { type: "button", onclick: () => syncGitHubRepository(repo) }, "Sync now"), cancel, save]
       : [cancel, save];
-    const dlg = openDialog({ title: repo ? "Edit repository" : "New repository", body, footer });
+    const dlg = openDialog({
+      title: repo ? "Edit repository" : "New repository",
+      body,
+      footer,
+      beforeClose: (reason) => confirmDialogDismiss(reason, isDirty()),
+    });
   }
 
   async function syncGitHubRepository(repo) {
@@ -874,9 +888,11 @@ const ConnectorsLogic = (() => {
       if (derived) name.value = derived;
     });
     const { minutes: timeout, modeSelect: timeoutMode } = timeoutControls("gh-public", 0, "", state.defaults);
+    const initialTimeoutMode = timeoutMode.value;
+    const isDirty = () => !!(name.value.trim() || url.value.trim() || branch.value.trim() || setup.value.trim() || timeout.value.trim() || timeoutMode.value !== initialTimeoutMode);
     const status = h("p", { className: "error-text field-problem", role: "alert", hidden: true });
     const save = h("button", { type: "button", className: "primary" }, "Test and save");
-    const cancel = h("button", { type: "button", onclick: () => dlg.close() }, "Cancel");
+    const cancel = h("button", { type: "button", onclick: () => dlg.attemptClose("cancel") }, "Cancel");
     const submit = async () => {
       if (save.disabled) return;
       status.hidden = true;
@@ -916,7 +932,12 @@ const ConnectorsLogic = (() => {
       h("div", { className: "field" }, h("label", { htmlFor: timeoutMode.id }, "Timeout mode"), timeoutMode),
       status,
       h("button", { type: "submit", hidden: true, tabIndex: -1, "aria-hidden": "true" }));
-    const dlg = openDialog({ title: "Import public GitHub repository", body, footer: [cancel, save] });
+    const dlg = openDialog({
+      title: "Import public GitHub repository",
+      body,
+      footer: [cancel, save],
+      beforeClose: (reason) => confirmDialogDismiss(reason, isDirty()),
+    });
   }
 
   async function openGitHubAppSelect(installationId) {
@@ -936,9 +957,12 @@ const ConnectorsLogic = (() => {
       name.value = L.sanitizeRepositoryName(repoSelect.value);
       branch.value = picked?.default_branch || "";
     };
+    const readState = () => JSON.stringify([repoSelect.value, name.value, branch.value, setup.value, timeout.value, timeoutMode.value, approve.checked]);
+    const initialAppState = readState();
+    const isDirty = () => readState() !== initialAppState;
     const status = h("p", { className: "error-text field-problem", role: "alert", hidden: true });
     const save = h("button", { type: "button", className: "primary" }, "Test and connect");
-    const cancel = h("button", { type: "button", onclick: () => dlg.close() }, "Cancel");
+    const cancel = h("button", { type: "button", onclick: () => dlg.attemptClose("cancel") }, "Cancel");
     const submit = async () => {
       if (save.disabled) return;
       status.hidden = true;
@@ -976,7 +1000,12 @@ const ConnectorsLogic = (() => {
       h("div", { className: "field check-field" }, h("label", { className: "check", htmlFor: approve.id }, approve, "Ask a person before publishing")),
       status,
       h("button", { type: "submit", hidden: true, tabIndex: -1, "aria-hidden": "true" }));
-    const dlg = openDialog({ title: `Connect GitHub App (${listing.account || installationId})`, body, footer: [cancel, save] });
+    const dlg = openDialog({
+      title: `Connect GitHub App (${listing.account || installationId})`,
+      body,
+      footer: [cancel, save],
+      beforeClose: (reason) => confirmDialogDismiss(reason, isDirty()),
+    });
   }
 
   async function deleteRepository(repo) {

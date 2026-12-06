@@ -154,8 +154,8 @@ time { white-space: nowrap; }
 .decision-detail .panel-body, .decisions-panel .panel-body { padding: 0; }
 .decision-detail .question { font-size: 1.125rem; font-weight: 600; line-height: 1.3; margin: 0 0 4px; }
 .decision-where { margin: 0 0 8px; font-size: .8125rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.decision-detail .actions { display: flex; align-items: flex-end; gap: 8px; }
-.decision-detail .actions .field { flex: 1; }
+.decision-detail .actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.decision-detail .actions .field { flex: 1 1 160px; }
 #decision-comment { display: block; padding: 5px 10px; line-height: 20px; resize: none; overflow: hidden; } /* one line is as tall as the buttons */
 .page.no-list > .list-panel { display: none; }
 .page-list.no-list, .page-cluster.no-list { grid-template-columns: minmax(0, 1fr); }

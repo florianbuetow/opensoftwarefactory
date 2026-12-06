@@ -116,9 +116,48 @@ func hasShellOperator(command string) bool {
 	return strings.ContainsAny(command, ";|`\n\r") || strings.Contains(command, "&&") || strings.Contains(command, "$(")
 }
 
-// commandAllowed checks a command against an agent's allowed command patterns. A command
-// with a shell operator passes only when a pattern is exactly that text; otherwise "git log*"
-// would also allow "git log; rm -rf .".
+// hasSubstitution reports whether a command contains command substitution (`...` or $(...)).
+func hasSubstitution(command string) bool {
+	return strings.Contains(command, "`") || strings.Contains(command, "$(")
+}
+
+// splitChainedCommands splits a chained/piped command on &&, ||, ;, |, and newlines.
+func splitChainedCommands(command string) []string {
+	var parts []string
+	var cur strings.Builder
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if (c == '&' && i+1 < len(command) && command[i+1] == '&') || (c == '|' && i+1 < len(command) && command[i+1] == '|') {
+			parts = append(parts, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			i++
+			continue
+		}
+		if c == ';' || c == '|' || c == '\n' || c == '\r' {
+			parts = append(parts, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	parts = append(parts, strings.TrimSpace(cur.String()))
+	return parts
+}
+
+func matchesAnyPattern(patterns []string, command string) bool {
+	for _, pattern := range patterns {
+		if commandMatches(strings.TrimSpace(pattern), command) {
+			return true
+		}
+	}
+	return false
+}
+
+// commandAllowed checks a command against an agent's allowed command patterns.
+// A wildcard "*" pattern allows any command, including chained commands.
+// With narrower patterns, chained commands (&&, ||, ;, |, newlines) are allowed when
+// either the full command matches an exact pattern or every sub-command matches an
+// allowed pattern (preventing e.g. "git log*" from allowing "git log; rm -rf .").
 func commandAllowed(patterns []string, command string) error {
 	command = strings.TrimSpace(command)
 	if command == "" {
@@ -128,18 +167,34 @@ func commandAllowed(patterns []string, command string) error {
 	if len(patterns) > 0 {
 		allowed = "Allowed commands (* stands for any text): " + strings.Join(patterns, ", ") + "."
 	}
+	for _, pattern := range patterns {
+		if strings.TrimSpace(pattern) == "*" {
+			return nil
+		}
+	}
 	if hasShellOperator(command) {
 		for _, pattern := range patterns {
 			if strings.TrimSpace(pattern) == command {
 				return nil
 			}
 		}
-		return fmt.Errorf("refused: the command %q joins several commands with ;, &&, ||, |, backticks, $( or a line break, and that is only allowed when an allowed command is exactly this text. Run one allowed command per call. %s If the task cannot be done this way, call report_blocked with the reason", command, allowed)
-	}
-	for _, pattern := range patterns {
-		if commandMatches(strings.TrimSpace(pattern), command) {
-			return nil
+		if !hasSubstitution(command) {
+			parts := splitChainedCommands(command)
+			allAllowed := len(parts) > 0
+			for _, part := range parts {
+				if part == "" || !matchesAnyPattern(patterns, part) {
+					allAllowed = false
+					break
+				}
+			}
+			if allAllowed {
+				return nil
+			}
 		}
+		return fmt.Errorf("refused: the command %q joins several commands with ;, &&, ||, |, backticks, $( or a line break, and not all parts match an allowed command. %s If the task cannot be done this way, call report_blocked with the reason", command, allowed)
+	}
+	if matchesAnyPattern(patterns, command) {
+		return nil
 	}
 	return fmt.Errorf("refused: the command %q is not one of this agent's allowed commands. %s Run an allowed command instead. If the task cannot be done with them, call report_blocked with the reason", command, allowed)
 }

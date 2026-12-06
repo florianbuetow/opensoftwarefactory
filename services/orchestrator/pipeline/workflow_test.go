@@ -315,6 +315,70 @@ func TestRejectedGateFailsTheRunAfterRecordingIt(t *testing.T) {
 	}
 }
 
+func TestFailedGateEndsTheRunWithoutRetryingOnReject(t *testing.T) {
+	def := Definition{Name: "escape", Steps: []Step{
+		{ID: "setup", Service: AgentService, Agent: triageAgentRef},
+		{ID: approveStep, Service: GateService, Question: "Ship it?", DependsOn: []string{"setup"}, OnReject: "setup", MaxRejections: 3},
+		{ID: publishStep, Service: "publish", DependsOn: []string{approveStep}},
+	}}
+	for _, tc := range []struct {
+		name    string
+		traceID string
+		comment string
+		wantErr string
+	}{
+		{"with comment", "t6f1", "missing tools", `step "approve" failed by flo: missing tools`},
+		{"without comment", "t6f2", "", `step "approve" failed by flo`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s testsuite.WorkflowTestSuite
+			env := s.NewTestWorkflowEnvironment()
+			store := memStore{}
+			env.RegisterActivity(&Activities{
+				Store: store,
+				LoadAgentSettings: func(_ context.Context, _ string) (AgentExecutionSettings, error) {
+					return AgentExecutionSettings{TimeoutSeconds: 120}, nil
+				},
+			})
+			setupRuns, published := 0, false
+			env.RegisterActivityWithOptions(func(_ context.Context, req StepRequest) (StepResult, error) {
+				switch req.StepID {
+				case "setup":
+					setupRuns++
+				case publishStep:
+					published = true
+				}
+				return StepResult{Artifact: req.OutputArtifact}, nil
+			}, activity.RegisterOptions{Name: DefaultActivity})
+			env.RegisterDelayedCallback(func() {
+				env.SignalWorkflow(DecisionSignal, Decision{Step: approveStep, Decision: Failed, Comment: tc.comment, DecidedBy: testUser})
+			}, time.Second)
+
+			env.ExecuteWorkflow(Pipeline, testInput(&Input{TraceID: tc.traceID, Definition: def, Inputs: runInput("runs/" + tc.traceID + "/input")}))
+			err := env.GetWorkflowError()
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %v, want %q", err, tc.wantErr)
+			}
+			if tc.comment == "" && strings.Contains(err.Error(), "flo:") {
+				t.Fatalf("unexpected trailing colon in %v", err)
+			}
+			if setupRuns != 1 {
+				t.Fatalf("setup ran %d times, want 1 (must not retry via on_reject)", setupRuns)
+			}
+			if published {
+				t.Fatal("publish ran after a failed gate")
+			}
+			var rec DecisionRecord
+			if err := json.Unmarshal(store["runs/"+tc.traceID+"/approve"], &rec); err != nil {
+				t.Fatalf("record missing: %v", err)
+			}
+			if rec.Decision != Failed || rec.DecidedBy != testUser || rec.Comment != tc.comment || rec.OnReject != "setup" || rec.Round != 1 {
+				t.Fatalf("record %+v", rec)
+			}
+		})
+	}
+}
+
 func interactive() Definition {
 	return Definition{Name: "talk", Steps: []Step{
 		{ID: "draft", Service: "draft"},
