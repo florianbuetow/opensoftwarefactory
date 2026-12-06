@@ -68,7 +68,7 @@ cluster-create:
     echo ""
     trap 'printf "\033[0;31m✗ cluster-create failed\033[0m\n" >&2' ERR
     printf "\033[0;34m=== Creating the project cluster ===\033[0m\n"
-    if ! docker info >/dev/null 2>&1; then colima start; fi
+    just _ensure-colima
     just _vm-limits
     if [ ! -f infra/kind/cluster.local.yaml ]; then
         node scripts/generate-kind-config.js
@@ -85,6 +85,16 @@ cluster-create:
     docker exec {{cluster}}-control-plane install -d -o 1000 -g 1000 /var/lib/opensoftwarefactory/temporal
     printf "\033[0;32m✓ Project cluster created; deploy services with just deploy\033[0m\n"
     echo ""
+
+# Ensure Colima is running and its VM is responsive; force-restart if wedged.
+_ensure-colima:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! docker info >/dev/null 2>&1 || ! colima ssh -- true >/dev/null 2>&1; then
+        printf "\033[0;33mColima VM is stopped or unresponsive; restarting Colima...\033[0m\n"
+        colima stop --force >/dev/null 2>&1 || true
+        colima start
+    fi
 
 # Raise the Colima VM inotify limit, which a VM restart resets to 128; at 128,
 # kube-proxy fails with "too many open files" and cluster DNS stops working.
@@ -330,7 +340,7 @@ start:
     echo ""
     trap 'printf "\033[0;31m✗ start failed\033[0m\n" >&2' ERR
     printf "\033[0;34m=== Starting the factory ===\033[0m\n"
-    if ! docker info >/dev/null 2>&1; then colima start; fi
+    just _ensure-colima
     just _vm-limits
     just init
     nodes=$(docker ps -aq --filter label=io.x-k8s.kind.cluster={{cluster}})

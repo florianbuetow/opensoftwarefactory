@@ -9,14 +9,12 @@ Read [INTENT.md](INTENT.md) and [CONSTITUTION.md](CONSTITUTION.md) before any wo
 - Complete authorized implementation, verification, and local deployment without a permission handoff. Preserve unrelated work. Report actual validation evidence and any remaining gaps.
 - Never attribute the AI in any git commit: no `Co-Authored-By`, `Generated with`, or similar trailer, and no AI name in commit messages or authorship.
 
-**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
-
 ## 1. Think Before Coding
 
 **Don't assume. Don't hide confusion. Surface tradeoffs.**
 
 Before implementing:
-- State your assumptions explicitly. If uncertain, ask.
+- State your assumptions explicitly. When there is a clear conflict with [INTENT.md](INTENT.md) or [CONSTITUTION.md](CONSTITUTION.md), stop and ask.
 - If multiple interpretations exist, present them - don't pick silently.
 - If a simpler approach exists, say so. Push back when warranted.
 - If something is unclear, stop. Name what's confusing. Ask.
