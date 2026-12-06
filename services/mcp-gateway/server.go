@@ -34,8 +34,8 @@ func (g *gateway) closeResponse(resp *http.Response, service string) {
 	}
 }
 
-func newGateway(store blobStore, log *slog.Logger, runtime resolvedRuntimeConfig) *gateway {
-	return &gateway{store: store, log: log, runtime: runtime, entries: map[string]*entry{}, invalid: map[string]string{}}
+func newGateway(store blobStore, log *slog.Logger, runtime *resolvedRuntimeConfig) *gateway {
+	return &gateway{store: store, log: log, runtime: *runtime, entries: map[string]*entry{}, invalid: map[string]string{}}
 }
 
 func (g *gateway) load(ctx context.Context) error {
@@ -55,7 +55,7 @@ func (g *gateway) load(ctx context.Context) error {
 			g.log.Warn("configuration unavailable", "service", name, "error", err)
 			continue
 		}
-		u, err := newUpstream(&c.MCPConfig, g.runtime)
+		u, err := newUpstream(&c.MCPConfig, &g.runtime)
 		if err != nil {
 			return err
 		}
@@ -164,7 +164,7 @@ func (g *gateway) save(w http.ResponseWriter, r *http.Request) {
 	if old != nil && reflect.DeepEqual(old.config.MCPConfig, c.MCPConfig) {
 		u = old.upstream
 	} else {
-		u, err = newUpstream(&c.MCPConfig, g.runtime)
+		u, err = newUpstream(&c.MCPConfig, &g.runtime)
 		if err != nil {
 			apiError(w, 400, err)
 			return

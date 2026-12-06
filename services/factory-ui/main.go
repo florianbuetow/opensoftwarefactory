@@ -125,7 +125,7 @@ func run() error {
 			maxIdleConnsPerHost: config.clusterMaxIdleConnsPerHost,
 			maxErrorBytes:       config.clusterMaxErrorBytes,
 		},
-		observability: loadObservability(config, validateObservabilityURL(observabilityURL),
+		observability: loadObservability(&config, validateObservabilityURL(observabilityURL),
 			observabilityConfig,
 			validateObservabilityURL(logCollectorURL),
 			validateObservabilityURL(tracingHealthURL),

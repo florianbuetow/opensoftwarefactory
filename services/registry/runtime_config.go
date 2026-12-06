@@ -57,11 +57,11 @@ func requiredPositiveSeconds(v *int, key string) (time.Duration, error) {
 	return time.Duration(*v) * time.Second, nil
 }
 
-func (c registryConfig) GetMaxBodyBytes() (int64, error) {
+func (c *registryConfig) GetMaxBodyBytes() (int64, error) {
 	return requiredPositiveInt64(c.MaxBodyBytes, "max_body_bytes")
 }
 
-func (c registryConfig) GetMaxNameDepth() (int, error) {
+func (c *registryConfig) GetMaxNameDepth() (int, error) {
 	if c.MaxNameDepth == nil {
 		return 0, errors.New("required configuration key max_name_depth is missing")
 	}

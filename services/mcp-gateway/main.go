@@ -52,7 +52,7 @@ func run() error {
 		}
 	}()
 	tracedHTTP := &http.Client{Timeout: runtime.BlobstoreTimeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	g := newGateway(blobStore{base: base, client: tracedHTTP, maxBodyBytes: runtime.MaxBlobBytes}, log, runtime)
+	g := newGateway(blobStore{base: base, client: tracedHTTP, maxBodyBytes: runtime.MaxBlobBytes}, log, &runtime)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Blobstore may start after this deployment. Failed startup never creates an

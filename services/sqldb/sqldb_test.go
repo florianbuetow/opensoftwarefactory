@@ -26,10 +26,10 @@ func newTestServer(t *testing.T, blobs string) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newTestServerWithConfig(t, blobs, cfg)
+	return newTestServerWithConfig(t, blobs, &cfg)
 }
 
-func newTestServerWithConfig(t *testing.T, blobs string, cfg resolvedConfig) *httptest.Server {
+func newTestServerWithConfig(t *testing.T, blobs string, cfg *resolvedConfig) *httptest.Server {
 	t.Helper()
 	db, err := openDB(":memory:")
 	if err != nil {
@@ -41,7 +41,7 @@ func newTestServerWithConfig(t *testing.T, blobs string, cfg resolvedConfig) *ht
 		blobs:  blobs,
 		http:   http.DefaultClient,
 		log:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		config: cfg,
+		config: *cfg,
 	}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
@@ -251,7 +251,7 @@ func TestConfiguredListLimits(t *testing.T) {
 	}
 	cfg.Runs = resolvedRunLimits{DefaultLimit: 2, MaxLimit: 3}
 	cfg.Measurements = resolvedMeasurementLimits{DefaultPageSize: 1, MaxPageSize: 2}
-	srv := newTestServerWithConfig(t, "", cfg)
+	srv := newTestServerWithConfig(t, "", &cfg)
 	for i := 1; i <= 3; i++ {
 		id := strconv.Itoa(i)
 		if code, body := doJSON(t, http.MethodPut, srv.URL+"/api/runs/r"+id, RunRow{

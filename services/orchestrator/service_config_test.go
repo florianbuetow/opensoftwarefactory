@@ -54,7 +54,7 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zeroInt, zeroInt64 := 0, int64(0)
+	zeroInt, zeroInt32, zeroInt64 := 0, int32(0), int64(0)
 	tests := []struct {
 		name    string
 		missing func(serviceConfig) serviceConfig
@@ -88,10 +88,10 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 		{"group label limit", func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.MaxGroupLabel = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.maxGroupLabel(); return err }, "pipeline.max_group_label"},
 		{"default step timeout", func(c serviceConfig) serviceConfig { c.Pipeline.DefaultStepTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.DefaultStepTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.defaultStepTimeout(); return err }, "pipeline.default_step_timeout"},
 		{"activity timeout", func(c serviceConfig) serviceConfig { c.Pipeline.ActivityTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.ActivityTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.activityTimeout(); return err }, "pipeline.activity_timeout"},
-		{"activity max attempts", func(c serviceConfig) serviceConfig { c.Pipeline.ActivityMaxAttempts = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.ActivityMaxAttempts = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.activityMaxAttempts(); return err }, "pipeline.activity_max_attempts"},
+		{"activity max attempts", func(c serviceConfig) serviceConfig { c.Pipeline.ActivityMaxAttempts = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.ActivityMaxAttempts = &zeroInt32; return c }, func(c serviceConfig) error { _, err := c.activityMaxAttempts(); return err }, "pipeline.activity_max_attempts"},
 		{"activity timeout buffer", func(c serviceConfig) serviceConfig { c.Pipeline.ActivityTimeoutBuffer = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.ActivityTimeoutBuffer = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.activityTimeoutBuffer(); return err }, "pipeline.activity_timeout_buffer"},
 		{"heartbeat timeout", func(c serviceConfig) serviceConfig { c.Pipeline.HeartbeatTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.HeartbeatTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.heartbeatTimeout(); return err }, "pipeline.heartbeat_timeout"},
-		{"team turn max attempts", func(c serviceConfig) serviceConfig { c.Pipeline.TeamTurnMaxAttempts = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.TeamTurnMaxAttempts = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.teamTurnMaxAttempts(); return err }, "pipeline.team_turn_max_attempts"},
+		{"team turn max attempts", func(c serviceConfig) serviceConfig { c.Pipeline.TeamTurnMaxAttempts = nil; return c }, func(c serviceConfig) serviceConfig { c.Pipeline.TeamTurnMaxAttempts = &zeroInt32; return c }, func(c serviceConfig) error { _, err := c.teamTurnMaxAttempts(); return err }, "pipeline.team_turn_max_attempts"},
 		{"recalculation batch size", func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = nil; return c }, func(c serviceConfig) serviceConfig { c.Recalculation.BatchSize = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.recalculationBatchSize(); return err }, "recalculation.batch_size"},
 		{"recalculation batch timeout", func(c serviceConfig) serviceConfig { c.Recalculation.BatchTimeout = nil; return c }, func(c serviceConfig) serviceConfig { c.Recalculation.BatchTimeout = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.recalculationBatchTimeout(); return err }, "recalculation.batch_timeout"},
 		{"recalculation retry initial interval", func(c serviceConfig) serviceConfig { c.Recalculation.RetryInitialInterval = nil; return c }, func(c serviceConfig) serviceConfig { c.Recalculation.RetryInitialInterval = &zeroInt; return c }, func(c serviceConfig) error { _, err := c.recalculationRetryInitialInterval(); return err }, "recalculation.retry_initial_interval"},

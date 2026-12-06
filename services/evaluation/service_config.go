@@ -129,23 +129,23 @@ func requiredPositiveSeconds(path string, value *int) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
-func (c serviceConfig) runDefaultLimit() (int, error) {
+func (c *serviceConfig) runDefaultLimit() (int, error) {
 	return requiredPositive("runs.default_limit", c.Runs.Default)
 }
 
-func (c serviceConfig) runMaxLimit() (int, error) {
+func (c *serviceConfig) runMaxLimit() (int, error) {
 	return requiredPositive("runs.max_limit", c.Runs.Maximum)
 }
 
-func (c serviceConfig) measurementDefaultLimit() (int, error) {
+func (c *serviceConfig) measurementDefaultLimit() (int, error) {
 	return requiredPositive("measurements.default_limit", c.Measurements.Default)
 }
 
-func (c serviceConfig) measurementMaxLimit() (int, error) {
+func (c *serviceConfig) measurementMaxLimit() (int, error) {
 	return requiredPositive("measurements.max_limit", c.Measurements.Maximum)
 }
 
-func (c serviceConfig) artifactPreviewMaxBytes() (int64, error) {
+func (c *serviceConfig) artifactPreviewMaxBytes() (int64, error) {
 	value, err := requiredPositive("artifact_preview.max_bytes", c.ArtifactPreview.MaxBytes)
 	if err != nil {
 		return 0, err
@@ -156,83 +156,83 @@ func (c serviceConfig) artifactPreviewMaxBytes() (int64, error) {
 	return value, nil
 }
 
-func (c serviceConfig) evidenceDefaultLimit() (int, error) {
+func (c *serviceConfig) evidenceDefaultLimit() (int, error) {
 	return requiredPositive("evidence.default_limit", c.Evidence.Default)
 }
 
-func (c serviceConfig) evidenceMaxLimit() (int, error) {
+func (c *serviceConfig) evidenceMaxLimit() (int, error) {
 	return requiredPositive("evidence.max_limit", c.Evidence.Maximum)
 }
 
-func (c serviceConfig) evidenceWindowPadding() (time.Duration, error) {
+func (c *serviceConfig) evidenceWindowPadding() (time.Duration, error) {
 	return requiredPositiveSeconds("evidence.window_padding_seconds", c.Evidence.WindowPaddingSeconds)
 }
 
-func (c serviceConfig) seriesMaxHourBuckets() (int, error) {
+func (c *serviceConfig) seriesMaxHourBuckets() (int, error) {
 	return requiredPositive("series.max_hour_buckets", c.Series.MaxHourBuckets)
 }
 
-func (c serviceConfig) snapshotChunkSize() (int, error) {
+func (c *serviceConfig) snapshotChunkSize() (int, error) {
 	return requiredPositive("projection.snapshot_chunk_size", c.Projection.SnapshotChunkSize)
 }
 
-func (c serviceConfig) projectionPollInterval() (time.Duration, error) {
+func (c *serviceConfig) projectionPollInterval() (time.Duration, error) {
 	return requiredPositiveSeconds("projection.poll_interval_seconds", c.Projection.PollIntervalSeconds)
 }
 
-func (c serviceConfig) httpReadHeaderTimeout() (time.Duration, error) {
+func (c *serviceConfig) httpReadHeaderTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.read_header_timeout_seconds", c.HTTP.ReadHeaderTimeoutSeconds)
 }
 
-func (c serviceConfig) httpIdleTimeout() (time.Duration, error) {
+func (c *serviceConfig) httpIdleTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.idle_timeout_seconds", c.HTTP.IdleTimeoutSeconds)
 }
 
-func (c serviceConfig) httpShutdownTimeout() (time.Duration, error) {
+func (c *serviceConfig) httpShutdownTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.shutdown_timeout_seconds", c.HTTP.ShutdownTimeoutSeconds)
 }
 
-func (c serviceConfig) telemetryShutdownTimeout() (time.Duration, error) {
+func (c *serviceConfig) telemetryShutdownTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.telemetry_shutdown_timeout_seconds", c.HTTP.TelemetryShutdownTimeoutSeconds)
 }
 
-func (c serviceConfig) httpClientTimeout() (time.Duration, error) {
+func (c *serviceConfig) httpClientTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.client_timeout_seconds", c.HTTP.ClientTimeoutSeconds)
 }
 
-func (c serviceConfig) sqldbTimeout() (time.Duration, error) {
+func (c *serviceConfig) sqldbTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.sqldb_timeout_seconds", c.HTTP.SQLDBTimeoutSeconds)
 }
 
-func (c serviceConfig) maxSetBodyBytes() (int64, error) {
+func (c *serviceConfig) maxSetBodyBytes() (int64, error) {
 	return requiredPositive("http.max_set_body_bytes", c.HTTP.MaxSetBodyBytes)
 }
 
-func (c serviceConfig) maxRequestBodyBytes() (int64, error) {
+func (c *serviceConfig) maxRequestBodyBytes() (int64, error) {
 	return requiredPositive("http.max_request_body_bytes", c.HTTP.MaxRequestBodyBytes)
 }
 
-func (c serviceConfig) maxBlobBytes() (int64, error) {
+func (c *serviceConfig) maxBlobBytes() (int64, error) {
 	return requiredPositive("http.max_blob_bytes", c.HTTP.MaxBlobBytes)
 }
 
-func (c serviceConfig) maxJSONResponseBytes() (int64, error) {
+func (c *serviceConfig) maxJSONResponseBytes() (int64, error) {
 	return requiredPositive("http.max_json_response_bytes", c.HTTP.MaxJSONResponseBytes)
 }
 
-func (c serviceConfig) maxOpenObserveResponseBytes() (int64, error) {
+func (c *serviceConfig) maxOpenObserveResponseBytes() (int64, error) {
 	return requiredPositive("http.max_openobserve_response_bytes", c.HTTP.MaxOpenObserveResponseBytes)
 }
 
-func (c serviceConfig) maxOrchestratorResponseBytes() (int64, error) {
+func (c *serviceConfig) maxOrchestratorResponseBytes() (int64, error) {
 	return requiredPositive("http.max_orchestrator_response_bytes", c.HTTP.MaxOrchestratorResponseBytes)
 }
 
-func (c serviceConfig) maxErrorBodyBytes() (int64, error) {
+func (c *serviceConfig) maxErrorBodyBytes() (int64, error) {
 	return requiredPositive("http.max_error_body_bytes", c.HTTP.MaxErrorBodyBytes)
 }
 
-func (c serviceConfig) settings() (serviceSettings, error) {
+func (c *serviceConfig) settings() (serviceSettings, error) {
 	var settings serviceSettings
 	var err error
 	if settings.RunDefaultLimit, err = c.runDefaultLimit(); err != nil {

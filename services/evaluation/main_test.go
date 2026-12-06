@@ -194,12 +194,13 @@ func (f *fixture) blobHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func testEvaluation(t *testing.T, blob, orch string) *httptest.Server {
-	return testEvaluationWithSettings(t, blob, orch, testServiceSettings())
+	settings := testServiceSettings()
+	return testEvaluationWithSettings(t, blob, orch, &settings)
 }
 
-func testEvaluationWithSettings(t *testing.T, blob, orch string, settings serviceSettings) *httptest.Server {
+func testEvaluationWithSettings(t *testing.T, blob, orch string, settings *serviceSettings) *httptest.Server {
 	t.Helper()
-	s := &service{blobs: blob, orchestrator: orch, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: settings}
+	s := &service{blobs: blob, orchestrator: orch, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: *settings}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go s.projectorLoop(ctx)
@@ -219,7 +220,7 @@ func TestConfiguredListLimits(t *testing.T) {
 		f.objects[measurementObject(kindExecution, id)], _ = json.Marshal(measurement)
 	}
 	f.mu.Unlock()
-	srv := testEvaluationWithSettings(t, blob.URL, orch.URL, settings)
+	srv := testEvaluationWithSettings(t, blob.URL, orch.URL, &settings)
 	code, data := request(t, http.MethodGet, srv.URL+"/api/runs", "")
 	var runs struct {
 		Runs []RunSnapshot `json:"runs"`

@@ -47,91 +47,91 @@ func positiveSetting[T ~int | ~int64](key string, value *T) (T, error) {
 	return *value, nil
 }
 
-func (c searchConfig) GetSearchSeconds() (int, error) {
+func (c *searchConfig) GetSearchSeconds() (int, error) {
 	return positiveSetting("search_seconds", c.SearchSeconds)
 }
 
-func (c searchConfig) GetUnlimitedSearchDays() (int, error) {
+func (c *searchConfig) GetUnlimitedSearchDays() (int, error) {
 	return positiveSetting("unlimited_search_days", c.UnlimitedSearchDays)
 }
 
-func (c searchConfig) GetHourSearchSeconds() (int, error) {
+func (c *searchConfig) GetHourSearchSeconds() (int, error) {
 	return positiveSetting("hour_search_seconds", c.HourSearchSeconds)
 }
 
-func (c searchConfig) GetHourSearchBudget() (time.Duration, error) {
+func (c *searchConfig) GetHourSearchBudget() (time.Duration, error) {
 	return requiredDuration("hour_search_budget", c.HourSearchBudget)
 }
 
-func (c searchConfig) GetHourSearchSlice() (time.Duration, error) {
+func (c *searchConfig) GetHourSearchSlice() (time.Duration, error) {
 	return requiredDuration("hour_search_slice", c.HourSearchSlice)
 }
 
-func (c searchConfig) GetChatTimeout() (time.Duration, error) {
+func (c *searchConfig) GetChatTimeout() (time.Duration, error) {
 	return requiredDuration("chat_timeout", c.ChatTimeout)
 }
 
-func (c searchConfig) GetTraceSearchMargin() (time.Duration, error) {
+func (c *searchConfig) GetTraceSearchMargin() (time.Duration, error) {
 	return nonNegativeDuration("trace_search_margin", c.TraceSearchMargin)
 }
 
-func (c searchConfig) GetLogTimestampMargin() (time.Duration, error) {
+func (c *searchConfig) GetLogTimestampMargin() (time.Duration, error) {
 	return nonNegativeDuration("log_timestamp_margin", c.LogTimestampMargin)
 }
 
-func (c searchConfig) GetLogSearchMargin() (time.Duration, error) {
+func (c *searchConfig) GetLogSearchMargin() (time.Duration, error) {
 	return nonNegativeDuration("log_search_margin", c.LogSearchMargin)
 }
 
-func (c searchConfig) GetHTTPReadHeaderTimeout() (time.Duration, error) {
+func (c *searchConfig) GetHTTPReadHeaderTimeout() (time.Duration, error) {
 	return requiredDuration("http_read_header_timeout", c.HTTPReadHeaderTimeout)
 }
 
-func (c searchConfig) GetHTTPIdleTimeout() (time.Duration, error) {
+func (c *searchConfig) GetHTTPIdleTimeout() (time.Duration, error) {
 	return requiredDuration("http_idle_timeout", c.HTTPIdleTimeout)
 }
 
-func (c searchConfig) GetHTTPShutdownTimeout() (time.Duration, error) {
+func (c *searchConfig) GetHTTPShutdownTimeout() (time.Duration, error) {
 	return requiredDuration("http_shutdown_timeout", c.HTTPShutdownTimeout)
 }
 
-func (c searchConfig) GetClusterTimeout() (time.Duration, error) {
+func (c *searchConfig) GetClusterTimeout() (time.Duration, error) {
 	return requiredDuration("cluster_timeout", c.ClusterTimeout)
 }
 
-func (c searchConfig) GetClusterTLSHandshakeTimeout() (time.Duration, error) {
+func (c *searchConfig) GetClusterTLSHandshakeTimeout() (time.Duration, error) {
 	return requiredDuration("cluster_tls_handshake_timeout", c.ClusterTLSHandshakeTimeout)
 }
 
-func (c searchConfig) GetClusterMaxIdleConnsPerHost() (int, error) {
+func (c *searchConfig) GetClusterMaxIdleConnsPerHost() (int, error) {
 	return positiveSetting("cluster_max_idle_conns_per_host", c.ClusterMaxIdleConnsPerHost)
 }
 
-func (c searchConfig) GetClusterMaxErrorBytes() (int64, error) {
+func (c *searchConfig) GetClusterMaxErrorBytes() (int64, error) {
 	return positiveSetting("cluster_max_error_bytes", c.ClusterMaxErrorBytes)
 }
 
-func (c searchConfig) GetObservabilityHTTPTimeout() (time.Duration, error) {
+func (c *searchConfig) GetObservabilityHTTPTimeout() (time.Duration, error) {
 	return requiredDuration("observability_http_timeout", c.ObservabilityHTTPTimeout)
 }
 
-func (c searchConfig) GetObservabilityMaxErrorBytes() (int64, error) {
+func (c *searchConfig) GetObservabilityMaxErrorBytes() (int64, error) {
 	return positiveSetting("observability_max_error_bytes", c.ObservabilityMaxErrorBytes)
 }
 
-func (c searchConfig) GetObservabilityMaxSearchBytes() (int64, error) {
+func (c *searchConfig) GetObservabilityMaxSearchBytes() (int64, error) {
 	return positiveSetting("observability_max_search_bytes", c.ObservabilityMaxSearchBytes)
 }
 
-func (c searchConfig) GetObservabilityMaxHealthBytes() (int64, error) {
+func (c *searchConfig) GetObservabilityMaxHealthBytes() (int64, error) {
 	return positiveSetting("observability_max_health_bytes", c.ObservabilityMaxHealthBytes)
 }
 
-func (c searchConfig) GetSeedTimeout() (time.Duration, error) {
+func (c *searchConfig) GetSeedTimeout() (time.Duration, error) {
 	return requiredDuration("seed_timeout", c.SeedTimeout)
 }
 
-func (c searchConfig) GetSeedRetryInterval() (time.Duration, error) {
+func (c *searchConfig) GetSeedRetryInterval() (time.Duration, error) {
 	return requiredDuration("seed_retry_interval", c.SeedRetryInterval)
 }
 
@@ -170,7 +170,7 @@ type searchLimits struct {
 	seedTimeout, seedRetryInterval                                      time.Duration
 }
 
-func (c searchConfig) limits() (l searchLimits, err error) {
+func (c *searchConfig) limits() (l searchLimits, err error) {
 	if l.searchSeconds, err = c.GetSearchSeconds(); err != nil {
 		return l, err
 	}

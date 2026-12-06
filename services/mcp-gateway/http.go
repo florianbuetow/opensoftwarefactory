@@ -12,7 +12,7 @@ import (
 )
 
 // newUpstream creates the transport selected by a validated Connection.
-func newUpstream(c *Connection, runtime resolvedRuntimeConfig) (upstream, error) {
+func newUpstream(c *Connection, runtime *resolvedRuntimeConfig) (upstream, error) {
 	switch c.Transport {
 	case "streamable-http":
 		u, err := url.Parse(c.URL)

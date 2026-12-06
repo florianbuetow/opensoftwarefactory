@@ -53,7 +53,7 @@ func TestConnectionValidatesToolsCapabilityAndList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+			g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 			g.entries["sample"] = &entry{
 				config:   Config{MCPConfig: Connection{Transport: "streamable-http", URL: "http://example.invalid"}},
 				upstream: connectionUpstream{initialize: tc.initialize, tools: tc.tools},
@@ -78,7 +78,7 @@ func TestLoadReportsInvalidStoredServiceName(t *testing.T) {
 		_, _ = io.WriteString(w, `{"directories":["`+name+`"]}`)
 	}))
 	defer blob.Close()
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 	if err := g.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}

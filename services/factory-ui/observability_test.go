@@ -300,7 +300,8 @@ func TestLoadObservabilityReadsLocalCredentials(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ZO_ROOT_USER_EMAIL=ada@example.test\nZO_ROOT_USER_PASSWORD=safe\nZO_COMPACT_DATA_RETENTION_DAYS=7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client := loadObservability(testSearchLimits(), "http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
+	limits := testSearchLimits()
+	client := loadObservability(&limits, "http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
 	if client.user != "ada@example.test" || client.password != "safe" || client.retentionDays != 7 {
 		t.Fatalf("client = %+v", client)
 	}
@@ -317,7 +318,8 @@ func TestLoadObservabilityRefusesLinkOutOfConfigDirectory(t *testing.T) {
 	if err := os.Symlink(outside, path); err != nil {
 		t.Fatal(err)
 	}
-	client := loadObservability(testSearchLimits(), "http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
+	limits := testSearchLimits()
+	client := loadObservability(&limits, "http://openobserve:5080", path, "http://logs:2020", "http://traces:13133", "http://traces:8888/metrics")
 	if client.configured() {
 		t.Fatalf("credentials read through a link out of the configuration directory: %+v", client)
 	}

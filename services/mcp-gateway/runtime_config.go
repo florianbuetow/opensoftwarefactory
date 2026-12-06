@@ -114,21 +114,21 @@ func requiredPositiveFloatSeconds(key string, v *float64) (time.Duration, error)
 	return d, nil
 }
 
-func (c runtimeConfig) MaxStdioMessageBytes() (int, error) {
+func (c *runtimeConfig) MaxStdioMessageBytes() (int, error) {
 	if c.Limits.MaxStdioMessageBytes == nil {
 		return 0, fmt.Errorf("missing required configuration key limits.max_stdio_message_bytes")
 	}
 	return *c.Limits.MaxStdioMessageBytes, nil
 }
 
-func (c runtimeConfig) MaxResponseBytes() (int, error) {
+func (c *runtimeConfig) MaxResponseBytes() (int, error) {
 	if c.Limits.MaxResponseBytes == nil {
 		return 0, fmt.Errorf("missing required configuration key limits.max_response_bytes")
 	}
 	return *c.Limits.MaxResponseBytes, nil
 }
 
-func (c runtimeConfig) resolve() (resolvedRuntimeConfig, error) {
+func (c *runtimeConfig) resolve() (resolvedRuntimeConfig, error) {
 	maxStdioMessageBytes, err := c.MaxStdioMessageBytes()
 	if err != nil {
 		return resolvedRuntimeConfig{}, err

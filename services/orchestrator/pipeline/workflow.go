@@ -405,8 +405,8 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 			prefix = RunPrefix(in.TraceID)
 		}
 		lifecycleCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{TaskQueue: TaskQueue, StartToCloseTimeout: limits.ActivityTimeout, RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 0}})
-		if err := workflow.ExecuteActivity(lifecycleCtx, RecordExecutionOpenActivity, ExecutionOpenRecord{WorkflowID: info.WorkflowExecution.ID, ExecutionID: info.WorkflowExecution.RunID, TraceID: in.TraceID, Workflow: in.Definition.Name, WorkflowVersion: DefinitionVersion(&in.Definition), ArtifactPrefix: prefix, ParentExecutionID: in.ParentExecutionID, AcceptedAt: info.WorkflowStartTime}).Get(lifecycleCtx, nil); err != nil {
-			return Result{}, err
+		if openErr := workflow.ExecuteActivity(lifecycleCtx, RecordExecutionOpenActivity, ExecutionOpenRecord{WorkflowID: info.WorkflowExecution.ID, ExecutionID: info.WorkflowExecution.RunID, TraceID: in.TraceID, Workflow: in.Definition.Name, WorkflowVersion: DefinitionVersion(&in.Definition), ArtifactPrefix: prefix, ParentExecutionID: in.ParentExecutionID, AcceptedAt: info.WorkflowStartTime}).Get(lifecycleCtx, nil); openErr != nil {
+			return Result{}, openErr
 		}
 	}
 	in.ResolveAgentSettings = workflow.GetVersion(ctx, "factory-skills-v1", workflow.DefaultVersion, 1) == 1
@@ -416,10 +416,10 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 			TaskQueue: TaskQueue, StartToCloseTimeout: limits.ActivityTimeout,
 			RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 0},
 		})
-		if err := workflow.ExecuteActivity(activityCtx, InitializeIntakeActivity, InitializeIntakeRequest{
+		if initErr := workflow.ExecuteActivity(activityCtx, InitializeIntakeActivity, InitializeIntakeRequest{
 			TraceID: in.TraceID, ExecutionID: in.ExecutionID, Prefix: in.Prefix, Definition: in.Definition, Intake: *in.Intake,
-		}).Get(activityCtx, &initialized); err != nil {
-			return Result{}, err
+		}).Get(activityCtx, &initialized); initErr != nil {
+			return Result{}, initErr
 		}
 		if !initialized.Proceed {
 			return Result{TraceID: in.TraceID, Artifacts: map[string]string{}}, nil

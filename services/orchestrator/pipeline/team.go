@@ -40,29 +40,29 @@ type OperationalLimits struct {
 	MaxGroupLabel         int           `json:"max_group_label"`
 	DefaultStepTimeout    time.Duration `json:"default_step_timeout"`
 	ActivityTimeout       time.Duration `json:"activity_timeout"`
-	ActivityMaxAttempts   int32         `json:"activity_max_attempts"`
 	ActivityTimeoutBuffer time.Duration `json:"activity_timeout_buffer"`
 	HeartbeatTimeout      time.Duration `json:"heartbeat_timeout"`
+	ActivityMaxAttempts   int32         `json:"activity_max_attempts"`
 	TeamTurnMaxAttempts   int32         `json:"team_turn_max_attempts"`
 }
 
 type historicalOperationalLimits struct {
-	DefaultMaxTurns       *int `yaml:"default_max_turns"`
-	MaxDepth              *int `yaml:"max_depth"`
-	DefaultMaxRejections  *int `yaml:"default_max_rejections"`
-	DefaultTurnTimeout    *int `yaml:"default_turn_timeout"`
-	MaxNudges             *int `yaml:"max_nudges"`
-	DefaultCapacity       *int `yaml:"default_capacity"`
-	DefaultInputTimeout   *int `yaml:"default_input_timeout"`
-	DefaultCommandTimeout *int `yaml:"default_command_timeout"`
-	MaxCommandTimeout     *int `yaml:"max_command_timeout"`
-	MaxGroupLabel         *int `yaml:"max_group_label"`
-	DefaultStepTimeout    *int `yaml:"default_step_timeout"`
-	ActivityTimeout       *int `yaml:"activity_timeout"`
-	ActivityMaxAttempts   *int `yaml:"activity_max_attempts"`
-	ActivityTimeoutBuffer *int `yaml:"activity_timeout_buffer"`
-	HeartbeatTimeout      *int `yaml:"heartbeat_timeout"`
-	TeamTurnMaxAttempts   *int `yaml:"team_turn_max_attempts"`
+	DefaultMaxTurns       *int   `yaml:"default_max_turns"`
+	MaxDepth              *int   `yaml:"max_depth"`
+	DefaultMaxRejections  *int   `yaml:"default_max_rejections"`
+	DefaultTurnTimeout    *int   `yaml:"default_turn_timeout"`
+	MaxNudges             *int   `yaml:"max_nudges"`
+	DefaultCapacity       *int   `yaml:"default_capacity"`
+	DefaultInputTimeout   *int   `yaml:"default_input_timeout"`
+	DefaultCommandTimeout *int   `yaml:"default_command_timeout"`
+	MaxCommandTimeout     *int   `yaml:"max_command_timeout"`
+	MaxGroupLabel         *int   `yaml:"max_group_label"`
+	DefaultStepTimeout    *int   `yaml:"default_step_timeout"`
+	ActivityTimeout       *int   `yaml:"activity_timeout"`
+	ActivityMaxAttempts   *int32 `yaml:"activity_max_attempts"`
+	ActivityTimeoutBuffer *int   `yaml:"activity_timeout_buffer"`
+	HeartbeatTimeout      *int   `yaml:"heartbeat_timeout"`
+	TeamTurnMaxAttempts   *int32 `yaml:"team_turn_max_attempts"`
 }
 
 // ParseOperationalLimitsYAML reads the pipeline section used by tools outside the service
@@ -79,6 +79,15 @@ func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
 		return OperationalLimits{}, errors.New("pipeline configuration must contain one YAML document")
 	}
 	positive := func(key string, value *int) (int, error) {
+		if value == nil {
+			return 0, fmt.Errorf("pipeline.%s is required", key)
+		}
+		if *value <= 0 {
+			return 0, fmt.Errorf("pipeline.%s must be greater than zero", key)
+		}
+		return *value, nil
+	}
+	positiveInt32 := func(key string, value *int32) (int32, error) {
 		if value == nil {
 			return 0, fmt.Errorf("pipeline.%s is required", key)
 		}
@@ -132,22 +141,18 @@ func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
 	if limits.ActivityTimeout, err = seconds("activity_timeout", stored.ActivityTimeout); err != nil {
 		return OperationalLimits{}, err
 	}
-	activityMaxAttempts, err := positive("activity_max_attempts", stored.ActivityMaxAttempts)
-	if err != nil {
+	if limits.ActivityMaxAttempts, err = positiveInt32("activity_max_attempts", stored.ActivityMaxAttempts); err != nil {
 		return OperationalLimits{}, err
 	}
-	limits.ActivityMaxAttempts = int32(activityMaxAttempts)
 	if limits.ActivityTimeoutBuffer, err = seconds("activity_timeout_buffer", stored.ActivityTimeoutBuffer); err != nil {
 		return OperationalLimits{}, err
 	}
 	if limits.HeartbeatTimeout, err = seconds("heartbeat_timeout", stored.HeartbeatTimeout); err != nil {
 		return OperationalLimits{}, err
 	}
-	teamTurnMaxAttempts, err := positive("team_turn_max_attempts", stored.TeamTurnMaxAttempts)
-	if err != nil {
+	if limits.TeamTurnMaxAttempts, err = positiveInt32("team_turn_max_attempts", stored.TeamTurnMaxAttempts); err != nil {
 		return OperationalLimits{}, err
 	}
-	limits.TeamTurnMaxAttempts = int32(teamTurnMaxAttempts)
 	if err := limits.Validate(); err != nil {
 		return OperationalLimits{}, err
 	}

@@ -144,10 +144,10 @@ type connectorFileConfig struct {
 }
 
 type connectorRuntimeConfig struct {
-	Server                        connectorServerConfig
 	DevPodDefaultTimeoutMode      string
 	GitHubMentionHandle           string
 	DevPodLimits                  devPodLimitsConfig
+	Server                        connectorServerConfig
 	ViewerMaxRows                 int
 	ViewerMaxBytes                int
 	ViewerSessionTTLSeconds       int

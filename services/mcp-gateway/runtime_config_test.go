@@ -95,7 +95,7 @@ func TestSmallRuntimeLimits(t *testing.T) {
 	if err := streamEvents(strings.NewReader("data: 12345\n\n"), 4, func([]string) error { return nil }); err == nil {
 		t.Fatal("streamEvents accepted an oversized response")
 	}
-	stdio, err := newUpstream(&Connection{Transport: "stdio", Command: os.Args[0]}, resolvedRuntimeConfig{MaxStdioMessageBytes: 4, MaxResponseBytes: 5})
+	stdio, err := newUpstream(&Connection{Transport: "stdio", Command: os.Args[0]}, &resolvedRuntimeConfig{MaxStdioMessageBytes: 4, MaxResponseBytes: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

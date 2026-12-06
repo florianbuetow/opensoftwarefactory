@@ -103,99 +103,99 @@ func requiredDuration(key string, value *string) (time.Duration, error) {
 	return parsed, nil
 }
 
-func (c rawAgentConfig) GetMaxChatBodyBytes() (int64, error) {
+func (c *rawAgentConfig) GetMaxChatBodyBytes() (int64, error) {
 	return requiredPositive("max_chat_body_bytes", c.MaxChatBodyBytes)
 }
 
-func (c rawAgentConfig) GetChatTurnTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetChatTurnTimeout() (time.Duration, error) {
 	return requiredDuration("chat_turn_timeout", c.ChatTurnTimeout)
 }
 
-func (c rawAgentConfig) GetChatSaveTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetChatSaveTimeout() (time.Duration, error) {
 	return requiredDuration("chat_save_timeout", c.ChatSaveTimeout)
 }
 
-func (c rawAgentConfig) GetMaxMCPResponseBytes() (int, error) {
+func (c *rawAgentConfig) GetMaxMCPResponseBytes() (int, error) {
 	return requiredPositive("max_mcp_response_bytes", c.MaxMCPResponseBytes)
 }
 
-func (c rawAgentConfig) GetMaxMCPErrorBytes() (int64, error) {
+func (c *rawAgentConfig) GetMaxMCPErrorBytes() (int64, error) {
 	return requiredPositive("max_mcp_error_bytes", c.MaxMCPErrorBytes)
 }
 
-func (c rawAgentConfig) GetMCPCleanupTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetMCPCleanupTimeout() (time.Duration, error) {
 	return requiredDuration("mcp_cleanup_timeout", c.MCPCleanupTimeout)
 }
 
-func (c rawAgentConfig) GetMaxSkillResponseBytes() (int, error) {
+func (c *rawAgentConfig) GetMaxSkillResponseBytes() (int, error) {
 	return requiredPositive("max_skill_response_bytes", c.MaxSkillResponseBytes)
 }
 
-func (c rawAgentConfig) GetTeamRefusedSendsLimit() (int, error) {
+func (c *rawAgentConfig) GetTeamRefusedSendsLimit() (int, error) {
 	return requiredPositive("team_refused_sends_limit", c.TeamRefusedSendsLimit)
 }
 
-func (c rawAgentConfig) GetHeartbeatInterval() (time.Duration, error) {
+func (c *rawAgentConfig) GetHeartbeatInterval() (time.Duration, error) {
 	return requiredDuration("heartbeat_interval", c.HeartbeatInterval)
 }
 
-func (c rawAgentConfig) GetMaxToolGatewayErrorBytes() (int64, error) {
+func (c *rawAgentConfig) GetMaxToolGatewayErrorBytes() (int64, error) {
 	return requiredPositive("max_tool_gateway_error_bytes", c.MaxToolGatewayErrorBytes)
 }
 
-func (c rawAgentConfig) GetMaxBlobListBytes() (int64, error) {
+func (c *rawAgentConfig) GetMaxBlobListBytes() (int64, error) {
 	return requiredPositive("max_blob_list_bytes", c.MaxBlobListBytes)
 }
 
-func (c rawAgentConfig) GetPolicyFetchTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetPolicyFetchTimeout() (time.Duration, error) {
 	return requiredDuration("policy_fetch_timeout", c.PolicyFetchTimeout)
 }
 
-func (c rawAgentConfig) GetMaxPolicyResponseBytes() (int64, error) {
+func (c *rawAgentConfig) GetMaxPolicyResponseBytes() (int64, error) {
 	return requiredPositive("max_policy_response_bytes", c.MaxPolicyResponseBytes)
 }
 
-func (c rawAgentConfig) GetExtractionDeliveryTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetExtractionDeliveryTimeout() (time.Duration, error) {
 	return requiredDuration("extraction_delivery_timeout", c.ExtractionDeliveryTimeout)
 }
 
-func (c rawAgentConfig) GetMaxExtractionResponseBytes() (int64, error) {
+func (c *rawAgentConfig) GetMaxExtractionResponseBytes() (int64, error) {
 	return requiredPositive("max_extraction_response_bytes", c.MaxExtractionResponseBytes)
 }
 
-func (c rawAgentConfig) GetExtractionReplayInterval() (time.Duration, error) {
+func (c *rawAgentConfig) GetExtractionReplayInterval() (time.Duration, error) {
 	return requiredDuration("extraction_replay_interval", c.ExtractionReplayInterval)
 }
 
-func (c rawAgentConfig) GetExtractionReplayTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetExtractionReplayTimeout() (time.Duration, error) {
 	return requiredDuration("extraction_replay_timeout", c.ExtractionReplayTimeout)
 }
 
-func (c rawAgentConfig) GetHTTPReadHeaderTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetHTTPReadHeaderTimeout() (time.Duration, error) {
 	return requiredDuration("http_read_header_timeout", c.HTTPReadHeaderTimeout)
 }
 
-func (c rawAgentConfig) GetHTTPIdleTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetHTTPIdleTimeout() (time.Duration, error) {
 	return requiredDuration("http_idle_timeout", c.HTTPIdleTimeout)
 }
 
-func (c rawAgentConfig) GetHTTPShutdownTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetHTTPShutdownTimeout() (time.Duration, error) {
 	return requiredDuration("http_shutdown_timeout", c.HTTPShutdownTimeout)
 }
 
-func (c rawAgentConfig) GetTelemetryShutdownTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetTelemetryShutdownTimeout() (time.Duration, error) {
 	return requiredDuration("telemetry_shutdown_timeout", c.TelemetryShutdownTimeout)
 }
 
-func (c rawAgentConfig) GetTemporalDialTimeout() (time.Duration, error) {
+func (c *rawAgentConfig) GetTemporalDialTimeout() (time.Duration, error) {
 	return requiredDuration("temporal_dial_timeout", c.TemporalDialTimeout)
 }
 
-func (c rawAgentConfig) GetTemporalDialRetryInterval() (time.Duration, error) {
+func (c *rawAgentConfig) GetTemporalDialRetryInterval() (time.Duration, error) {
 	return requiredDuration("temporal_dial_retry_interval", c.TemporalDialRetryInterval)
 }
 
-func (c rawAgentConfig) settings() (agentSettings, error) {
+func (c *rawAgentConfig) settings() (agentSettings, error) {
 	var settings agentSettings
 	var err error
 	if settings.MaxChatBodyBytes, err = c.GetMaxChatBodyBytes(); err != nil {

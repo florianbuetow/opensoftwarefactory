@@ -92,7 +92,7 @@ func TestConfigurationFailures(t *testing.T) {
 		}
 	}))
 	defer blob.Close()
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.Default(), testRuntimeConfig)
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.Default(), &testRuntimeConfig)
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
 	defer srv.Close()
@@ -109,7 +109,7 @@ func TestConfigurationFailures(t *testing.T) {
 	mu.Lock()
 	delete(objects, "/blobs/mcp-gateway/sample/allowlist.json")
 	mu.Unlock()
-	g2 := newGateway(g.store, slog.Default(), testRuntimeConfig)
+	g2 := newGateway(g.store, slog.Default(), &testRuntimeConfig)
 	defer g2.close()
 	if err := g2.load(context.Background()); err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 	mockURL := "http://" + mockAddr
 	waitHTTP(t, mockURL+"/calls")
 	store := blobStore{base: blobURL, client: &http.Client{Timeout: 5 * time.Second}, maxBodyBytes: testRuntimeConfig.MaxBlobBytes}
-	g := newGateway(store, slog.Default(), testRuntimeConfig)
+	g := newGateway(store, slog.Default(), &testRuntimeConfig)
 	if err := g.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 		t.Fatalf("stdio calls %q: %v", data, err)
 	}
 	// Persisted deny policies are in force after recreating the gateway runtime.
-	g2 := newGateway(store, slog.Default(), testRuntimeConfig)
+	g2 := newGateway(store, slog.Default(), &testRuntimeConfig)
 	if err := g2.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -390,11 +390,11 @@ func TestSSEFilteringAndIncrementalDelivery(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, &testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGateway(blobStore{}, slog.Default(), testRuntimeConfig)
+	g := newGateway(blobStore{}, slog.Default(), &testRuntimeConfig)
 	g.entries["test"] = &entry{config: Config{Allowlist: []string{"echo"}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -447,12 +447,12 @@ func TestProxyLogsCorrelatedToolOutcomeWithoutArguments(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, &testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	g := newGateway(blobStore{}, slog.New(slog.NewJSONHandler(&logs, nil)), testRuntimeConfig)
+	g := newGateway(blobStore{}, slog.New(slog.NewJSONHandler(&logs, nil)), &testRuntimeConfig)
 	g.entries["docs"] = &entry{config: Config{Allowlist: []string{"lookup"}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -540,11 +540,11 @@ func TestHTTPGatewayForwardsAndClosesSession(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer upstream.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: upstream.URL}, testRuntimeConfig)
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: upstream.URL}, &testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 	g.entries["remote"] = &entry{config: Config{MCPConfig: Connection{Transport: "streamable-http", URL: upstream.URL}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -624,7 +624,7 @@ func TestConfigValidationAndNewUpstreamEdgeCases(t *testing.T) {
 			t.Errorf("accepted invalid config: %s", raw)
 		}
 	}
-	if _, err := newUpstream(&Connection{Transport: "unknown"}, testRuntimeConfig); err == nil {
+	if _, err := newUpstream(&Connection{Transport: "unknown"}, &testRuntimeConfig); err == nil {
 		t.Fatal("expected error for unknown transport")
 	}
 }
@@ -647,7 +647,7 @@ func TestGatewayReadHealthSaveAndRemoveErrors(t *testing.T) {
 	}))
 	defer blob.Close()
 
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 	oldUp := &stubUpstream{}
 	g.entries["svc"] = &entry{
 		config:   Config{MCPConfig: Connection{Transport: "streamable-http", URL: "http://old.invalid/mcp"}, Allowlist: []string{"echo"}, Denylist: []string{}},
@@ -732,7 +732,7 @@ func TestProxyErrorResponsesAndCloseSession(t *testing.T) {
 	var deleteResp *http.Response
 	var deleteErr error
 
-	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 	g.entries["svc"] = &entry{
 		config: Config{Allowlist: []string{"echo"}},
 		upstream: &stubUpstream{
@@ -937,11 +937,11 @@ func TestListUpstreamToolsReturnsUnfilteredWithStatus(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, &testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 	g.entries["ext"] = &entry{config: Config{Allowlist: []string{"echo", "drop"}, Denylist: []string{"drop"}}, upstream: u}
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
@@ -1023,11 +1023,11 @@ func TestGitHubMCPAllowlistAndDenylist(t *testing.T) {
 	}))
 	defer up.Close()
 
-	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, testRuntimeConfig)
+	u, err := newUpstream(&Connection{Transport: "streamable-http", URL: up.URL}, &testRuntimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{}, slog.New(slog.DiscardHandler), &testRuntimeConfig)
 	g.entries["github-claims"] = &entry{
 		config: Config{
 			Allowlist: []string{"get_issue", "create_issue"},

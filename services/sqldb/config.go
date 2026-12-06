@@ -101,19 +101,19 @@ func requiredInt(value *int, key string) (int, error) {
 	return *value, nil
 }
 
-func (c config) RunDefaultLimit() (int, error) {
+func (c *config) RunDefaultLimit() (int, error) {
 	return requiredInt(c.Runs.DefaultLimit, "runs.default_limit")
 }
 
-func (c config) RunMaxLimit() (int, error) {
+func (c *config) RunMaxLimit() (int, error) {
 	return requiredInt(c.Runs.MaxLimit, "runs.max_limit")
 }
 
-func (c config) MeasurementDefaultPageSize() (int, error) {
+func (c *config) MeasurementDefaultPageSize() (int, error) {
 	return requiredInt(c.Measurements.DefaultPageSize, "measurements.default_page_size")
 }
 
-func (c config) MeasurementMaxPageSize() (int, error) {
+func (c *config) MeasurementMaxPageSize() (int, error) {
 	return requiredInt(c.Measurements.MaxPageSize, "measurements.max_page_size")
 }
 
@@ -137,7 +137,7 @@ func requiredPositiveInt64(value *int64, key string) (int64, error) {
 	return *value, nil
 }
 
-func (c config) resolve() (resolvedConfig, error) {
+func (c *config) resolve() (resolvedConfig, error) {
 	runDefault, err := c.RunDefaultLimit()
 	if err != nil {
 		return resolvedConfig{}, err

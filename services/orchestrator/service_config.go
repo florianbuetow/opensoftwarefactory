@@ -69,22 +69,22 @@ type teamCommsConfig struct {
 }
 
 type pipelineConfig struct {
-	DefaultMaxTurns       *int `yaml:"default_max_turns"`
-	MaxDepth              *int `yaml:"max_depth"`
-	DefaultMaxRejections  *int `yaml:"default_max_rejections"`
-	DefaultTurnTimeout    *int `yaml:"default_turn_timeout"`
-	MaxNudges             *int `yaml:"max_nudges"`
-	DefaultCapacity       *int `yaml:"default_capacity"`
-	DefaultInputTimeout   *int `yaml:"default_input_timeout"`
-	DefaultCommandTimeout *int `yaml:"default_command_timeout"`
-	MaxCommandTimeout     *int `yaml:"max_command_timeout"`
-	MaxGroupLabel         *int `yaml:"max_group_label"`
-	DefaultStepTimeout    *int `yaml:"default_step_timeout"`
-	ActivityTimeout       *int `yaml:"activity_timeout"`
-	ActivityMaxAttempts   *int `yaml:"activity_max_attempts"`
-	ActivityTimeoutBuffer *int `yaml:"activity_timeout_buffer"`
-	HeartbeatTimeout      *int `yaml:"heartbeat_timeout"`
-	TeamTurnMaxAttempts   *int `yaml:"team_turn_max_attempts"`
+	DefaultMaxTurns       *int   `yaml:"default_max_turns"`
+	MaxDepth              *int   `yaml:"max_depth"`
+	DefaultMaxRejections  *int   `yaml:"default_max_rejections"`
+	DefaultTurnTimeout    *int   `yaml:"default_turn_timeout"`
+	MaxNudges             *int   `yaml:"max_nudges"`
+	DefaultCapacity       *int   `yaml:"default_capacity"`
+	DefaultInputTimeout   *int   `yaml:"default_input_timeout"`
+	DefaultCommandTimeout *int   `yaml:"default_command_timeout"`
+	MaxCommandTimeout     *int   `yaml:"max_command_timeout"`
+	MaxGroupLabel         *int   `yaml:"max_group_label"`
+	DefaultStepTimeout    *int   `yaml:"default_step_timeout"`
+	ActivityTimeout       *int   `yaml:"activity_timeout"`
+	ActivityMaxAttempts   *int32 `yaml:"activity_max_attempts"`
+	ActivityTimeoutBuffer *int   `yaml:"activity_timeout_buffer"`
+	HeartbeatTimeout      *int   `yaml:"heartbeat_timeout"`
+	TeamTurnMaxAttempts   *int32 `yaml:"team_turn_max_attempts"`
 }
 
 type serviceConfig struct {
@@ -165,9 +165,9 @@ type pipelineSettings struct {
 	MaxGroupLabel         int
 	DefaultStepTimeout    time.Duration
 	ActivityTimeout       time.Duration
-	ActivityMaxAttempts   int32
 	ActivityTimeoutBuffer time.Duration
 	HeartbeatTimeout      time.Duration
+	ActivityMaxAttempts   int32
 	TeamTurnMaxAttempts   int32
 }
 
@@ -206,7 +206,7 @@ func loadServiceConfig(path string) (_ serviceConfig, err error) {
 	return config, nil
 }
 
-func requiredPositive[T ~int | ~int64](path string, value *T) (T, error) {
+func requiredPositive[T ~int | ~int32 | ~int64](path string, value *T) (T, error) {
 	if value == nil {
 		return 0, fmt.Errorf("%s is required", path)
 	}
@@ -230,14 +230,6 @@ func requiredMilliseconds(path string, value *int) (time.Duration, error) {
 		return 0, err
 	}
 	return time.Duration(ms) * time.Millisecond, nil
-}
-
-func requiredPositiveInt32(path string, value *int) (int32, error) {
-	v, err := requiredPositive(path, value)
-	if err != nil {
-		return 0, err
-	}
-	return int32(v), nil
 }
 
 func (c *serviceConfig) metadataSchemaVersion() (int, error) {
@@ -351,7 +343,7 @@ func (c *serviceConfig) activityTimeout() (time.Duration, error) {
 }
 
 func (c *serviceConfig) activityMaxAttempts() (int32, error) {
-	return requiredPositiveInt32("pipeline.activity_max_attempts", c.Pipeline.ActivityMaxAttempts)
+	return requiredPositive("pipeline.activity_max_attempts", c.Pipeline.ActivityMaxAttempts)
 }
 
 func (c *serviceConfig) activityTimeoutBuffer() (time.Duration, error) {
@@ -363,7 +355,7 @@ func (c *serviceConfig) heartbeatTimeout() (time.Duration, error) {
 }
 
 func (c *serviceConfig) teamTurnMaxAttempts() (int32, error) {
-	return requiredPositiveInt32("pipeline.team_turn_max_attempts", c.Pipeline.TeamTurnMaxAttempts)
+	return requiredPositive("pipeline.team_turn_max_attempts", c.Pipeline.TeamTurnMaxAttempts)
 }
 
 func (c *serviceConfig) recalculationBatchSize() (int, error) {

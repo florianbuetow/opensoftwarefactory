@@ -71,9 +71,9 @@ type observabilitySearch struct {
 	Partial bool             `json:"is_partial"`
 }
 
-func loadObservability(limits searchLimits, base, configPath, collectorBase, tracingHealth, tracingMetrics string) *observabilityClient {
+func loadObservability(limits *searchLimits, base, configPath, collectorBase, tracingHealth, tracingMetrics string) *observabilityClient {
 	client := &observabilityClient{
-		searchLimits: limits,
+		searchLimits: *limits,
 		base:         strings.TrimRight(base, "/"), collectorBase: strings.TrimRight(collectorBase, "/"),
 		tracingHealth: strings.TrimRight(tracingHealth, "/"), tracingMetrics: strings.TrimRight(tracingMetrics, "/"),
 		http: &http.Client{Timeout: limits.observabilityHTTPTimeout},
