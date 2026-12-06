@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeBlobConfig(t *testing.T, body string) string {
@@ -26,22 +27,32 @@ func TestBlobConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limits, err := raw.resolve()
+	cfg, err := raw.resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limits.MaxObjectBytes != 256<<20 || limits.MaxHeaderValueBytes != 256 {
-		t.Fatalf("limits = %+v", limits)
+	if cfg.Limits.MaxObjectBytes != 256<<20 || cfg.Limits.MaxHeaderValueBytes != 256 {
+		t.Fatalf("limits = %+v", cfg.Limits)
 	}
+	if cfg.Server.ReadHeaderTimeout != 10*time.Second || cfg.Server.IdleTimeout != 60*time.Second || cfg.Server.ShutdownTimeout != 10*time.Second || cfg.Server.TelemetryShutdownTimeout != 5*time.Second {
+		t.Fatalf("server = %+v", cfg.Server)
+	}
+	validServer := "server:\n  read_header_timeout_seconds: 10\n  idle_timeout_seconds: 60\n  shutdown_timeout_seconds: 10\n  telemetry_shutdown_timeout_seconds: 5\n"
+	validLimits := "limits:\n  max_object_bytes: 10\n  max_header_value_bytes: 10\n"
 	for _, test := range []struct {
 		name, body, missing string
 	}{
 		{"missing limits", "{}\n", "limits.max_object_bytes"},
-		{"missing object size", "limits:\n  max_header_value_bytes: 10\n", "limits.max_object_bytes"},
-		{"missing header size", "limits:\n  max_object_bytes: 10\n", "limits.max_header_value_bytes"},
-		{"zero object size", "limits:\n  max_object_bytes: 0\n  max_header_value_bytes: 10\n", ""},
-		{"zero header size", "limits:\n  max_object_bytes: 10\n  max_header_value_bytes: 0\n", ""},
-		{"overflowing object size", fmt.Sprintf("limits:\n  max_object_bytes: %d\n  max_header_value_bytes: 10\n", int64(math.MaxInt64)), ""},
+		{"missing object size", "limits:\n  max_header_value_bytes: 10\n" + validServer, "limits.max_object_bytes"},
+		{"missing header size", "limits:\n  max_object_bytes: 10\n" + validServer, "limits.max_header_value_bytes"},
+		{"zero object size", "limits:\n  max_object_bytes: 0\n  max_header_value_bytes: 10\n" + validServer, ""},
+		{"zero header size", "limits:\n  max_object_bytes: 10\n  max_header_value_bytes: 0\n" + validServer, ""},
+		{"overflowing object size", fmt.Sprintf("limits:\n  max_object_bytes: %d\n  max_header_value_bytes: 10\n%s", int64(math.MaxInt64), validServer), ""},
+		{"missing server", validLimits, "server.read_header_timeout_seconds"},
+		{"missing idle timeout", validLimits + "server:\n  read_header_timeout_seconds: 10\n  shutdown_timeout_seconds: 10\n  telemetry_shutdown_timeout_seconds: 5\n", "server.idle_timeout_seconds"},
+		{"missing shutdown timeout", validLimits + "server:\n  read_header_timeout_seconds: 10\n  idle_timeout_seconds: 60\n  telemetry_shutdown_timeout_seconds: 5\n", "server.shutdown_timeout_seconds"},
+		{"missing telemetry shutdown timeout", validLimits + "server:\n  read_header_timeout_seconds: 10\n  idle_timeout_seconds: 60\n  shutdown_timeout_seconds: 10\n", "server.telemetry_shutdown_timeout_seconds"},
+		{"zero read header timeout", validLimits + "server:\n  read_header_timeout_seconds: 0\n  idle_timeout_seconds: 60\n  shutdown_timeout_seconds: 10\n  telemetry_shutdown_timeout_seconds: 5\n", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw, err := loadBlobConfig(writeBlobConfig(t, test.body))

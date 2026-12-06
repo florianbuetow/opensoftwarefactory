@@ -125,7 +125,7 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 		status, detail = httpStatus, err.Error()
 		rpcError(w, httpStatus, code, id, err)
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.runtime.MaxRequestBodyBytes))
 	if err != nil {
 		fail(http.StatusBadRequest, -32600, nil, err)
 		return
@@ -157,7 +157,7 @@ func (g *gateway) proxy(w http.ResponseWriter, r *http.Request) {
 	// The connector owns the skill script deadline and returns the retained output on timeout.
 	if !skillCall || tool != "run_skill_script" {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel = context.WithTimeout(ctx, g.runtime.RequestTimeout)
 		defer cancel()
 	}
 	headers := protocolHeaders(req.Method == methodInitialize)
@@ -321,7 +321,7 @@ func (g *gateway) closeSession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, errMissing)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), g.runtime.UpstreamControlTimeout)
 	defer cancel()
 	headers := r.Header.Clone()
 	headers.Set("MCP-Protocol-Version", protocolVersion)

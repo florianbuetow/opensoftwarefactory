@@ -16,7 +16,7 @@ func TestGitHubMCPProxyInjectsAppTokenAndStreams(t *testing.T) {
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "", hub.srv.URL, hub.srv.Client(), w.s.now, 5*time.Minute)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, "", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

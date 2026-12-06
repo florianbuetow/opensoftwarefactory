@@ -7,11 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 )
 
 func (s *service) sendSQLDB(ctx context.Context, method, path string, query url.Values, body []byte, action string, attrs ...any) {
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, s.settings.SQLDBTimeout)
 	defer cancel()
 	var reader io.Reader = http.NoBody
 	if body != nil {

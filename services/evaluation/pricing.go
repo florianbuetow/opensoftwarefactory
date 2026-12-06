@@ -81,7 +81,7 @@ func validatePrice(p *Price) error {
 // postPrice creates a row. A row with the same key is refused with 412.
 func (s *service) postPrice(w http.ResponseWriter, r *http.Request) {
 	var p Price
-	if err := decodeStrictJSON(w, r, &p); err != nil {
+	if err := s.decodeStrictJSON(w, r, &p); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -97,7 +97,7 @@ func (s *service) putPrice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p Price
-	if decodeErr := decodeStrictJSON(w, r, &p); decodeErr != nil {
+	if decodeErr := s.decodeStrictJSON(w, r, &p); decodeErr != nil {
 		s.fail(w, 400, decodeErr)
 		return
 	}
@@ -381,7 +381,7 @@ func validateConversion(c *Conversion) error {
 // postConversion creates a row. A row for the same pair is refused with 412.
 func (s *service) postConversion(w http.ResponseWriter, r *http.Request) {
 	var c Conversion
-	if err := decodeStrictJSON(w, r, &c); err != nil {
+	if err := s.decodeStrictJSON(w, r, &c); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -397,7 +397,7 @@ func (s *service) putConversion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c Conversion
-	if decodeErr := decodeStrictJSON(w, r, &c); decodeErr != nil {
+	if decodeErr := s.decodeStrictJSON(w, r, &c); decodeErr != nil {
 		s.fail(w, 400, decodeErr)
 		return
 	}

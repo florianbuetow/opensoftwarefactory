@@ -49,8 +49,14 @@ func StepActivity(store Store, creator string, h Handler) func(context.Context, 
 }
 
 // Dial connects to Temporal at TEMPORAL_ADDRESS in TEMPORAL_NAMESPACE,
-// retrying for up to two minutes while Temporal starts.
-func Dial(interceptors ...interceptor.ClientInterceptor) (client.Client, error) {
+// retrying for up to timeout at retryInterval while Temporal starts.
+func Dial(timeout, retryInterval time.Duration, interceptors ...interceptor.ClientInterceptor) (client.Client, error) {
+	if timeout <= 0 {
+		return nil, fmt.Errorf("temporal.dial_timeout must be greater than zero")
+	}
+	if retryInterval <= 0 {
+		return nil, fmt.Errorf("temporal.dial_retry_interval must be greater than zero")
+	}
 	hostPort, err := requiredEnv("TEMPORAL_ADDRESS")
 	if err != nil {
 		return nil, err
@@ -64,13 +70,13 @@ func Dial(interceptors ...interceptor.ClientInterceptor) (client.Client, error) 
 		Namespace:    namespace,
 		Interceptors: interceptors,
 	}
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(timeout)
 	for {
 		c, err := client.Dial(opts)
 		if err == nil || time.Now().After(deadline) {
 			return c, err
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(retryInterval)
 	}
 }
 

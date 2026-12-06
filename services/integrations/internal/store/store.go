@@ -25,16 +25,14 @@ const serviceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // HTTPBlobStore reads and writes JSON objects in blobstore over HTTP with conditional ETags.
 type HTTPBlobStore struct {
-	http *http.Client
-	base string
+	http     *http.Client
+	base     string
+	maxBytes int64
 }
 
 // NewHTTPBlobStore constructs an HTTPBlobStore pointing at baseURL.
-func NewHTTPBlobStore(baseURL string, client *http.Client) *HTTPBlobStore {
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	return &HTTPBlobStore{base: strings.TrimRight(baseURL, "/"), http: client}
+func NewHTTPBlobStore(baseURL string, client *http.Client, maxBytes int64) *HTTPBlobStore {
+	return &HTTPBlobStore{base: strings.TrimRight(baseURL, "/"), http: client, maxBytes: maxBytes}
 }
 
 func closeAfter(err error, c io.Closer) error {
@@ -74,7 +72,7 @@ func (b *HTTPBlobStore) GetWithRevision(ctx context.Context, id string) (data []
 	if resp.StatusCode/100 != 2 {
 		return nil, "", fmt.Errorf("reading %s from blobstore: %s", id, resp.Status)
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, b.maxBytes))
 	if err != nil {
 		return nil, "", err
 	}
@@ -161,7 +159,7 @@ func (b *HTTPBlobStore) List(ctx context.Context, prefix string) ([]string, erro
 			ID string `json:"id"`
 		} `json:"objects"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&listing); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, b.maxBytes)).Decode(&listing); err != nil {
 		return nil, err
 	}
 	ids := make([]string, 0, len(listing.Objects))
@@ -190,17 +188,24 @@ func (b *HTTPBlobStore) Delete(ctx context.Context, id string) error {
 
 // KubeSecretStore manages per-instance Kubernetes Secrets in one namespace.
 type KubeSecretStore struct {
-	http      *http.Client
-	baseURL   *url.URL
-	namespace string
-	tokenFile string
+	http             *http.Client
+	baseURL          *url.URL
+	namespace        string
+	tokenFile        string
+	maxResponseBytes int64
 }
 
 // NewKubeSecretStore builds a Kubernetes Secret store using the pod's service account CA when present.
-func NewKubeSecretStore(base, namespace, tokenFile string) (*KubeSecretStore, error) {
+func NewKubeSecretStore(base, namespace, tokenFile string, timeout time.Duration, maxResponseBytes int64) (*KubeSecretStore, error) {
 	parsed, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid Kubernetes API URL %q", base)
+	}
+	if timeout <= 0 {
+		return nil, errors.New("kubernetes API timeout must be positive")
+	}
+	if maxResponseBytes <= 0 {
+		return nil, errors.New("kubernetes API max response bytes must be positive")
 	}
 	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -215,10 +220,11 @@ func NewKubeSecretStore(base, namespace, tokenFile string) (*KubeSecretStore, er
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	return &KubeSecretStore{
-		baseURL:   parsed,
-		namespace: namespace,
-		tokenFile: tokenFile,
-		http:      &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		baseURL:          parsed,
+		namespace:        namespace,
+		tokenFile:        tokenFile,
+		maxResponseBytes: maxResponseBytes,
+		http:             &http.Client{Timeout: timeout, Transport: tr},
 	}, nil
 }
 
@@ -271,7 +277,7 @@ func (k *KubeSecretStore) do(ctx context.Context, method, path string, in, out a
 		return 0, err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, k.maxResponseBytes))
 	if err != nil {
 		return resp.StatusCode, err
 	}

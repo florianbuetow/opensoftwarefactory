@@ -109,7 +109,7 @@ func TestSlackSocketModeMCPAndWebhook(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	now := time.Unix(1_700_000_000, 0).UTC()
-	p := New(transport.NewClient(srv.Client(), 5*time.Second, 1<<20), srv.URL+"/api", srv.URL+"/mcp", "@factory")
+	p := New(transport.NewClient(srv.Client(), 5*time.Second, 1<<20), srv.URL+"/api", srv.URL+"/mcp", "@factory", 5*time.Minute)
 	p.now = func() time.Time { return now }
 	if meta := p.Metadata(); meta.Kind != "slack" || len(meta.EventTypes) == 0 {
 		t.Fatalf("unexpected slack metadata: %+v", meta)

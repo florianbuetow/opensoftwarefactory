@@ -331,7 +331,7 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	if req == nil {
 		return result, invalidTeamTurn("team turn request is missing")
 	}
-	stopHB := startHeartbeat(ctx, "running")
+	stopHB := startHeartbeat(ctx, "running", s.Settings.HeartbeatInterval)
 	defer stopHB()
 	if !segmentPattern.MatchString(req.TraceID) {
 		return result, invalidTeamTurn("trace_id is missing or invalid")

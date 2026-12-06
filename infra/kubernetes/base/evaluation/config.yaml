@@ -9,9 +9,25 @@ artifact_preview:
 evidence:
   default_limit: 100
   max_limit: 1000
+  window_padding_seconds: 300
 series:
   max_hour_buckets: 10000
 projection:
   # WARNING: changing this affects new snapshots only. Replaying an existing snapshot with a
   # different size can skip or repeat records, so every snapshot records the size it was created with.
   snapshot_chunk_size: 500
+  poll_interval_seconds: 2
+http:
+  read_header_timeout_seconds: 10
+  idle_timeout_seconds: 60
+  shutdown_timeout_seconds: 10
+  telemetry_shutdown_timeout_seconds: 5
+  client_timeout_seconds: 15
+  sqldb_timeout_seconds: 5
+  max_set_body_bytes: 1048576
+  max_request_body_bytes: 8388608
+  max_blob_bytes: 67108864
+  max_json_response_bytes: 16777216
+  max_openobserve_response_bytes: 8388608
+  max_orchestrator_response_bytes: 1048576
+  max_error_body_bytes: 4096

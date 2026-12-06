@@ -85,7 +85,7 @@ func (g *Gateway) waitForSelections(ctx context.Context) error {
 	if g.blobstoreURL == "" {
 		return nil
 	}
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(g.timeouts.selectionWait)
 	for {
 		err := g.loadSelections(ctx)
 		if err == nil {
@@ -98,7 +98,7 @@ func (g *Gateway) waitForSelections(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(g.timeouts.selectionPollInterval):
 		}
 	}
 }
@@ -115,7 +115,7 @@ func (g *Gateway) fetchSelection(ctx context.Context, providerName string) (selM
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode == http.StatusNotFound {
-		if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); drainErr != nil {
+		if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
 			return nil, false, drainErr
 		}
 		return nil, false, nil
@@ -124,7 +124,7 @@ func (g *Gateway) fetchSelection(ctx context.Context, providerName string) (selM
 		return nil, false, fmt.Errorf("blobstore GET %s: %s", providerName, resp.Status)
 	}
 	var sel providerSelection
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&sel); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, g.limits.maxEvidenceResponseBytes)).Decode(&sel); err != nil {
 		return nil, false, fmt.Errorf("decoding selection for %s: %w", providerName, err)
 	}
 	if sel.Models == nil {
@@ -158,7 +158,7 @@ func (g *Gateway) storeSelection(ctx context.Context, providerName string, model
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); drainErr != nil {
+	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
 		return drainErr
 	}
 	if resp.StatusCode/100 != 2 {
@@ -323,7 +323,7 @@ func (g *Gateway) getProviderModels(w http.ResponseWriter, r *http.Request, p *P
 
 func (g *Gateway) putProviderModels(w http.ResponseWriter, r *http.Request, p *Provider) int {
 	var body providerSelection
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	dec := json.NewDecoder(io.LimitReader(r.Body, g.limits.maxRequestBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
 		if writeErr := apiError(w, http.StatusBadRequest, "Invalid JSON request", "invalid_request_error"); writeErr != nil {
@@ -412,7 +412,7 @@ func (g *Gateway) putProviderModels(w http.ResponseWriter, r *http.Request, p *P
 }
 
 func (g *Gateway) discoverProvider(ctx context.Context, p *Provider) (providerCatalog, []DiscoveredModel, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, g.timeouts.discovery)
 	defer cancel()
 	endpoint := p.BaseURL + "/models"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
@@ -431,17 +431,17 @@ func (g *Gateway) discoverProvider(ctx context.Context, p *Provider) (providerCa
 		}
 	}()
 	if res.StatusCode != http.StatusOK {
-		snippet, readErr := io.ReadAll(io.LimitReader(res.Body, 512))
+		snippet, readErr := io.ReadAll(io.LimitReader(res.Body, g.limits.maxErrorSnippetBytes))
 		msg := strings.TrimSpace(string(snippet))
 		if readErr == nil && msg != "" {
 			return providerCatalog{}, nil, fmt.Errorf("upstream HTTP %d: %s", res.StatusCode, msg)
 		}
 		return providerCatalog{}, nil, fmt.Errorf("upstream HTTP %d", res.StatusCode)
 	}
-	return parseOpenAIDiscovery(res.Body)
+	return parseOpenAIDiscovery(res.Body, g.limits.maxProviderResponseBytes)
 }
 
-func parseOpenAIDiscovery(body io.Reader) (providerCatalog, []DiscoveredModel, error) {
+func parseOpenAIDiscovery(body io.Reader, maxBytes int64) (providerCatalog, []DiscoveredModel, error) {
 	var list struct {
 		Data []struct {
 			Details *struct {
@@ -475,7 +475,7 @@ func parseOpenAIDiscovery(body io.Reader) (providerCatalog, []DiscoveredModel, e
 			MaxTokens           int             `json:"max_tokens"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(&list); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, maxBytes)).Decode(&list); err != nil {
 		return providerCatalog{}, nil, fmt.Errorf("invalid model catalog")
 	}
 	cat := providerCatalog{loaded: make(map[string]bool, len(list.Data))}

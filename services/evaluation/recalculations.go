@@ -96,7 +96,7 @@ func (s *service) allocateGeneration(ctx context.Context) (int64, error) {
 
 func (s *service) startRecalculation(w http.ResponseWriter, r *http.Request) {
 	var in recalculationInput
-	if err := decodeStrictJSON(w, r, &in); err != nil {
+	if err := s.decodeStrictJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -171,7 +171,7 @@ func (s *service) startRecalculation(w http.ResponseWriter, r *http.Request) {
 				var accepted struct {
 					WorkflowID string `json:"workflow_id"`
 				}
-				if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&accepted) != nil || accepted.WorkflowID == "" {
+				if json.NewDecoder(io.LimitReader(resp.Body, s.settings.MaxOrchestratorResponseBytes)).Decode(&accepted) != nil || accepted.WorkflowID == "" {
 					job.Status = jobStartFailed
 					job.Error = "orchestrator response omitted workflow_id"
 				} else {
@@ -233,7 +233,7 @@ type batchInput struct {
 
 func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 	var in batchInput
-	if err := decodeStrictJSON(w, r, &in); err != nil {
+	if err := s.decodeStrictJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

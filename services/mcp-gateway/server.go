@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"sort"
 	"sync"
-	"time"
 )
 
 type entry struct {
@@ -144,7 +143,7 @@ func (g *gateway) save(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err)
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.runtime.MaxRequestBodyBytes))
 	if err != nil {
 		apiError(w, 400, err)
 		return
@@ -221,7 +220,7 @@ func (g *gateway) fetchUpstreamTools(ctx context.Context, name string, e *entry,
 		if session == "" {
 			return
 		}
-		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		cleanup, stop := context.WithTimeout(context.Background(), g.runtime.SessionCleanupTimeout)
 		defer stop()
 		resp, err := e.upstream.Delete(cleanup, http.Header{"MCP-Protocol-Version": []string{protocolVersion}, "Mcp-Session-Id": []string{session}})
 		if err == nil && resp != nil {
@@ -325,7 +324,7 @@ func (g *gateway) listUpstreamTools(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, errMissing)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), g.runtime.UpstreamControlTimeout)
 	defer cancel()
 	tools, err := g.fetchUpstreamTools(ctx, name, e, true)
 	if err != nil {
@@ -345,7 +344,7 @@ func (g *gateway) testConnection(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, errMissing)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), g.runtime.UpstreamControlTimeout)
 	defer cancel()
 	if _, err := g.fetchUpstreamTools(ctx, name, e, false); err != nil {
 		apiError(w, 502, err)

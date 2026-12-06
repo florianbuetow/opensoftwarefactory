@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
@@ -47,7 +48,15 @@ func TestRecalculationWaitsForProjectionCompletion(t *testing.T) {
 		}
 		return RecalculationBatchResult{Done: true, Status: "complete"}, nil
 	}, activity.RegisterOptions{Name: RecalculationBatchActivity})
-	env.ExecuteWorkflow(Recalculation, &RecalculationInput{ID: "job", DisplayCurrency: "EUR", Limit: 100})
+	env.ExecuteWorkflow(Recalculation, &RecalculationInput{
+		ID:                   "job",
+		DisplayCurrency:      "EUR",
+		Limit:                100,
+		BatchTimeout:         time.Minute,
+		RetryInitialInterval: time.Second,
+		RetryMaxInterval:     time.Minute,
+		RetrySleep:           5 * time.Second,
+	})
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}

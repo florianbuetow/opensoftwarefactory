@@ -103,9 +103,9 @@ func computeTokensPerSecond(reported *float64, usage *chatUsageSummary, genMS in
 	return nil
 }
 
-func decodeProviderChatRequest(r *http.Request) (providerChatRequest, error) {
+func decodeProviderChatRequest(r *http.Request, maxBodyBytes int64) (providerChatRequest, error) {
 	var req providerChatRequest
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return req, fmt.Errorf("invalid JSON request")
@@ -160,7 +160,7 @@ func (g *Gateway) handleProviderChat(w http.ResponseWriter, r *http.Request, p *
 		}
 		return http.StatusMethodNotAllowed
 	}
-	reqBody, err := decodeProviderChatRequest(r)
+	reqBody, err := decodeProviderChatRequest(r, g.limits.maxRequestBodyBytes)
 	if err != nil {
 		if writeErr := apiError(w, http.StatusBadRequest, err.Error(), "invalid_request_error"); writeErr != nil {
 			g.log.ErrorContext(r.Context(), "provider chat error write failed", "error", writeErr)
@@ -216,7 +216,7 @@ func (g *Gateway) handleProviderChat(w http.ResponseWriter, r *http.Request, p *
 	}()
 
 	if resp.StatusCode >= 400 {
-		msg := upstreamErrorSummary(resp.Body, resp.StatusCode)
+		msg := upstreamErrorSummary(resp.Body, resp.StatusCode, g.limits.maxDrainBytes)
 		if writeErr := apiError(w, resp.StatusCode, msg, "api_error"); writeErr != nil {
 			g.log.ErrorContext(r.Context(), "provider chat error write failed", "error", writeErr)
 		}
@@ -262,8 +262,8 @@ func extractUpstreamError(raw []byte) string {
 	return trimmed
 }
 
-func upstreamErrorSummary(body io.Reader, statusCode int) string {
-	raw, err := io.ReadAll(io.LimitReader(body, 64<<10))
+func upstreamErrorSummary(body io.Reader, statusCode int, maxBytes int64) string {
+	raw, err := io.ReadAll(io.LimitReader(body, maxBytes))
 	if err != nil {
 		return fmt.Sprintf("upstream HTTP %d", statusCode)
 	}
@@ -452,7 +452,7 @@ func (g *Gateway) bufferedProviderChat(w http.ResponseWriter, r *http.Request, b
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(&parsed); err != nil || len(parsed.Choices) == 0 {
+	if err := json.NewDecoder(io.LimitReader(body, g.limits.maxProviderResponseBytes)).Decode(&parsed); err != nil || len(parsed.Choices) == 0 {
 		if writeErr := apiError(w, http.StatusBadGateway, "Invalid upstream completion", "api_error"); writeErr != nil {
 			g.log.ErrorContext(r.Context(), "provider chat error write failed", "error", writeErr)
 		}

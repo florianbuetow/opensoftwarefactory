@@ -149,20 +149,22 @@ type server struct {
 	runner    Runner
 	comms     pipeline.TeamComms
 	// agents reads the settings of a pinned agent for the run metadata. It may be nil.
-	agents                 func(ctx context.Context, ref string) (AgentSettings, error)
-	logger                 *slog.Logger
-	events                 *eventService
-	scheduler              *schedulerService
-	intake                 *intakeService
-	now                    func() time.Time
-	httpClient             *http.Client
-	agentURL               string
-	sqldbURL               string
-	maxBodyBytes           int64
-	metadataSchemaVersion  int
-	recalculationBatchSize int
-	limits                 pipeline.OperationalLimits
-	commsConfig            teamCommsSettings
+	agents                func(ctx context.Context, ref string) (AgentSettings, error)
+	logger                *slog.Logger
+	events                *eventService
+	scheduler             *schedulerService
+	intake                *intakeService
+	now                   func() time.Time
+	httpClient            *http.Client
+	agentURL              string
+	sqldbURL              string
+	maxBodyBytes          int64
+	metadataSchemaVersion int
+	sqldbTimeout          time.Duration
+	registryTimeout       time.Duration
+	recalculation         recalculationSettings
+	limits                pipeline.OperationalLimits
+	commsConfig           teamCommsSettings
 }
 
 func (s *server) withScheduler(fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc {

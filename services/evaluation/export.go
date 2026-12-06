@@ -249,7 +249,7 @@ func (s *service) getBytes(ctx context.Context, url string) (data []byte, err er
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	return io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxBlobBytes))
 }
 
 // exportSet streams the evaluation set and the stored objects of its runs as a zip file.

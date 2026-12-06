@@ -46,7 +46,7 @@ func TestFinishOperationTreatsConcurrentDeleteAsSuccess(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	s := &service{blobs: server.URL, http: server.Client()}
+	s := &service{blobs: server.URL, http: server.Client(), settings: testServiceSettings()}
 	operation := mutationOperation{SchemaVersion: 1, ID: "race", Phase: opCancelled}
 	if err := s.finishOperation(t.Context(), operationPrefix+"/race.json", "old", &operation); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestOperationScansTolerateListGetDeleteRace(t *testing.T) {
 func TestDeleteObjectMapsMissingToNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
 	defer server.Close()
-	s := &service{blobs: server.URL, http: server.Client()}
+	s := &service{blobs: server.URL, http: server.Client(), settings: testServiceSettings()}
 	if err := s.deleteObject(t.Context(), "missing"); err != errNotFound {
 		t.Fatalf("delete missing = %v", err)
 	}

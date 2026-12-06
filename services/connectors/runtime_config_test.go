@@ -17,6 +17,29 @@ func writeConnectorConfig(t *testing.T, body string) string {
 	return path
 }
 
+const validServerConfigYAML = `server:
+  read_header_timeout_seconds: 10
+  idle_timeout_seconds: 60
+  shutdown_timeout_seconds: 10
+  telemetry_shutdown_timeout_seconds: 5
+  http_client_timeout_seconds: 30
+  kube_timeout_seconds: 30
+  max_request_body_bytes: 4194304
+  blob_max_bytes: 67108864
+  blob_list_max_bytes: 16777216
+  kube_max_response_bytes: 16777216
+  git_host_max_response_bytes: 8388608
+  skill_error_max_bytes: 2000
+  retry_interval_seconds: 2
+  stream_wait_interval_seconds: 1
+  command_rules_cache_ttl_seconds: 30
+`
+
+const validEventViewerExtraYAML = `  session_ttl_seconds: 600
+  cleanup_interval_seconds: 60
+  fetch_wait_seconds: 0.15
+`
+
 const validDevPodLimitsYAML = `  bind_host: "0.0.0.0"
   max_body_bytes: 33554432
   work_uid: 1000
@@ -32,6 +55,15 @@ const validDevPodLimitsYAML = `  bind_host: "0.0.0.0"
   read_limit: 100000
   match_text_limit: 500
   search_timeout_seconds: 30
+  poll_interval_seconds: 1
+  max_response_bytes: 67108864
+  op_timeout_seconds: 660
+  helper_timeout_seconds: 900
+  save_timeout_seconds: 15
+  create_wait_grace_seconds: 900
+  discard_timeout_seconds: 30
+  health_timeout_seconds: 3
+  stale_creation_grace_seconds: 1800
 `
 
 const validGitHubConfigYAML = `github:
@@ -44,6 +76,16 @@ const validGitHubConfigYAML = `github:
   max_active_intents: 1000
   max_upload_pack_probe_bytes: 262144
   max_mcp_body_bytes: 8388608
+  jwt_clock_skew_seconds: 60
+  jwt_ttl_seconds: 540
+  token_default_ttl_seconds: 3600
+  event_dedupe_window_seconds: 86400
+  rate_limit_default_wait_seconds: 60
+  max_api_response_bytes: 8388608
+  max_repo_metadata_bytes: 4194304
+  max_branch_response_bytes: 1048576
+  max_webhook_body_bytes: 4194304
+  max_mcp_error_bytes: 1048576
 `
 
 func TestConnectorConfig(t *testing.T) {
@@ -61,23 +103,24 @@ func TestConnectorConfig(t *testing.T) {
 	for _, test := range []struct {
 		name, body, missing string
 	}{
-		{"missing viewer rows", "event_viewer:\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "event_viewer.max_rows"},
-		{"missing viewer bytes", "event_viewer:\n  max_rows: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "event_viewer.max_bytes"},
-		{"missing work port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.work_port"},
-		{"missing helper port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.helper_port"},
-		{"missing default timeout seconds", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.default_timeout_seconds"},
-		{"missing default timeout mode", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.default_timeout_mode"},
-		{"missing devpod bind host", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "devpod.bind_host"},
-		{"missing github poll interval", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML, "github.poll_interval_seconds"},
-		{"zero viewer rows", "event_viewer:\n  max_rows: 0\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
-		{"zero viewer bytes", "event_viewer:\n  max_rows: 10\n  max_bytes: 0\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
-		{"zero default timeout seconds", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 0\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
-		{"invalid default timeout mode", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: forever\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
-		{"zero github poll interval", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + "github:\n  poll_interval_seconds: 0\n  api_timeout_seconds: 30\n  token_refresh_skew_seconds: 300\n  sync_lookback_seconds: 300\n  intent_ttl_seconds: 600\n  mention_handle: \"@factory\"\n", ""},
-		{"invalid mention handle", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + "github:\n  poll_interval_seconds: 60\n  api_timeout_seconds: 30\n  token_refresh_skew_seconds: 300\n  sync_lookback_seconds: 300\n  intent_ttl_seconds: 600\n  mention_handle: \"factory\"\n", ""},
-		{"invalid work port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 65536\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
-		{"invalid helper port", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 65536\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
-		{"same ports", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1001\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"missing server section", "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "server.read_header_timeout_seconds"},
+		{"missing viewer rows", validServerConfigYAML + "event_viewer:\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "event_viewer.max_rows"},
+		{"missing viewer bytes", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "event_viewer.max_bytes"},
+		{"missing work port", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.work_port"},
+		{"missing helper port", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.helper_port"},
+		{"missing default timeout seconds", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.default_timeout_seconds"},
+		{"missing default timeout mode", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n" + validDevPodLimitsYAML + validGitHubConfigYAML, "devpod.default_timeout_mode"},
+		{"missing devpod bind host", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validGitHubConfigYAML, "devpod.bind_host"},
+		{"missing github poll interval", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML, "github.poll_interval_seconds"},
+		{"zero viewer rows", validServerConfigYAML + "event_viewer:\n  max_rows: 0\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"zero viewer bytes", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 0\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"zero default timeout seconds", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 0\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"invalid default timeout mode", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: forever\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"zero github poll interval", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + strings.Replace(validGitHubConfigYAML, "poll_interval_seconds: 60", "poll_interval_seconds: 0", 1), ""},
+		{"invalid mention handle", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + strings.Replace(validGitHubConfigYAML, `mention_handle: "@factory"`, `mention_handle: "factory"`, 1), ""},
+		{"invalid work port", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 65536\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"invalid helper port", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 65536\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
+		{"same ports", validServerConfigYAML + "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n" + validEventViewerExtraYAML + "devpod:\n  work_port: 1001\n  helper_port: 1001\n  default_timeout_seconds: 1800\n  default_timeout_mode: since_last_usage\n" + validDevPodLimitsYAML + validGitHubConfigYAML, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw, cfgErr := loadConnectorConfig(writeConnectorConfig(t, test.body))
@@ -91,10 +134,10 @@ func TestConnectorConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, extraErr := loadConnectorConfig(writeConnectorConfig(t, "event_viewer:\n  max_rows: 10\n  max_bytes: 10\n  extra: true\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: after_start\n"+validDevPodLimitsYAML+validGitHubConfigYAML)); extraErr == nil {
+	if _, extraErr := loadConnectorConfig(writeConnectorConfig(t, validServerConfigYAML+"event_viewer:\n  max_rows: 10\n  max_bytes: 10\n"+validEventViewerExtraYAML+"  extra: true\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 1800\n  default_timeout_mode: after_start\n"+validDevPodLimitsYAML+validGitHubConfigYAML)); extraErr == nil {
 		t.Fatal("unknown field unexpectedly accepted")
 	}
-	resolvedAfterStart, err := loadConnectorConfig(writeConnectorConfig(t, "event_viewer:\n  max_rows: 10\n  max_bytes: 10\ndevpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 900\n  default_timeout_mode: after_start\n"+validDevPodLimitsYAML+validGitHubConfigYAML))
+	resolvedAfterStart, err := loadConnectorConfig(writeConnectorConfig(t, validServerConfigYAML+"event_viewer:\n  max_rows: 10\n  max_bytes: 10\n"+validEventViewerExtraYAML+"devpod:\n  work_port: 1001\n  helper_port: 1002\n  default_timeout_seconds: 900\n  default_timeout_mode: after_start\n"+validDevPodLimitsYAML+validGitHubConfigYAML))
 	if err != nil {
 		t.Fatal(err)
 	}

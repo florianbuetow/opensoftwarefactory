@@ -2,6 +2,22 @@ search_seconds: 12
 unlimited_search_days: 90
 hour_search_seconds: 6
 hour_search_budget: 10s
+hour_search_slice: 1h
 trace_search_margin: 10m
+log_timestamp_margin: 1s
+log_search_margin: 1m
 # Allow the agent to return its own turn deadline before the UI proxy expires.
 chat_timeout: 11m
+http_read_header_timeout: 10s
+http_idle_timeout: 60s
+http_shutdown_timeout: 10s
+cluster_timeout: 30s
+cluster_tls_handshake_timeout: 10s
+cluster_max_idle_conns_per_host: 4
+cluster_max_error_bytes: 1048576
+observability_http_timeout: 15s
+observability_max_error_bytes: 1048576
+observability_max_search_bytes: 8388608
+observability_max_health_bytes: 1048576
+seed_timeout: 2m
+seed_retry_interval: 2s

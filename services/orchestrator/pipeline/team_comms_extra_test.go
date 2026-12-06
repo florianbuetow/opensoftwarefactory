@@ -15,6 +15,12 @@ default_input_timeout: 300
 default_command_timeout: 30
 max_command_timeout: 120
 max_group_label: 32
+default_step_timeout: 600
+activity_timeout: 60
+activity_max_attempts: 3
+activity_timeout_buffer: 60
+heartbeat_timeout: 30
+team_turn_max_attempts: 1
 `
 	limits, err := ParseOperationalLimitsYAML([]byte(valid))
 	if err != nil || limits.MaxTurns != 10 {

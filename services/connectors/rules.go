@@ -218,7 +218,7 @@ func (s *service) allowedCommands(ctx context.Context, agent string) (patterns [
 	s.mu.Lock()
 	cached, ok := s.commands[agent]
 	s.mu.Unlock()
-	if ok && (pinned || s.now().Sub(cached.read) < 30*time.Second) {
+	if ok && (pinned || s.now().Sub(cached.read) < s.cfg.commandRulesCacheTTL) {
 		return cached.patterns, nil
 	}
 	segments := strings.Split(name, "/")

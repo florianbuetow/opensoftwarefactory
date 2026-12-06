@@ -21,6 +21,8 @@ func testOperationalLimits() OperationalLimits {
 		MaxTurns: 40, MaxDepth: 8, MaxRejections: 5, TurnTimeout: 15 * time.Minute,
 		MaxNudges: 3, DefaultCapacity: 16, DefaultInputTimeout: 300,
 		DefaultCommandTimeout: 2 * time.Minute, MaxCommandTimeout: 10 * time.Minute, MaxGroupLabel: 80,
+		DefaultStepTimeout: 10 * time.Minute, ActivityTimeout: time.Minute, ActivityMaxAttempts: 3,
+		ActivityTimeoutBuffer: time.Minute, HeartbeatTimeout: 30 * time.Second, TeamTurnMaxAttempts: 1,
 	}
 }
 

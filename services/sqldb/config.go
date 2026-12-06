@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -21,9 +22,25 @@ type measurementLimits struct {
 	MaxPageSize     *int `yaml:"max_page_size"`
 }
 
+type serverLimits struct {
+	ReadHeaderTimeoutSeconds *int   `yaml:"read_header_timeout_seconds"`
+	IdleTimeoutSeconds       *int   `yaml:"idle_timeout_seconds"`
+	ShutdownTimeoutSeconds   *int   `yaml:"shutdown_timeout_seconds"`
+	MaxBodyBytes             *int64 `yaml:"max_body_bytes"`
+}
+
+type backfillLimits struct {
+	RetryIntervalSeconds *int   `yaml:"retry_interval_seconds"`
+	HTTPTimeoutSeconds   *int   `yaml:"http_timeout_seconds"`
+	MaxListBytes         *int64 `yaml:"max_list_bytes"`
+	MaxBlobBytes         *int64 `yaml:"max_blob_bytes"`
+}
+
 type config struct {
 	Runs         runLimits         `yaml:"runs"`
 	Measurements measurementLimits `yaml:"measurements"`
+	Server       serverLimits      `yaml:"server"`
+	Backfill     backfillLimits    `yaml:"backfill"`
 }
 
 type resolvedRunLimits struct {
@@ -36,9 +53,25 @@ type resolvedMeasurementLimits struct {
 	MaxPageSize     int
 }
 
+type resolvedServerConfig struct {
+	ReadHeaderTimeout time.Duration
+	IdleTimeout       time.Duration
+	ShutdownTimeout   time.Duration
+	MaxBodyBytes      int64
+}
+
+type resolvedBackfillConfig struct {
+	RetryInterval time.Duration
+	HTTPTimeout   time.Duration
+	MaxListBytes  int64
+	MaxBlobBytes  int64
+}
+
 type resolvedConfig struct {
 	Runs         resolvedRunLimits
 	Measurements resolvedMeasurementLimits
+	Server       resolvedServerConfig
+	Backfill     resolvedBackfillConfig
 }
 
 func loadConfig(path string) (_ config, err error) {
@@ -84,6 +117,26 @@ func (c config) MeasurementMaxPageSize() (int, error) {
 	return requiredInt(c.Measurements.MaxPageSize, "measurements.max_page_size")
 }
 
+func requiredSeconds(value *int, key string) (time.Duration, error) {
+	if value == nil {
+		return 0, fmt.Errorf("missing required configuration key %s", key)
+	}
+	if *value <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return time.Duration(*value) * time.Second, nil
+}
+
+func requiredPositiveInt64(value *int64, key string) (int64, error) {
+	if value == nil {
+		return 0, fmt.Errorf("missing required configuration key %s", key)
+	}
+	if *value <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return *value, nil
+}
+
 func (c config) resolve() (resolvedConfig, error) {
 	runDefault, err := c.RunDefaultLimit()
 	if err != nil {
@@ -107,8 +160,52 @@ func (c config) resolve() (resolvedConfig, error) {
 	if measurementDefault <= 0 || measurementMax <= 0 || measurementMax == math.MaxInt || measurementDefault > measurementMax {
 		return resolvedConfig{}, fmt.Errorf("measurements limits must satisfy 1 <= default_page_size <= max_page_size")
 	}
+	readHeaderTimeout, err := requiredSeconds(c.Server.ReadHeaderTimeoutSeconds, "server.read_header_timeout_seconds")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	idleTimeout, err := requiredSeconds(c.Server.IdleTimeoutSeconds, "server.idle_timeout_seconds")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	shutdownTimeout, err := requiredSeconds(c.Server.ShutdownTimeoutSeconds, "server.shutdown_timeout_seconds")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	maxBodyBytes, err := requiredPositiveInt64(c.Server.MaxBodyBytes, "server.max_body_bytes")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	retryInterval, err := requiredSeconds(c.Backfill.RetryIntervalSeconds, "backfill.retry_interval_seconds")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	httpTimeout, err := requiredSeconds(c.Backfill.HTTPTimeoutSeconds, "backfill.http_timeout_seconds")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	maxListBytes, err := requiredPositiveInt64(c.Backfill.MaxListBytes, "backfill.max_list_bytes")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	maxBlobBytes, err := requiredPositiveInt64(c.Backfill.MaxBlobBytes, "backfill.max_blob_bytes")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
 	return resolvedConfig{
 		Runs:         resolvedRunLimits{DefaultLimit: runDefault, MaxLimit: runMax},
 		Measurements: resolvedMeasurementLimits{DefaultPageSize: measurementDefault, MaxPageSize: measurementMax},
+		Server: resolvedServerConfig{
+			ReadHeaderTimeout: readHeaderTimeout,
+			IdleTimeout:       idleTimeout,
+			ShutdownTimeout:   shutdownTimeout,
+			MaxBodyBytes:      maxBodyBytes,
+		},
+		Backfill: resolvedBackfillConfig{
+			RetryInterval: retryInterval,
+			HTTPTimeout:   httpTimeout,
+			MaxListBytes:  maxListBytes,
+			MaxBlobBytes:  maxBlobBytes,
+		},
 	}, nil
 }

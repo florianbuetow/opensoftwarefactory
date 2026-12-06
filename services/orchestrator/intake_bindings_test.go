@@ -307,7 +307,7 @@ func newTestIntakeServer(blobs intakeBlobStore, js intakeJetStream, submit func(
 			return intakeRunResult{TraceID: "0123456789abcdef0123456789abcdef", Workflow: req.Workflow, WorkflowVersion: req.WorkflowVersion}, http.StatusAccepted, nil
 		}
 	}
-	svc := newIntakeService(blobs, js, submit, slog.New(slog.NewTextHandler(io.Discard, nil)), "FACTORY_WORKFLOW_EVENTS", "GITHUB_EVENTS", "INTEGRATION_EVENTS", 1<<20, intakeSettings{TickInterval: time.Second, AckWait: 30 * time.Second, FetchBatchSize: 32})
+	svc := newIntakeService(blobs, js, submit, slog.New(slog.NewTextHandler(io.Discard, nil)), "FACTORY_WORKFLOW_EVENTS", "GITHUB_EVENTS", "INTEGRATION_EVENTS", 1<<20, intakeSettings{TickInterval: time.Second, AckWait: 30 * time.Second, FetchBatchSize: 32, FetchMaxWait: 100 * time.Millisecond})
 	s := &server{intake: svc, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return svc, s.routes()
 }
@@ -631,7 +631,7 @@ func TestFactoryAndGitHubBindingMatchingAndHelpers(t *testing.T) {
 	if githubBindingMatches(&gh, &githubIntakeEvent{ID: "gh-4", SchemaVersion: 1, Type: "mention.factory", Repository: "claims", DefaultBranch: "main", Labels: []string{"bug"}, Body: "no mention"}) {
 		t.Fatal("missing mention handle should not match")
 	}
-	if cfg := bindingConsumerConfig("x", 9); cfg.OptStartSeq != 9 || cfg.FilterSubjects[0] != "factory.workflow.started" {
+	if cfg := bindingConsumerConfigForWithAckWait(&IntakeBinding{ID: "x", Source: sourceFactory}, 9, 30*time.Second); cfg.OptStartSeq != 9 || cfg.FilterSubjects[0] != "factory.workflow.started" {
 		t.Fatalf("consumer config=%+v", cfg)
 	}
 }
@@ -764,11 +764,11 @@ func TestIntakeBindingHandlersEdgeAndErrorPaths(t *testing.T) {
 	}
 
 	// Default intakeSettings & consumer helpers.
-	svc := newIntakeService(blobs, js, nil, slog.New(slog.DiscardHandler), "FACTORY_WORKFLOW_EVENTS", "GITHUB_EVENTS", "INTEGRATION_EVENTS", 1<<20, intakeSettings{TickInterval: time.Second, AckWait: 30 * time.Second, FetchBatchSize: 32})
-	if svc.tickInterval != time.Second || svc.ackWait != 30*time.Second || svc.fetchBatchSize != 32 {
+	svc := newIntakeService(blobs, js, nil, slog.New(slog.DiscardHandler), "FACTORY_WORKFLOW_EVENTS", "GITHUB_EVENTS", "INTEGRATION_EVENTS", 1<<20, intakeSettings{TickInterval: time.Second, AckWait: 30 * time.Second, FetchBatchSize: 32, FetchMaxWait: 100 * time.Millisecond})
+	if svc.tickInterval != time.Second || svc.ackWait != 30*time.Second || svc.fetchBatchSize != 32 || svc.fetchMaxWait != 100*time.Millisecond {
 		t.Fatalf("unexpected default settings: %+v", svc)
 	}
-	cfgDefault := bindingConsumerConfig("b-def", 4)
+	cfgDefault := bindingConsumerConfigForWithAckWait(&IntakeBinding{ID: "b-def", Source: sourceFactory}, 4, 30*time.Second)
 	if cfgDefault.OptStartSeq != 4 || cfgDefault.AckWait != 30*time.Second {
 		t.Fatalf("unexpected bindingConsumerConfig: %+v", cfgDefault)
 	}
@@ -901,7 +901,7 @@ func TestIntakeBindingHandlersEdgeAndErrorPaths(t *testing.T) {
 	// Unmatched event ack failure + submit failure coverage.
 	unmatched := &fakeIntakeMsg{data: mustJSON(githubIntakeEvent{ID: "gh-0", SchemaVersion: 1, Type: "issues", Repository: "other"}), ackErr: errors.New("ack fail")}
 	js.consumers[durableBindingName("b-upd")] = &fakeIntakeConsumer{
-		info:  &jetstream.ConsumerInfo{Config: bindingConsumerConfigFor(&bUpdate, 1)},
+		info:  &jetstream.ConsumerInfo{Config: bindingConsumerConfigForWithAckWait(&bUpdate, 1, 30*time.Second)},
 		batch: newFakeIntakeBatch([]*fakeIntakeMsg{unmatched}, nil),
 	}
 	if err := s.consumeBinding(context.Background(), &bUpdate); err == nil {

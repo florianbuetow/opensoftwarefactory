@@ -40,7 +40,7 @@ func TestSQLDBSynchronizationRequests(t *testing.T) {
 	}))
 	t.Cleanup(sqldb.Close)
 
-	s := &service{sqldb: sqldb.URL, http: sqldb.Client()}
+	s := &service{sqldb: sqldb.URL, http: sqldb.Client(), settings: testServiceSettings()}
 	measurement := json.RawMessage(`{"id":"usage-1","kind":"usage"}`)
 	cost := &CurrentCost{UsageID: "usage-1", Status: costAvailable}
 	conversion := &Conversion{FromCurrency: currencyEUR, ToCurrency: currencyUSD, Rate: "1.25"}
@@ -92,7 +92,7 @@ func TestSQLDBSynchronizationIgnoresIncompleteInputs(t *testing.T) {
 		attempted = true
 		return nil, errors.New("unexpected request")
 	})}
-	s := &service{sqldb: "http://sqldb", http: client}
+	s := &service{sqldb: "http://sqldb", http: client, settings: testServiceSettings()}
 	s.syncMeasurementToSQLDB(t.Context(), nil)
 	s.syncMeasurementToSQLDB(t.Context(), json.RawMessage(`{"kind":"usage"}`))
 	s.syncMeasurementToSQLDB(t.Context(), json.RawMessage(`{`))

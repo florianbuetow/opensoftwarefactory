@@ -81,6 +81,8 @@ func TestDiscoveryMetadataAndMerge(t *testing.T) {
 
 	c := Config{
 		Transport:        testTransportConfig(),
+		Timeouts:         testTimeoutsConfig(),
+		Limits:           testLimitsConfig(),
 		UsageReplayLimit: new(100),
 		Providers: []Provider{
 			{
@@ -236,6 +238,8 @@ func TestProviderSelectionPersistenceAndRouting(t *testing.T) {
 	makeGateway := func() *Gateway {
 		c := Config{
 			Transport:        testTransportConfig(),
+			Timeouts:         testTimeoutsConfig(),
+			Limits:           testLimitsConfig(),
 			UsageReplayLimit: new(100),
 			BlobstoreURL:     blobSrv.URL,
 			EvaluationURL:    blobSrv.URL,
@@ -308,6 +312,8 @@ func TestProviderEndpointsValidationAndErrors(t *testing.T) {
 
 	c := Config{
 		Transport:        testTransportConfig(),
+		Timeouts:         testTimeoutsConfig(),
+		Limits:           testLimitsConfig(),
 		UsageReplayLimit: new(100),
 		BlobstoreURL:     errSrv.URL,
 		Providers:        []Provider{{Name: "p1", BaseURL: errSrv.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m1": "m1"}}},
@@ -412,6 +418,8 @@ func TestProviderChatStreamingAndBuffered(t *testing.T) {
 
 	c := Config{
 		Transport:        testTransportConfig(),
+		Timeouts:         testTimeoutsConfig(),
+		Limits:           testLimitsConfig(),
 		UsageReplayLimit: new(100),
 		Providers: []Provider{
 			{Name: "openrouter", BaseURL: streamUpstream.URL, Auth: Auth{Type: "bearer", Token: "secret"}, Streaming: true, Models: map[string]string{"alias-m": "upstream-m"}},

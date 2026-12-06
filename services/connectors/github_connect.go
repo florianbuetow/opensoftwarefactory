@@ -231,7 +231,7 @@ func (s *service) importPublicGitHubRepo(w http.ResponseWriter, r *http.Request)
 		SetupCommand   string `json:"setup_command"`
 		TimeoutMode    string `json:"timeout_mode"`
 	}
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -312,7 +312,7 @@ func (s *service) selectGitHubAppRepo(w http.ResponseWriter, r *http.Request) {
 		TimeoutMode    string `json:"timeout_mode"`
 		InstallationID int64  `json:"installation_id"`
 	}
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -414,7 +414,7 @@ func (s *service) verifyGitHubAccess(ctx context.Context, canonicalURL, owner, r
 	if err != nil {
 		return meta, errors.New("GitHub API check failed: GitHub is not reachable")
 	}
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, s.cfg.githubMaxRepoMetadataBytes))
 	closeErr := resp.Body.Close()
 	if readErr != nil {
 		return meta, readErr
@@ -460,7 +460,7 @@ func (s *service) verifyGitHubAccess(ctx context.Context, canonicalURL, owner, r
 		if err != nil {
 			return meta, errors.New("GitHub branch check failed: GitHub is not reachable")
 		}
-		_, copyErr := io.Copy(io.Discard, io.LimitReader(branchResp.Body, 1<<20))
+		_, copyErr := io.Copy(io.Discard, io.LimitReader(branchResp.Body, s.cfg.githubMaxBranchResponseBytes))
 		branchCloseErr := branchResp.Body.Close()
 		if copyErr != nil {
 			return meta, copyErr

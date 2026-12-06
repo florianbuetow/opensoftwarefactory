@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestServer(t *testing.T, blobs string) *httptest.Server {
@@ -88,20 +89,31 @@ func TestLoadConfig(t *testing.T) {
 	if resolved.Measurements.DefaultPageSize != 100 || resolved.Measurements.MaxPageSize != 1000 {
 		t.Fatalf("measurement limits = %+v", resolved.Measurements)
 	}
+	if resolved.Server.ReadHeaderTimeout != 10*time.Second || resolved.Server.IdleTimeout != 60*time.Second || resolved.Server.ShutdownTimeout != 10*time.Second || resolved.Server.MaxBodyBytes != 4<<20 {
+		t.Fatalf("server config = %+v", resolved.Server)
+	}
+	if resolved.Backfill.RetryInterval != 3*time.Second || resolved.Backfill.HTTPTimeout != 30*time.Second || resolved.Backfill.MaxListBytes != 16<<20 || resolved.Backfill.MaxBlobBytes != 4<<20 {
+		t.Fatalf("backfill config = %+v", resolved.Backfill)
+	}
 
+	validExtra := "server:\n  read_header_timeout_seconds: 10\n  idle_timeout_seconds: 60\n  shutdown_timeout_seconds: 10\n  max_body_bytes: 4194304\nbackfill:\n  retry_interval_seconds: 3\n  http_timeout_seconds: 30\n  max_list_bytes: 16777216\n  max_blob_bytes: 4194304\n"
+	validBase := "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n"
 	for _, test := range []struct {
 		name       string
 		body       string
 		missingKey string
 	}{
-		{"missing runs", "measurements:\n  default_page_size: 10\n  max_page_size: 20\n", "runs.default_limit"},
-		{"missing run max", "runs:\n  default_limit: 10\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n", "runs.max_limit"},
-		{"missing measurements", "runs:\n  default_limit: 10\n  max_limit: 20\n", "measurements.default_page_size"},
-		{"missing measurement max", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n", "measurements.max_page_size"},
-		{"zero run default", "runs:\n  default_limit: 0\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n", ""},
-		{"inverted run limits", "runs:\n  default_limit: 21\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n", ""},
-		{"inverted measurement limits", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 21\n  max_page_size: 20\n", ""},
-		{"overflowing measurement limit", fmt.Sprintf("runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 21\n  max_page_size: %d\n", math.MaxInt), ""},
+		{"missing runs", "measurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "runs.default_limit"},
+		{"missing run max", "runs:\n  default_limit: 10\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "runs.max_limit"},
+		{"missing measurements", "runs:\n  default_limit: 10\n  max_limit: 20\n" + validExtra, "measurements.default_page_size"},
+		{"missing measurement max", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n" + validExtra, "measurements.max_page_size"},
+		{"zero run default", "runs:\n  default_limit: 0\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, ""},
+		{"inverted run limits", "runs:\n  default_limit: 21\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, ""},
+		{"inverted measurement limits", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 21\n  max_page_size: 20\n" + validExtra, ""},
+		{"overflowing measurement limit", fmt.Sprintf("runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 21\n  max_page_size: %d\n%s", math.MaxInt, validExtra), ""},
+		{"missing server", validBase, "server.read_header_timeout_seconds"},
+		{"missing backfill", validBase + "server:\n  read_header_timeout_seconds: 10\n  idle_timeout_seconds: 60\n  shutdown_timeout_seconds: 10\n  max_body_bytes: 4194304\n", "backfill.retry_interval_seconds"},
+		{"zero backfill max blob", validBase + strings.Replace(validExtra, "max_blob_bytes: 4194304", "max_blob_bytes: 0", 1), ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
@@ -229,16 +241,17 @@ func TestRunsLifecycleAndFilters(t *testing.T) {
 }
 
 func TestConfiguredListLimits(t *testing.T) {
-	srv := newTestServerWithConfig(t, "", resolvedConfig{
-		Runs: resolvedRunLimits{
-			DefaultLimit: 2,
-			MaxLimit:     3,
-		},
-		Measurements: resolvedMeasurementLimits{
-			DefaultPageSize: 1,
-			MaxPageSize:     2,
-		},
-	})
+	raw, err := loadConfig("../../infra/kubernetes/base/sqldb/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := raw.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Runs = resolvedRunLimits{DefaultLimit: 2, MaxLimit: 3}
+	cfg.Measurements = resolvedMeasurementLimits{DefaultPageSize: 1, MaxPageSize: 2}
+	srv := newTestServerWithConfig(t, "", cfg)
 	for i := 1; i <= 3; i++ {
 		id := strconv.Itoa(i)
 		if code, body := doJSON(t, http.MethodPut, srv.URL+"/api/runs/r"+id, RunRow{

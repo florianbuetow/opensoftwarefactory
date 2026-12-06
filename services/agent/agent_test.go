@@ -27,7 +27,15 @@ func testAgentSettings() agentSettings {
 	return agentSettings{
 		MaxChatBodyBytes: 4 << 20,
 		ChatTurnTimeout:  10 * time.Minute, ChatSaveTimeout: 10 * time.Second,
-		MaxMCPResponseBytes: 16 << 20, MaxSkillResponseBytes: 256 << 10, TeamRefusedSendsLimit: 2,
+		MaxMCPResponseBytes: 16 << 20, MaxMCPErrorBytes: 1 << 20, MCPCleanupTimeout: time.Second,
+		MaxSkillResponseBytes: 256 << 10, TeamRefusedSendsLimit: 2,
+		HeartbeatInterval: 5 * time.Second, MaxToolGatewayErrorBytes: 512, MaxBlobListBytes: 4 << 20,
+		PolicyFetchTimeout: 5 * time.Second, MaxPolicyResponseBytes: 16 << 20,
+		ExtractionDeliveryTimeout: 10 * time.Second, MaxExtractionResponseBytes: 64 << 10,
+		ExtractionReplayInterval: 30 * time.Second, ExtractionReplayTimeout: 20 * time.Second,
+		HTTPReadHeaderTimeout: 10 * time.Second, HTTPIdleTimeout: 60 * time.Second,
+		HTTPShutdownTimeout: 20 * time.Second, TelemetryShutdownTimeout: 5 * time.Second,
+		TemporalDialTimeout: 2 * time.Minute, TemporalDialRetryInterval: 2 * time.Second,
 	}
 }
 
@@ -312,7 +320,7 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 	}
 	f.svc = &Service{
 		Settings:          testAgentSettings(),
-		Store:             HTTPStore{BaseURL: blob.URL + "/blobs", Client: http.DefaultClient},
+		Store:             HTTPStore{BaseURL: blob.URL + "/blobs", Client: http.DefaultClient, MaxListBytes: testAgentSettings().MaxBlobListBytes},
 		RegistryURL:       registry.URL,
 		PolicyRegistryURL: policySrv.URL,
 		LLMURL:            llmSrv.URL + "/v1",

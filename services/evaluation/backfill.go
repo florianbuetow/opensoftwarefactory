@@ -46,7 +46,7 @@ func (s *service) backfillRoutes(mux *http.ServeMux) {
 
 func (s *service) startBackfill(w http.ResponseWriter, r *http.Request) {
 	var in backfillStart
-	if err := decodeStrictJSON(w, r, &in); err != nil {
+	if err := s.decodeStrictJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -107,7 +107,7 @@ func (s *service) getBackfill(w http.ResponseWriter, r *http.Request) {
 
 func (s *service) backfillBatch(w http.ResponseWriter, r *http.Request) {
 	var in backfillBatch
-	if err := decodeStrictJSON(w, r, &in); err != nil {
+	if err := s.decodeStrictJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

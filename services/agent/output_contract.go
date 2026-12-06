@@ -152,7 +152,7 @@ func (s *Service) deliverExtraction(ctx context.Context, intent *extractionInten
 	if intent == nil {
 		return
 	}
-	durableCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	durableCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.Settings.ExtractionDeliveryTimeout)
 	defer cancel()
 	if err := s.persistExtractionIntent(durableCtx, intent, traceID, true); err != nil {
 		log.Error("judge extraction intent persistence failed", "error", err)
@@ -206,7 +206,7 @@ func (s *Service) submitExtraction(ctx context.Context, payload *extractionReque
 	if err != nil {
 		return err
 	}
-	deliveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	deliveryCtx, cancel := context.WithTimeout(ctx, s.Settings.ExtractionDeliveryTimeout)
 	defer cancel()
 	endpoint := strings.TrimRight(s.EvaluationURL, "/") + "/api/extractions"
 	httpReq, err := http.NewRequestWithContext(deliveryCtx, http.MethodPost, endpoint, bytes.NewReader(data))
@@ -219,7 +219,7 @@ func (s *Service) submitExtraction(ctx context.Context, payload *extractionReque
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, s.Settings.MaxExtractionResponseBytes))
 	if readErr != nil {
 		return fmt.Errorf("reading evaluation extraction response (%s): %w", resp.Status, readErr)
 	}
@@ -389,14 +389,14 @@ func (s *Service) reconcileCompletedRunObligations(ctx context.Context, limit in
 }
 
 func (s *Service) replayExtractionLoop(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(s.Settings.ExtractionReplayInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			replayCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			replayCtx, cancel := context.WithTimeout(ctx, s.Settings.ExtractionReplayTimeout)
 			if err := s.reconcileExtractionIntents(replayCtx, 100); err != nil {
 				s.Logger.Warn("judge extraction intent reconciliation incomplete", "error", err)
 			}

@@ -282,9 +282,14 @@ func newConditionalBlobs(t *testing.T) *conditionalBlobs {
 
 func newViewerService(t *testing.T, blobs *conditionalBlobs, js *fakeJetStream) (*service, http.Handler) {
 	t.Helper()
-	cfg := config{viewerMaxRows: testConnectorRuntime.ViewerMaxRows, viewerMaxBytes: testConnectorRuntime.ViewerMaxBytes, workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort}
+	cfg := testServiceConfig()
 	s := newService(&cfg, slog.New(slog.DiscardHandler), http.DefaultClient, nil)
-	s.blobs = blobClient{base: blobs.srv.URL, http: http.DefaultClient}
+	s.blobs = blobClient{
+		base:         blobs.srv.URL,
+		http:         http.DefaultClient,
+		maxBytes:     testConnectorRuntime.Server.BlobMaxBytes,
+		listMaxBytes: testConnectorRuntime.Server.BlobListMaxBytes,
+	}
 	s.js = js
 	s.eventStream = "FACTORY_WORKFLOW_EVENTS"
 	s.loaded = true
@@ -427,7 +432,12 @@ func TestBlobClientAndHelpers(t *testing.T) {
 	}
 
 	blobs := newConditionalBlobs(t)
-	client := blobClient{base: blobs.srv.URL, http: http.DefaultClient}
+	client := blobClient{
+		base:         blobs.srv.URL,
+		http:         http.DefaultClient,
+		maxBytes:     testConnectorRuntime.Server.BlobMaxBytes,
+		listMaxBytes: testConnectorRuntime.Server.BlobListMaxBytes,
+	}
 
 	// putConditionalJSON: create, conflict, update, conflict, server error, marshal error
 	rev, err := client.putConditionalJSON(t.Context(), "k1", map[string]string{"a": "b"}, "", true)
@@ -555,18 +565,18 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 		Subjects: []string{"factory.workflow.started", "factory.workflow.finished"},
 	}
 	js.streams["S"] = &fakeStream{info: &jetstream.StreamInfo{Config: validCfg}}
-	if err := waitForEventStream(t.Context(), js, "S", slog.New(slog.DiscardHandler)); err != nil {
+	if err := waitForEventStream(t.Context(), js, "S", time.Millisecond, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("waitForEventStream valid = %v", err)
 	}
 	badCfg := validCfg
 	badCfg.Replicas = 3
 	js.streams["BAD"] = &fakeStream{info: &jetstream.StreamInfo{Config: badCfg}}
-	if err := waitForEventStream(t.Context(), js, "BAD", slog.New(slog.DiscardHandler)); err == nil {
+	if err := waitForEventStream(t.Context(), js, "BAD", time.Millisecond, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("expected invalid stream config error")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := waitForEventStream(ctx, js, "MISSING", slog.New(slog.DiscardHandler)); !errors.Is(err, context.Canceled) {
+	if err := waitForEventStream(ctx, js, "MISSING", time.Millisecond, slog.New(slog.DiscardHandler)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
@@ -592,10 +602,10 @@ func TestMainHelpersTelemetryMCPAndSeed(t *testing.T) {
 	}
 
 	// Kube client validation and GitHub sync endpoints.
-	if _, err := newKubeClient("://bad", "ns", "/tmp/tok"); err == nil {
+	if _, err := newKubeClient("://bad", "ns", "/tmp/tok", 30*time.Second, 16<<20); err == nil {
 		t.Fatal("expected invalid kube URL error")
 	}
-	if kc, err := newKubeClient("https://127.0.0.1:6443", "ns", "/tmp/tok"); err != nil || kc == nil {
+	if kc, err := newKubeClient("https://127.0.0.1:6443", "ns", "/tmp/tok", 30*time.Second, 16<<20); err != nil || kc == nil {
 		t.Fatalf("valid kube client failed: %v", err)
 	}
 	_, vh := newViewerService(t, blobs, js)
@@ -645,13 +655,17 @@ func TestGitHubAppAndSyncErrorBranches(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	app := &githubApp{
-		appID:       "1",
-		key:         key,
-		apiBase:     srv.URL,
-		http:        srv.Client(),
-		tokens:      map[int64]cachedInstallationToken{99: {token: "cached-99", expiresAt: now.Add(time.Hour)}},
-		refreshSkew: 5 * time.Minute,
-		now:         func() time.Time { return now },
+		appID:               "1",
+		key:                 key,
+		apiBase:             srv.URL,
+		http:                srv.Client(),
+		tokens:              map[int64]cachedInstallationToken{99: {token: "cached-99", expiresAt: now.Add(time.Hour)}},
+		refreshSkew:         testGitHubAppConfig.refreshSkew,
+		jwtClockSkew:        testGitHubAppConfig.jwtClockSkew,
+		jwtTTL:              testGitHubAppConfig.jwtTTL,
+		tokenDefaultTTL:     testGitHubAppConfig.tokenDefaultTTL,
+		maxAPIResponseBytes: testGitHubAppConfig.maxAPIResponseBytes,
+		now:                 func() time.Time { return now },
 	}
 	if _, err := app.doAPI(t.Context(), "tok-secret-123", http.MethodGet, "/json-err", map[string]string{"k": "v"}, nil); err == nil || strings.Contains(err.Error(), "tok-secret-123") {
 		t.Fatalf("expected scrubbed json error, got %v", err)

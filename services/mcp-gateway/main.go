@@ -45,19 +45,19 @@ func run() error {
 		return fmt.Errorf("initializing telemetry: %w", err)
 	}
 	defer func() {
-		drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), runtime.TelemetryShutdownTimeout)
 		defer cancel()
 		if err := shutdownTelemetry(drain); err != nil {
 			log.Warn("telemetry shutdown failed", "error", err)
 		}
 	}()
-	tracedHTTP := &http.Client{Timeout: 10 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	g := newGateway(blobStore{base: base, client: tracedHTTP}, log, runtime)
+	tracedHTTP := &http.Client{Timeout: runtime.BlobstoreTimeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
+	g := newGateway(blobStore{base: base, client: tracedHTTP, maxBodyBytes: runtime.MaxBlobBytes}, log, runtime)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Blobstore may start after this deployment. Failed startup never creates an
 	// empty writable configuration over an unavailable source of truth.
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(runtime.StartupWaitTimeout)
 	for {
 		err := g.load(ctx)
 		if err == nil {
@@ -70,11 +70,11 @@ func run() error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(runtime.StartupRetryInterval):
 		}
 	}
 	defer g.close()
-	srv := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(g.routes(), "mcp-gateway.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(g.routes(), "mcp-gateway.http"), ReadHeaderTimeout: runtime.ServerReadHeaderTimeout, IdleTimeout: runtime.ServerIdleTimeout}
 	result := make(chan error, 1)
 	go func() { log.Info("MCP gateway listening", "address", *addr); result <- srv.ListenAndServe() }()
 	select {
@@ -83,7 +83,7 @@ func run() error {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), runtime.ServerShutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(drain); err != nil {
 			return errors.Join(err, srv.Close())

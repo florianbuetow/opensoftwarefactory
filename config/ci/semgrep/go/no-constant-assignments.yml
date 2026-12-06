@@ -56,9 +56,10 @@ rules:
         # Go represents negative literals as unary expressions.
         - metavariable: $VALUE
           regex: '\A(?!\s*-\s*1(?:\.0+)?\s*\z)'
-        # A direct selector reuses a value. A formula such as 10 * time.Second still matches.
+        # A direct selector reuses a value, except bare time.<Unit> constants.
+        # A formula such as 10 * time.Second still matches.
         - metavariable: $VALUE
-          regex: '\A(?!\s*[\w]+\s*\.\s*[\w]+\s*\z)'
+          regex: '\A(?!\s*(?!time\.(?:Nanosecond|Microsecond|Millisecond|Second|Minute|Hour)\b)[\w]+\s*\.\s*[\w]+\s*\z)'
         # String concatenations can include named constants as well as literal fragments.
         - metavariable: $VALUE
           regex: >-

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,8 +59,9 @@ func validID(id string) bool {
 
 // HTTPStore is the client for the blobstore service's /blobs API.
 type HTTPStore struct {
-	Client  *http.Client
-	BaseURL string
+	Client       *http.Client
+	BaseURL      string
+	MaxListBytes int64
 }
 
 func (s HTTPStore) do(ctx context.Context, method, id string, body []byte, meta Meta) (data []byte, err error) {
@@ -161,7 +163,10 @@ func (s HTTPStore) ListChildren(ctx context.Context, prefix string) (directories
 			ID string `json:"id"`
 		} `json:"objects"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&listing)
+	if s.MaxListBytes <= 0 {
+		return nil, nil, errors.New("max_blob_list_bytes is required and must be greater than zero")
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, s.MaxListBytes)).Decode(&listing)
 	if err != nil {
 		return nil, nil, err
 	}

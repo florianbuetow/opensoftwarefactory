@@ -116,7 +116,7 @@ func TestGatewayPersistsOutboxBeforeEvaluation(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "vendor", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Streaming: true, Models: map[string]string{"public": "resolved"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "vendor", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Streaming: true, Models: map[string]string{"public": "resolved"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestGatewayFailsBeforeProviderWhenAttemptIntentIsNotDurable(t *testing.T) {
 	defer blob.Close()
 	eval := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("evaluation called") }))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +245,7 @@ func TestPeriodicReplaySkipsActiveProviderAttempt(t *testing.T) {
 	var evalCalls atomic.Int32
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { evalCalls.Add(1); w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +330,7 @@ func TestReplayOutboxTreatsMatchingConflictAsDelivered(t *testing.T) {
 		}
 	}))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://provider.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://provider.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +381,7 @@ func TestReplayContinuesAfterBadPendingItem(t *testing.T) {
 	defer blob.Close()
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { delivered = true; w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -425,7 +425,7 @@ func TestConflictUpgradesSameMissingAttemptWithCAS(t *testing.T) {
 		}
 	}))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -483,7 +483,7 @@ func TestStartupFinalizesAbandonedActiveAttempt(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -555,7 +555,7 @@ func TestStartupRecoversMoreThanOnePendingBatch(t *testing.T) {
 	delivered := 0
 	eval := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { delivered++; w.WriteHeader(http.StatusCreated) }))
 	defer eval.Close()
-	c := Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
+	c := Config{Transport: testTransportConfig(), Timeouts: testTimeoutsConfig(), Limits: testLimitsConfig(), UsageReplayLimit: new(100), BlobstoreURL: blob.URL, EvaluationURL: eval.URL, Providers: []Provider{{Name: "v", BaseURL: "http://unused.invalid", Auth: Auth{Type: "none"}, Models: map[string]string{"m": "m"}}}}
 	g, err := newGateway(&c, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

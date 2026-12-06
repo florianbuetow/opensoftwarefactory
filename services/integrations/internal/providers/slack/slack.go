@@ -45,15 +45,17 @@ type Provider struct {
 	defaultAPIURL string
 	defaultMCPURL string
 	mentionHandle string
+	webhookSkew   time.Duration
 }
 
 // New constructs a Slack provider configured from integrations YAML settings.
-func New(tc *transport.Client, defaultAPIURL, defaultMCPURL, mentionHandle string) *Provider {
+func New(tc *transport.Client, defaultAPIURL, defaultMCPURL, mentionHandle string, webhookSkew time.Duration) *Provider {
 	return &Provider{
 		tc:            tc,
 		defaultAPIURL: strings.TrimRight(strings.TrimSpace(defaultAPIURL), "/"),
 		defaultMCPURL: strings.TrimRight(strings.TrimSpace(defaultMCPURL), "/"),
 		mentionHandle: strings.TrimSpace(mentionHandle),
+		webhookSkew:   webhookSkew,
 		now:           time.Now,
 	}
 }
@@ -273,7 +275,7 @@ func (p *Provider) ParseWebhook(_ context.Context, inst *domain.Instance, auth d
 			return nil, errors.New("invalid X-Slack-Request-Timestamp header")
 		}
 		delta := p.now().UTC().Sub(time.Unix(tsSec, 0))
-		if delta < -5*time.Minute || delta > 5*time.Minute {
+		if delta < -p.webhookSkew || delta > p.webhookSkew {
 			return nil, errors.New("stale Slack request timestamp")
 		}
 		base := []byte("v0:" + tsRaw + ":" + string(body))

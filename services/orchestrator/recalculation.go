@@ -38,7 +38,11 @@ func (s *server) startMeasurementRecalculation(w http.ResponseWriter, r *http.Re
 		s.fail(w, http.StatusServiceUnavailable, errors.New("recalculation workflow is unavailable"))
 		return
 	}
-	in.Limit = s.recalculationBatchSize
+	in.Limit = s.recalculation.BatchSize
+	in.BatchTimeout = s.recalculation.BatchTimeout
+	in.RetryInitialInterval = s.recalculation.RetryInitialInterval
+	in.RetryMaxInterval = s.recalculation.RetryMaxInterval
+	in.RetrySleep = s.recalculation.RetrySleep
 	workflowID, err := starter.StartRecalculation(r.Context(), &in)
 	if err != nil {
 		s.fail(w, http.StatusServiceUnavailable, err)

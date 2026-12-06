@@ -122,7 +122,10 @@ func natsOptionsFromEnv() ([]nats.Option, error) {
 	return []nats.Option{nats.UserInfo(user, password)}, nil
 }
 
-func connectNATS() (*nats.Conn, jetstream.JetStream, error) {
+func connectNATS(streamSetupTimeout time.Duration) (*nats.Conn, jetstream.JetStream, error) {
+	if streamSetupTimeout <= 0 {
+		return nil, nil, errors.New("events.stream_setup_timeout must be greater than zero")
+	}
 	opts, err := natsOptionsFromEnv()
 	if err != nil {
 		return nil, nil, err
@@ -144,7 +147,7 @@ func connectNATS() (*nats.Conn, jetstream.JetStream, error) {
 		nc.Close()
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), streamSetupTimeout)
 	defer cancel()
 	if err := ensureWorkflowEventStream(ctx, js, streamName); err != nil {
 		nc.Close()

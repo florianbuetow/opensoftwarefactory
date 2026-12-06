@@ -771,7 +771,8 @@ func (s *Server) reconcileStreams(parent context.Context, instances []domain.Ins
 func (s *Server) runStreamLoop(ctx context.Context, inst *domain.Instance, runner domain.StreamRunner) {
 	backoff := s.cfg.ReconnectBase
 	if backoff <= 0 {
-		backoff = time.Millisecond
+		s.log.Error("invalid reconnect_base_seconds configuration", "instance", inst.ID, "kind", inst.Kind)
+		return
 	}
 	maxBackoff := s.cfg.ReconnectMax
 	if maxBackoff < backoff {

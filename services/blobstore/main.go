@@ -91,7 +91,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	limits, err := rawConfig.resolve()
+	cfg, err := rawConfig.resolve()
 	if err != nil {
 		return err
 	}
@@ -101,17 +101,17 @@ func run() error {
 		return fmt.Errorf("initializing telemetry: %w", err)
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), cfg.Server.TelemetryShutdownTimeout)
 		defer cancel()
 		if shutdownErr := shutdownTelemetry(ctx); shutdownErr != nil {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
 		}
 	}()
-	handler, err := newHandler(*dataPath, logger, limits)
+	handler, err := newHandler(*dataPath, logger, cfg.Limits)
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(handler, "blobstore"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(handler, "blobstore"), ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout, IdleTimeout: cfg.Server.IdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	result := make(chan error, 1)
@@ -125,7 +125,7 @@ func run() error {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 		defer cancel()
 		return server.Shutdown(drain)
 	}

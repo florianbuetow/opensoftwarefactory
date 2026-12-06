@@ -39,3 +39,9 @@ func changedBound() {
 	// ruleid: go.no-constant-assignments
 	const maxDecimalExponent = 2_000_000
 }
+
+func bareTimeUnit() {
+	// ruleid: go.no-constant-assignments
+	timeout := time.Minute
+	_ = timeout
+}

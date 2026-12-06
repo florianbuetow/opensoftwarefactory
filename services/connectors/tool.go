@@ -47,7 +47,7 @@ func (in toolInput) has(key string) bool {
 // agent that names what was refused, why, and what to do instead.
 func (s *service) tool(w http.ResponseWriter, r *http.Request) {
 	var in toolInput
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

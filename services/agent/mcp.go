@@ -34,6 +34,8 @@ type mcpClient struct {
 	initialized           bool
 	maxResponseBytes      int
 	maxSkillResponseBytes int
+	maxErrorBytes         int64
+	cleanupTimeout        time.Duration
 }
 
 type mcpTool struct {
@@ -148,7 +150,7 @@ func (c *mcpClient) call(ctx context.Context, method string, params map[string]a
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode/100 != 2 {
-		return nil, readMCPGatewayError(resp.Status, resp.Body)
+		return nil, c.readGatewayError(resp.Status, resp.Body)
 	}
 	skillCall := c.service == skillsService && method == mcpToolsCall
 	limit := c.maxResponseBytes
@@ -210,8 +212,11 @@ func (c *mcpClient) post(ctx context.Context, payload any) (*http.Response, erro
 	return resp, nil
 }
 
-func readMCPGatewayError(status string, body io.Reader) error {
-	data, err := io.ReadAll(io.LimitReader(body, 1<<20))
+func (c *mcpClient) readGatewayError(status string, body io.Reader) error {
+	if c.maxErrorBytes <= 0 {
+		return errors.New("max_mcp_error_bytes is required and must be greater than zero")
+	}
+	data, err := io.ReadAll(io.LimitReader(body, c.maxErrorBytes))
 	if err != nil {
 		return fmt.Errorf("mcp gateway: %s (reading body: %w)", status, err)
 	}
@@ -225,13 +230,16 @@ func (c *mcpClient) notify(ctx context.Context, method string, params map[string
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode/100 != 2 {
-		return readMCPGatewayError(resp.Status, resp.Body)
+		return c.readGatewayError(resp.Status, resp.Body)
 	}
 	return nil
 }
 
 func (c *mcpClient) cancel(id json.RawMessage) error {
-	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	if c.cleanupTimeout <= 0 {
+		return errors.New("mcp_cleanup_timeout is required and must be greater than zero")
+	}
+	ctx, stop := context.WithTimeout(context.Background(), c.cleanupTimeout)
 	defer stop()
 	return c.notify(ctx, "notifications/cancelled", map[string]any{"requestId": id})
 }
@@ -242,7 +250,10 @@ func (c *mcpClient) close() (err error) {
 	if c.session == "" {
 		return nil
 	}
-	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	if c.cleanupTimeout <= 0 {
+		return errors.New("mcp_cleanup_timeout is required and must be greater than zero")
+	}
+	ctx, stop := context.WithTimeout(context.Background(), c.cleanupTimeout)
 	defer stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, http.NoBody)
 	if err != nil {

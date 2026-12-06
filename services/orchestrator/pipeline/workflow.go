@@ -369,7 +369,7 @@ func (s *Step) StartToCloseWithLimits(limits *OperationalLimits) (time.Duration,
 		if s.Service == CommandService {
 			return limits.DefaultCommandTimeout, nil
 		}
-		return 10 * time.Minute, nil
+		return limits.DefaultStepTimeout, nil
 	}
 	d, err := time.ParseDuration(s.Timeout)
 	if err != nil || d <= 0 {
@@ -386,6 +386,10 @@ func (s *Step) StartToCloseWithLimits(limits *OperationalLimits) (time.Duration,
 // and forward them as one message; the steps after them run once per message.
 // A top-level run records how it ended in its metadata.
 func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
+	limits, err := operationalLimitsForWorkflow(&in.Limits)
+	if err != nil {
+		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidOperationalLimits", nil)
+	}
 	version := workflow.GetVersion(ctx, "factory-measurements-v1", workflow.DefaultVersion, 1)
 	if version == 1 {
 		info := workflow.GetInfo(ctx)
@@ -400,7 +404,7 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 		if prefix == "" {
 			prefix = RunPrefix(in.TraceID)
 		}
-		lifecycleCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{TaskQueue: TaskQueue, StartToCloseTimeout: time.Minute, RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 0}})
+		lifecycleCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{TaskQueue: TaskQueue, StartToCloseTimeout: limits.ActivityTimeout, RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 0}})
 		if err := workflow.ExecuteActivity(lifecycleCtx, RecordExecutionOpenActivity, ExecutionOpenRecord{WorkflowID: info.WorkflowExecution.ID, ExecutionID: info.WorkflowExecution.RunID, TraceID: in.TraceID, Workflow: in.Definition.Name, WorkflowVersion: DefinitionVersion(&in.Definition), ArtifactPrefix: prefix, ParentExecutionID: in.ParentExecutionID, AcceptedAt: info.WorkflowStartTime}).Get(lifecycleCtx, nil); err != nil {
 			return Result{}, err
 		}
@@ -409,7 +413,7 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 	if version == 1 && in.Intake != nil && in.Depth == 0 {
 		var initialized InitializeIntakeResult
 		activityCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-			TaskQueue: TaskQueue, StartToCloseTimeout: time.Minute,
+			TaskQueue: TaskQueue, StartToCloseTimeout: limits.ActivityTimeout,
 			RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 0},
 		})
 		if err := workflow.ExecuteActivity(activityCtx, InitializeIntakeActivity, InitializeIntakeRequest{
@@ -422,16 +426,16 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 		}
 	}
 	var held *DevPod
-	res, err := runPipeline(ctx, in, &held)
+	res, err := runPipeline(ctx, in, &limits, &held)
 	if held != nil {
 		if hasStopOnExitPod(&in.Definition) {
-			stopPod(ctx, in, held)
+			stopPod(ctx, in, &limits, held)
 		} else {
-			releasePod(ctx, in, held)
+			releasePod(ctx, in, &limits, held)
 		}
 	}
 	if in.Depth == 0 {
-		finishRun(ctx, in, &res, err)
+		finishRun(ctx, in, &limits, &res, err)
 	}
 	return res, err
 }
@@ -445,13 +449,13 @@ func hasStopOnExitPod(def *Definition) bool {
 	return false
 }
 
-func stopPod(ctx workflow.Context, in *Input, pod *DevPod) {
+func stopPod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *DevPod) {
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
 		TaskQueue:           TaskQueue,
-		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		StartToCloseTimeout: limits.ActivityTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
 	stop := StopDevPodRequest{TraceID: in.TraceID, Pod: pod.ID}
 	if err := workflow.ExecuteActivity(dctx, StopDevPodActivity, stop).Get(dctx, nil); err != nil {
@@ -462,13 +466,13 @@ func stopPod(ctx workflow.Context, in *Input, pod *DevPod) {
 // releasePod tells the connector service that the run which created the dev pod is over. It
 // uses a disconnected context, so it also runs when the run failed or was cancelled. A
 // failure to release does not change the result of the run.
-func releasePod(ctx workflow.Context, in *Input, pod *DevPod) {
+func releasePod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *DevPod) {
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
 		TaskQueue:           TaskQueue,
-		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		StartToCloseTimeout: limits.ActivityTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
 	release := ReleaseDevPodRequest{Pod: pod.ID, Run: in.TraceID}
 	if err := workflow.ExecuteActivity(dctx, ReleaseDevPodActivity, release).Get(dctx, nil); err != nil {
@@ -479,7 +483,7 @@ func releasePod(ctx workflow.Context, in *Input, pod *DevPod) {
 // finishRun records the end of a top-level run in its metadata. It uses a disconnected
 // context, so it also runs when the run was cancelled. A failure to record does not change
 // the result of the run.
-func finishRun(ctx workflow.Context, in *Input, res *Result, runErr error) {
+func finishRun(ctx workflow.Context, in *Input, limits *OperationalLimits, res *Result, runErr error) {
 	prefix := in.Prefix
 	if prefix == "" {
 		prefix = RunPrefix(in.TraceID)
@@ -500,8 +504,8 @@ func finishRun(ctx workflow.Context, in *Input, res *Result, runErr error) {
 	defer cancel()
 	dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
 		TaskQueue:           TaskQueue,
-		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		StartToCloseTimeout: limits.ActivityTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
 	if err := workflow.ExecuteActivity(dctx, FinishRunActivity, req).Get(dctx, nil); err != nil {
 		workflow.GetLogger(ctx).Warn("recording the end of the run failed", "trace_id", in.TraceID, "error", err)
@@ -551,12 +555,8 @@ func failureDetails(def *Definition, failure string) (stepPath, agent, member st
 
 // runPipeline executes the steps of the definition. It sets held to the dev pod a devpod
 // step of this run created, which the caller releases when the run ends.
-func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error) {
-	limits, err := operationalLimitsForWorkflow(&in.Limits)
-	if err != nil {
-		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidOperationalLimits", nil)
-	}
-	if err := ValidateWithLimits(&in.Definition, &limits); err != nil {
+func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, held **DevPod) (Result, error) {
+	if err := ValidateWithLimits(&in.Definition, limits); err != nil {
 		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDefinition", nil)
 	}
 	if in.Depth > limits.MaxDepth {
@@ -580,7 +580,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 	// nodes are the merge and batch steps. A step after one of them runs once per message the
 	// node forwards: passes counts those runs, and inPass tells a run of the current pass
 	// from the first run of a new one.
-	nodes := newNodes(&in.Definition, &limits)
+	nodes := newNodes(&in.Definition, limits)
 	passStep := map[string]bool{}
 	for _, n := range nodes {
 		for _, id := range n.segment {
@@ -747,8 +747,8 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 
 	ownCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           TaskQueue,
-		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		StartToCloseTimeout: limits.ActivityTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
 	loadAgentSettings := func(ref string) (AgentExecutionSettings, error) {
 		if !in.ResolveAgentSettings || ref == "" {
@@ -1255,7 +1255,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 					Artifact: output, Metadata: ArtifactID(RunPrefix(in.TraceID), MetadataFile),
 				}
 				// The answer comes once the clone and the setup command are done.
-				timeout, timeoutErr := s.StartToCloseWithLimits(&limits)
+				timeout, timeoutErr := s.StartToCloseWithLimits(limits)
 				if timeoutErr != nil {
 					pending--
 					if failure == nil {
@@ -1287,14 +1287,14 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				})
 				continue
 			case CommandService:
-				timeout := s.CommandTimeoutWithLimits(&limits)
+				timeout := s.CommandTimeoutWithLimits(limits)
 				command := CommandRequest{
 					TraceID: in.TraceID, Step: s.ID, Pod: podID(s.ID), Command: s.Command,
 					TimeoutSeconds: int(timeout / time.Second), AllowFailure: s.AllowFailure, Artifact: output,
 				}
 				commandCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 					TaskQueue:           TaskQueue,
-					StartToCloseTimeout: timeout + time.Minute,
+					StartToCloseTimeout: timeout + limits.ActivityTimeoutBuffer,
 					RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: max(s.MaxAttempts, 1)},
 				})
 				selector.AddFuture(workflow.ExecuteActivity(commandCtx, RunCommandActivity, command), func(f workflow.Future) {
@@ -1509,7 +1509,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				}
 				req.ProducerTraceID, req.TargetTraceID, req.TargetExecutionID, req.BindingRevision = in.TraceID, target.TraceID, target.ExecutionID, in.Intake.BindingRevision
 			}
-			timeout, timeoutErr := s.StartToCloseWithLimits(&limits)
+			timeout, timeoutErr := s.StartToCloseWithLimits(limits)
 			if timeoutErr != nil {
 				pending--
 				if failure == nil {
@@ -1527,8 +1527,8 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 				}
 				req.TimeoutSeconds = settings.TimeoutSeconds
 				// Give the agent service the exact timeout_seconds and keep Temporal's activity
-				// timeout one minute longer so the agent aborts and reports the timeout cleanly.
-				timeout = time.Duration(settings.TimeoutSeconds)*time.Second + time.Minute
+				// timeout longer by the configured buffer so the agent aborts and reports the timeout cleanly.
+				timeout = time.Duration(settings.TimeoutSeconds)*time.Second + limits.ActivityTimeoutBuffer
 			}
 			attempts := s.MaxAttempts
 			if attempts == 0 {
@@ -1539,7 +1539,7 @@ func runPipeline(ctx workflow.Context, in *Input, held **DevPod) (Result, error)
 			actx := workflow.WithActivityOptions(stepCtx, workflow.ActivityOptions{
 				TaskQueue:           s.Service,
 				StartToCloseTimeout: timeout,
-				HeartbeatTimeout:    30 * time.Second,
+				HeartbeatTimeout:    limits.HeartbeatTimeout,
 				RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: attempts},
 			})
 			activity := s.Activity

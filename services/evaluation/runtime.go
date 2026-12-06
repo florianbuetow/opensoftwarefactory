@@ -76,7 +76,7 @@ func (l *writerLock) Close() error {
 }
 
 func (s *service) projectorLoop(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(s.settings.ProjectionPollInterval)
 	defer ticker.Stop()
 	for {
 		if err := s.projectPending(ctx); err != nil && ctx.Err() == nil {

@@ -28,6 +28,8 @@ type stdioUpstream struct {
 	nextID           atomic.Uint64
 	maxMessageBytes  int
 	maxResponseBytes int
+	cancelTimeout    time.Duration
+	stopTimeout      time.Duration
 	closed           bool
 }
 
@@ -243,7 +245,7 @@ func (p *stdioProcess) call(ctx context.Context, body, originalID json.RawMessag
 	case <-ctx.Done():
 		if pending, ok := p.take(internalID); ok {
 			pending.finish(ctx.Err())
-			cancel, stop := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+			cancel, stop := context.WithTimeout(context.WithoutCancel(ctx), p.owner.cancelTimeout)
 			cancelErr := p.cancel(cancel, internalID)
 			stop()
 			return nil, errors.Join(ctx.Err(), cancelErr)
@@ -280,7 +282,7 @@ func (p *stdioProcess) cancelWhenDone(ctx context.Context, id string, finished <
 	case <-ctx.Done():
 		if pending, ok := p.take(id); ok {
 			pending.finish(ctx.Err())
-			cancel, stop := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+			cancel, stop := context.WithTimeout(context.WithoutCancel(ctx), p.owner.cancelTimeout)
 			if err := p.cancel(cancel, id); err != nil {
 				slog.Warn("mcp-gateway stdio cancel request failed", "command", p.cmd.Path, "id", id, "error", err)
 			}
@@ -590,7 +592,7 @@ func (p *stdioProcess) stop() error {
 	select {
 	case <-p.exited:
 		return nil
-	case <-time.After(2 * time.Second):
+	case <-time.After(p.owner.stopTimeout):
 		if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}

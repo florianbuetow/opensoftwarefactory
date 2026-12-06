@@ -76,7 +76,7 @@ func loadObservability(limits searchLimits, base, configPath, collectorBase, tra
 		searchLimits: limits,
 		base:         strings.TrimRight(base, "/"), collectorBase: strings.TrimRight(collectorBase, "/"),
 		tracingHealth: strings.TrimRight(tracingHealth, "/"), tracingMetrics: strings.TrimRight(tracingMetrics, "/"),
-		http: &http.Client{Timeout: 15 * time.Second},
+		http: &http.Client{Timeout: limits.observabilityHTTPTimeout},
 	}
 	data, err := readInDirectory(configPath)
 	if err != nil {
@@ -150,7 +150,10 @@ func (o *observabilityClient) searchWithin(ctx context.Context, sql string, star
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode != http.StatusOK {
-		_, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		if o.observabilityMaxErrorBytes <= 0 {
+			return observabilitySearch{}, errors.New("observability_max_error_bytes must be positive")
+		}
+		_, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, o.observabilityMaxErrorBytes))
 		statusErr := fmt.Errorf("log search returned %s", resp.Status)
 		if resp.StatusCode == http.StatusRequestTimeout {
 			statusErr = errSearchTooSlow
@@ -160,8 +163,11 @@ func (o *observabilityClient) searchWithin(ctx context.Context, sql string, star
 		}
 		return observabilitySearch{}, statusErr
 	}
+	if o.observabilityMaxSearchBytes <= 0 {
+		return observabilitySearch{}, errors.New("observability_max_search_bytes must be positive")
+	}
 	var result observabilitySearch
-	err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&result)
+	err = json.NewDecoder(io.LimitReader(resp.Body, o.observabilityMaxSearchBytes)).Decode(&result)
 	if err != nil {
 		return observabilitySearch{}, fmt.Errorf("decoding log search: %w", err)
 	}
@@ -248,9 +254,9 @@ func observabilityHandler(client *observabilityClient) http.Handler {
 				return
 			}
 			// Include immediate boundary logs while excluding other retry attempts in the same trace.
-			lower, upper := started.Add(-time.Second), finished.Add(time.Second)
+			lower, upper := started.Add(-client.logTimestampMargin), finished.Add(client.logTimestampMargin)
 			where += fmt.Sprintf(" AND _timestamp >= %d AND _timestamp <= %d", lower.UnixMicro(), upper.UnixMicro())
-			searchStart, searchEnd = lower.Add(-time.Minute), upper.Add(time.Minute)
+			searchStart, searchEnd = lower.Add(-client.logSearchMargin), upper.Add(client.logSearchMargin)
 		}
 		result, err := client.search(r.Context(), `SELECT * FROM "factory" WHERE `+where+` ORDER BY _timestamp ASC`, searchStart, searchEnd, 250)
 		if err != nil {
@@ -400,7 +406,10 @@ func (o *observabilityClient) getText(ctx context.Context, endpoint string) (_ s
 	if resp.StatusCode/100 != 2 {
 		return "", fmt.Errorf("health endpoint returned %s", resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if o.observabilityMaxHealthBytes <= 0 {
+		return "", errors.New("observability_max_health_bytes must be positive")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, o.observabilityMaxHealthBytes))
 	return string(data), err
 }
 
@@ -526,28 +535,29 @@ func validateObservabilityURL(raw string) string {
 // errSearchTooSlow is the telemetry store giving up on a search: the period was too long for it.
 var errSearchTooSlow = errors.New("the telemetry store took too long to answer")
 
-const searchSlice = time.Hour
-
-// searchByHour searches the period from start to end one hour at a time and returns the hits
-// of all hours, at most size. newestFirst reads the latest hour first and stops at the first
-// hour that has hits, taking the hour before it along (what is looked for, one trace, lies
-// close together in time); otherwise every hour is read, from the first. complete is false
-// when the time for an answer ran out, or the store gave up on an hour, before that was done.
+// searchByHour searches the period from start to end one slice at a time and returns the hits
+// of all slices, at most size. newestFirst reads the latest slice first and stops at the first
+// slice that has hits, taking the slice before it along (what is looked for, one trace, lies
+// close together in time); otherwise every slice is read, from the first. complete is false
+// when the time for an answer ran out, or the store gave up on a slice, before that was done.
 func (o *observabilityClient) searchByHour(ctx context.Context, sql string, start, end time.Time, size int, signal string, newestFirst bool) (result observabilitySearch, complete bool, err error) {
+	if o.hourSearchSlice <= 0 {
+		return observabilitySearch{}, false, errors.New("hour_search_slice must be positive")
+	}
 	type hour struct{ from, to time.Time }
 	var hours []hour
-	for from := start; from.Before(end); from = from.Add(searchSlice) {
-		to := from.Add(searchSlice)
+	for from := start; from.Before(end); from = from.Add(o.hourSearchSlice) {
+		to := from.Add(o.hourSearchSlice)
 		if to.After(end) {
 			to = end
 		}
 		hours = append(hours, hour{from, to})
 	}
 	if newestFirst {
-		// Counted back from the end, so the newest hour is a full one.
+		// Counted back from the end, so the newest slice is a full one.
 		hours = hours[:0]
-		for to := end; to.After(start); to = to.Add(-searchSlice) {
-			from := to.Add(-searchSlice)
+		for to := end; to.After(start); to = to.Add(-o.hourSearchSlice) {
+			from := to.Add(-o.hourSearchSlice)
 			if from.Before(start) {
 				from = start
 			}

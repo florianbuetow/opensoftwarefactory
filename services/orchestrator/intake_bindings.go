@@ -247,6 +247,7 @@ type intakeService struct {
 	maxBodyBytes      int64
 	tickInterval      time.Duration
 	ackWait           time.Duration
+	fetchMaxWait      time.Duration
 	fetchBatchSize    int
 	mu                sync.Mutex
 	bindingMu         sync.Mutex
@@ -273,6 +274,7 @@ func newIntakeService(
 		maxBodyBytes:      maxBodyBytes,
 		tickInterval:      settings.TickInterval,
 		ackWait:           settings.AckWait,
+		fetchMaxWait:      settings.FetchMaxWait,
 		fetchBatchSize:    settings.FetchBatchSize,
 		bindings:          map[string]IntakeBinding{},
 		status:            map[string]bindingStatus{},
@@ -755,7 +757,10 @@ func (s *intakeService) consumeBinding(ctx context.Context, b *IntakeBinding) er
 	if s.fetchBatchSize <= 0 {
 		return errors.New("intake fetch_batch_size must be positive")
 	}
-	batch, err := consumer.Fetch(s.fetchBatchSize, jetstream.FetchMaxWait(100*time.Millisecond))
+	if s.fetchMaxWait <= 0 {
+		return errors.New("intake fetch_max_wait_ms must be positive")
+	}
+	batch, err := consumer.Fetch(s.fetchBatchSize, jetstream.FetchMaxWait(s.fetchMaxWait))
 	if err != nil {
 		return err
 	}
@@ -845,14 +850,6 @@ func bindingConsumerConfigForWithAckWait(b *IntakeBinding, start uint64, ackWait
 		DeliverPolicy:  jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:    start,
 	}
-}
-
-func bindingConsumerConfigFor(b *IntakeBinding, start uint64) jetstream.ConsumerConfig {
-	return bindingConsumerConfigForWithAckWait(b, start, 30*time.Second)
-}
-
-func bindingConsumerConfig(id string, start uint64) jetstream.ConsumerConfig {
-	return bindingConsumerConfigFor(&IntakeBinding{ID: id, Source: sourceFactory}, start)
 }
 
 func (s *intakeService) setBindingError(id string, err error) {

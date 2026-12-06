@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
 type policyToken struct {
@@ -81,7 +80,7 @@ func (s *Service) compilePrompt(ctx context.Context, prompt string) (string, []r
 			parts[i] = url.PathEscape(parts[i])
 		}
 		endpoint := strings.TrimRight(s.PolicyRegistryURL, "/") + "/policies/" + strings.Join(parts, "/") + "/latest"
-		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		fetchCtx, cancel := context.WithTimeout(ctx, s.Settings.PolicyFetchTimeout)
 		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, endpoint, http.NoBody)
 		if err != nil {
 			cancel()
@@ -93,7 +92,7 @@ func (s *Service) compilePrompt(ctx context.Context, prompt string) (string, []r
 			cancel()
 			return "", nil, fmt.Errorf("compiling agent: required policy %q: policy service: %w", token.id, err)
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, s.Settings.MaxPolicyResponseBytes))
 		closeErr := resp.Body.Close()
 		cancel()
 		if readErr != nil {

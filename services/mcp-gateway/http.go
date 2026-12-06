@@ -31,7 +31,13 @@ func newUpstream(c *Connection, runtime resolvedRuntimeConfig) (upstream, error)
 			transport: transport,
 		}, nil
 	case "stdio":
-		return &stdioUpstream{connection: *c, maxMessageBytes: runtime.MaxStdioMessageBytes, maxResponseBytes: runtime.MaxResponseBytes}, nil
+		return &stdioUpstream{
+			connection:       *c,
+			maxMessageBytes:  runtime.MaxStdioMessageBytes,
+			maxResponseBytes: runtime.MaxResponseBytes,
+			cancelTimeout:    runtime.StdioCancelTimeout,
+			stopTimeout:      runtime.StdioStopTimeout,
+		}, nil
 	default:
 		return nil, fmt.Errorf("unknown MCP transport %q", c.Transport)
 	}

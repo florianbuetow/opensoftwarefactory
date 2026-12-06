@@ -1,0 +1,73 @@
+rules:
+  - id: go.no-hardcoded-durations
+    languages: [go]
+    severity: ERROR
+    message: >
+      Hardcoded time duration in source code. Load timeouts, intervals, and delays
+      from configuration and convert with time.Duration(cfg.Seconds) * time.Second.
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-either:
+      # Literal multiplied by a time unit anywhere (call arg, struct field, return, assignment).
+      - patterns:
+          - pattern-either:
+              - pattern: $NUM * time.$UNIT
+              - pattern: time.$UNIT * $NUM
+          - metavariable-regex:
+              metavariable: $UNIT
+              regex: ^(Nanosecond|Microsecond|Millisecond|Second|Minute|Hour)$
+          - metavariable-regex:
+              metavariable: $NUM
+              regex: ^\d[\d_]*(\.\d[\d_]*)?$
+      # Bare time.<Unit> passed directly to timeout/timer/sleep/deadline sinks, struct fields, or duration arithmetic.
+      - patterns:
+          - pattern-either:
+              - pattern: context.WithTimeout($CTX, time.$UNIT)
+              - pattern: context.WithTimeoutCause($CTX, time.$UNIT, ...)
+              - pattern: time.Sleep(time.$UNIT)
+              - pattern: time.After(time.$UNIT)
+              - pattern: time.NewTicker(time.$UNIT)
+              - pattern: time.NewTimer(time.$UNIT)
+              - pattern: $T.Add(time.$UNIT)
+              - pattern: $T.Reset(time.$UNIT)
+              - pattern: $X + time.$UNIT
+              - pattern: $X - time.$UNIT
+              - pattern: "$TYPE{..., $FIELD: time.$UNIT, ...}"
+          - metavariable-regex:
+              metavariable: $UNIT
+              regex: ^(Nanosecond|Microsecond|Millisecond|Second|Minute|Hour)$
+      # Hardcoded duration string in time.ParseDuration("...").
+      - patterns:
+          - pattern: time.ParseDuration($STR)
+          - metavariable-regex:
+              metavariable: $STR
+              regex: ^["`].*["`]$
+
+  - id: go.no-hardcoded-operational-limits
+    languages: [go]
+    severity: ERROR
+    message: >
+      Hardcoded operational limit or policy literal at a runtime sink.
+      Read limits, retries, buffer sizes, and pool settings from configuration.
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-either:
+      # Byte-limit readers given a constant literal (including bit-shifts like 1<<20).
+      - patterns:
+          - pattern-either:
+              - pattern: io.LimitReader($R, $LIT)
+              - pattern: http.MaxBytesReader($W, $R, $LIT)
+          - metavariable-regex:
+              metavariable: $LIT
+              regex: ^\s*\d[\d_]*(\s*(<<|\*)\s*\d[\d_]*)*\s*$
+      # Operational knob fields in struct literals assigned a non-zero constant literal.
+      - patterns:
+          - pattern: "$TYPE{..., $FIELD: $LIT, ...}"
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: (?i)^(readheadertimeout|readtimeout|writetimeout|idletimeout|timeout|starttoclosetimeout|scheduletoclosetimeout|heartbeattimeout|interval|ttl|backoff|delay|maxretries|maxattempts|maximumattempts|maxbodybytes|maxbytes|maxidleconns|maxidleconnsperhost|maxconnsperhost|queuesize|batchsize|buffersize)$
+          - metavariable-regex:
+              metavariable: $LIT
+              regex: ^\s*[1-9][\d_]*(\s*(<<|\*)\s*\d[\d_]*)*\s*$

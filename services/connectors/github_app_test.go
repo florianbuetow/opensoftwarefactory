@@ -180,7 +180,7 @@ func TestGitHubAppJWTAndTokenRefresh(t *testing.T) {
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	now := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec", hub.srv.URL, hub.srv.Client(), func() time.Time { return now }, 5*time.Minute)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec", hub.srv.URL, hub.srv.Client(), func() time.Time { return now }, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestGitHubAppCallbackSelectDevPodAndDelete(t *testing.T) {
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "", hub.srv.URL, hub.srv.Client(), w.s.now, 5*time.Minute)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, "", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,13 +476,13 @@ func TestLoadGitHubAppFromEnvAndValidation(t *testing.T) {
 	t.Setenv("GITHUB_APP_SLUG", "")
 	t.Setenv("GITHUB_APP_PRIVATE_KEY", "")
 	t.Setenv("GITHUB_APP_PRIVATE_KEY_FILE", "")
-	app, err := loadGitHubAppFromEnv("https://api.github.com", nil, nil, 5*time.Minute)
+	app, err := loadGitHubAppFromEnv("https://api.github.com", nil, nil, testGitHubAppConfig)
 	if err != nil || app != nil {
 		t.Fatalf("empty env returned app=%v err=%v", app, err)
 	}
 
 	t.Setenv("GITHUB_APP_ID", "123")
-	if _, loadErr := loadGitHubAppFromEnv("https://api.github.com", nil, nil, 5*time.Minute); loadErr == nil {
+	if _, loadErr := loadGitHubAppFromEnv("https://api.github.com", nil, nil, testGitHubAppConfig); loadErr == nil {
 		t.Fatal("partial env accepted")
 	}
 
@@ -494,12 +494,14 @@ func TestLoadGitHubAppFromEnvAndValidation(t *testing.T) {
 	t.Setenv("GITHUB_APP_SLUG", "factory-bot")
 	t.Setenv("GITHUB_APP_PRIVATE_KEY_FILE", keyPath)
 	t.Setenv("GITHUB_WEBHOOK_SECRET", "whsec")
-	app, err = loadGitHubAppFromEnv("https://api.github.com", nil, nil, 5*time.Minute)
+	app, err = loadGitHubAppFromEnv("https://api.github.com", nil, nil, testGitHubAppConfig)
 	if err != nil || app == nil || app.botLogin() != "factory-bot[bot]" {
 		t.Fatalf("key file env failed: app=%v err=%v", app, err)
 	}
 
-	if _, skewErr := newGitHubApp("1", "s", pemStr, "", "https://api.github.com", nil, nil, 0); skewErr == nil {
+	badCfg := testGitHubAppConfig
+	badCfg.refreshSkew = 0
+	if _, skewErr := newGitHubApp("1", "s", pemStr, "", "https://api.github.com", nil, nil, badCfg); skewErr == nil {
 		t.Fatal("zero refreshSkew accepted")
 	}
 }

@@ -81,7 +81,7 @@ func (s *service) seedUntilDone(ctx context.Context, repositories []repository) 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(s.cfg.retryInterval):
 		}
 	}
 }

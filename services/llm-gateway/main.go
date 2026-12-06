@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 )
 
 func main() {
@@ -70,12 +69,20 @@ func run() (err error) {
 	}
 	defer func() { err = closeAfter(err, f) }()
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stdout, f), &slog.HandlerOptions{Level: level}))
+	serverCfg, err := c.resolveServer()
+	if err != nil {
+		return err
+	}
+	telemetryShutdownTimeout, err := c.Telemetry.GetShutdownTimeout()
+	if err != nil {
+		return err
+	}
 	shutdown, err := initTelemetry(context.Background(), c.Telemetry)
 	if err != nil {
 		return fmt.Errorf("telemetry initialization failed")
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), telemetryShutdownTimeout)
 		defer cancel()
 		if shutdownErr := shutdown(ctx); shutdownErr != nil {
 			logger.Warn("telemetry shutdown failed")
@@ -90,7 +97,7 @@ func run() (err error) {
 	if selErr := gateway.waitForSelections(ctx); selErr != nil {
 		return selErr
 	}
-	replayCtx, replayCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	replayCtx, replayCancel := context.WithTimeout(context.Background(), gateway.timeouts.startupReplay)
 	if replayErr := gateway.replayUsageOutbox(replayCtx); replayErr != nil {
 		logger.Warn("usage outbox replay incomplete", "error", replayErr)
 	}
@@ -100,7 +107,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: addr, Handler: gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: addr, Handler: gateway, ReadHeaderTimeout: serverCfg.readHeaderTimeout, IdleTimeout: serverCfg.idleTimeout}
 	go gateway.replayUsageOutboxLoop(ctx)
 	result := make(chan error, 1)
 	go func() { logger.Info("gateway listening", "address", server.Addr); result <- server.ListenAndServe() }()
@@ -111,7 +118,7 @@ func run() (err error) {
 		}
 	case <-ctx.Done():
 		logger.Info("gateway stopping")
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), serverCfg.shutdownTimeout)
 		defer cancel()
 		if err = server.Shutdown(drain); err != nil {
 			return errors.Join(err, server.Close())

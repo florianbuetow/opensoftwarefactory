@@ -6,28 +6,59 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
 type registryConfig struct {
-	MaxBodyBytes *int64 `yaml:"max_body_bytes"`
-	MaxNameDepth *int   `yaml:"max_name_depth"`
+	MaxBodyBytes                    *int64 `yaml:"max_body_bytes"`
+	MaxNameDepth                    *int   `yaml:"max_name_depth"`
+	ReadHeaderTimeoutSeconds        *int   `yaml:"read_header_timeout_seconds"`
+	IdleTimeoutSeconds              *int   `yaml:"idle_timeout_seconds"`
+	ShutdownTimeoutSeconds          *int   `yaml:"shutdown_timeout_seconds"`
+	TelemetryShutdownTimeoutSeconds *int   `yaml:"telemetry_shutdown_timeout_seconds"`
+	SeedTimeoutSeconds              *int   `yaml:"seed_timeout_seconds"`
+	SeedRetryIntervalSeconds        *int   `yaml:"seed_retry_interval_seconds"`
+	StatusFetchTimeoutSeconds       *int   `yaml:"status_fetch_timeout_seconds"`
+	StatusFetchMaxBytes             *int64 `yaml:"status_fetch_max_bytes"`
 }
 
 type registryLimits struct {
-	maxBodyBytes int64
-	maxNameDepth int
+	maxBodyBytes             int64
+	maxNameDepth             int
+	readHeaderTimeout        time.Duration
+	idleTimeout              time.Duration
+	shutdownTimeout          time.Duration
+	telemetryShutdownTimeout time.Duration
+	seedTimeout              time.Duration
+	seedRetryInterval        time.Duration
+	statusFetchTimeout       time.Duration
+	statusFetchMaxBytes      int64
+}
+
+func requiredPositiveInt64(v *int64, key string) (int64, error) {
+	if v == nil {
+		return 0, fmt.Errorf("required configuration key %s is missing", key)
+	}
+	if *v <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return *v, nil
+}
+
+func requiredPositiveSeconds(v *int, key string) (time.Duration, error) {
+	if v == nil {
+		return 0, fmt.Errorf("required configuration key %s is missing", key)
+	}
+	if *v <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return time.Duration(*v) * time.Second, nil
 }
 
 func (c registryConfig) GetMaxBodyBytes() (int64, error) {
-	if c.MaxBodyBytes == nil {
-		return 0, errors.New("required configuration key max_body_bytes is missing")
-	}
-	if *c.MaxBodyBytes <= 0 {
-		return 0, errors.New("max_body_bytes must be positive")
-	}
-	return *c.MaxBodyBytes, nil
+	return requiredPositiveInt64(c.MaxBodyBytes, "max_body_bytes")
 }
 
 func (c registryConfig) GetMaxNameDepth() (int, error) {
@@ -64,5 +95,48 @@ func loadRegistryConfig(path string) (_ registryLimits, err error) {
 	if err != nil {
 		return registryLimits{}, err
 	}
-	return registryLimits{maxBodyBytes: bodyBytes, maxNameDepth: depth}, nil
+	readHeaderTimeout, err := requiredPositiveSeconds(c.ReadHeaderTimeoutSeconds, "read_header_timeout_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	idleTimeout, err := requiredPositiveSeconds(c.IdleTimeoutSeconds, "idle_timeout_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	shutdownTimeout, err := requiredPositiveSeconds(c.ShutdownTimeoutSeconds, "shutdown_timeout_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	telemetryShutdownTimeout, err := requiredPositiveSeconds(c.TelemetryShutdownTimeoutSeconds, "telemetry_shutdown_timeout_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	seedTimeout, err := requiredPositiveSeconds(c.SeedTimeoutSeconds, "seed_timeout_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	seedRetryInterval, err := requiredPositiveSeconds(c.SeedRetryIntervalSeconds, "seed_retry_interval_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	statusFetchTimeout, err := requiredPositiveSeconds(c.StatusFetchTimeoutSeconds, "status_fetch_timeout_seconds")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	statusFetchMaxBytes, err := requiredPositiveInt64(c.StatusFetchMaxBytes, "status_fetch_max_bytes")
+	if err != nil {
+		return registryLimits{}, err
+	}
+	return registryLimits{
+		maxBodyBytes:             bodyBytes,
+		maxNameDepth:             depth,
+		readHeaderTimeout:        readHeaderTimeout,
+		idleTimeout:              idleTimeout,
+		shutdownTimeout:          shutdownTimeout,
+		telemetryShutdownTimeout: telemetryShutdownTimeout,
+		seedTimeout:              seedTimeout,
+		seedRetryInterval:        seedRetryInterval,
+		statusFetchTimeout:       statusFetchTimeout,
+		statusFetchMaxBytes:      statusFetchMaxBytes,
+	}, nil
 }

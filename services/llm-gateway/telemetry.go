@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -16,10 +17,16 @@ import (
 
 // TelemetryConfig is where the gateway sends its traces.
 type TelemetryConfig struct {
-	QueueSize *int   `yaml:"queue_size"`
-	BatchSize *int   `yaml:"batch_size"`
-	Endpoint  string `yaml:"endpoint"`
-	Insecure  bool   `yaml:"insecure"`
+	QueueSize              *int   `yaml:"queue_size"`
+	BatchSize              *int   `yaml:"batch_size"`
+	ShutdownTimeoutSeconds *int   `yaml:"shutdown_timeout_seconds"`
+	Endpoint               string `yaml:"endpoint"`
+	Insecure               bool   `yaml:"insecure"`
+}
+
+// GetShutdownTimeout returns the configured telemetry shutdown timeout.
+func (c TelemetryConfig) GetShutdownTimeout() (time.Duration, error) {
+	return positiveSeconds("telemetry.shutdown_timeout_seconds", c.ShutdownTimeoutSeconds)
 }
 
 // GetQueueSize returns the configured telemetry span queue size.

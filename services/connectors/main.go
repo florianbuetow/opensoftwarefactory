@@ -27,7 +27,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
-// config holds the settings read from the environment.
+// config holds the settings read from the environment and runtime config file.
 type config struct {
 	podNamespace                  string // namespace of the dev pods
 	factoryNamespace              string // namespace of the factory services
@@ -41,11 +41,38 @@ type config struct {
 	holdTTL                       time.Duration // when > 0, a hold ends this long after its last renewal
 	startTimeout                  time.Duration // how long a new pod may take to answer
 	poll                          time.Duration // pause between two looks at a starting pod
+	retryInterval                 time.Duration
+	streamWaitInterval            time.Duration
+	commandRulesCacheTTL          time.Duration
+	viewerSessionTTL              time.Duration
+	viewerCleanupInterval         time.Duration
+	viewerFetchWait               time.Duration
+	devPodOpTimeout               time.Duration
+	devPodHelperTimeout           time.Duration
+	devPodSaveTimeout             time.Duration
+	devPodCreateWaitGrace         time.Duration
+	devPodDiscardTimeout          time.Duration
+	devPodHealthTimeout           time.Duration
+	devPodStaleCreationGrace      time.Duration
 	githubPollInterval            time.Duration
 	githubAPITimeout              time.Duration
 	githubTokenRefreshSkew        time.Duration
 	githubSyncLookback            time.Duration
 	githubIntentTTL               time.Duration
+	githubJWTClockSkew            time.Duration
+	githubJWTTTL                  time.Duration
+	githubTokenDefaultTTL         time.Duration
+	githubEventDedupeWindow       time.Duration
+	githubRateLimitDefaultWait    time.Duration
+	maxRequestBodyBytes           int64
+	gitHostMaxResponseBytes       int64
+	skillErrorMaxBytes            int64
+	devPodMaxResponseBytes        int64
+	githubMaxAPIResponseBytes     int64
+	githubMaxRepoMetadataBytes    int64
+	githubMaxBranchResponseBytes  int64
+	githubMaxWebhookBodyBytes     int64
+	githubMaxMCPErrorBytes        int64
 	skillTimeout                  int // default limit for a skill script
 	skillOutputLines              int // retained lines per skill script stream
 	skillOutputBytes              int // retained bytes per skill script stream
@@ -118,7 +145,7 @@ func run() error {
 		return err
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeConfig.Server.TelemetryShutdownTimeout)
 		defer cancel()
 		if shutdownErr := shutdown(ctx); shutdownErr != nil {
 			log.Warn("telemetry shutdown failed", "error", shutdownErr)
@@ -152,13 +179,18 @@ func run() error {
 	}); loadErr != nil {
 		return loadErr
 	}
-	kube, err := newKubeClient(kubeAPIURL, cfg.podNamespace, kubeTokenFile)
+	kube, err := newKubeClient(kubeAPIURL, cfg.podNamespace, kubeTokenFile, runtimeConfig.Server.KubeTimeout, runtimeConfig.Server.KubeMaxResponseBytes)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
+	client := &http.Client{Timeout: runtimeConfig.Server.HTTPClientTimeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	s := newService(&cfg, log, client, kube)
-	s.blobs = blobClient{base: strings.TrimRight(blobstoreURL, "/"), http: client}
+	s.blobs = blobClient{
+		base:         strings.TrimRight(blobstoreURL, "/"),
+		http:         client,
+		maxBytes:     runtimeConfig.Server.BlobMaxBytes,
+		listMaxBytes: runtimeConfig.Server.BlobListMaxBytes,
+	}
 	s.registry = strings.TrimRight(registryURL, "/")
 	s.skillRegistry = strings.TrimRight(skillRegistryURL, "/")
 	s.githubAPI = strings.TrimRight(githubAPI, "/")
@@ -168,7 +200,14 @@ func run() error {
 	s.gitHostURL = strings.TrimRight(gitHostURL, "/")
 	s.eventStream = eventStream
 	s.githubEventStream = githubEventStream
-	app, err := loadGitHubAppFromEnv(s.githubAPI, client, s.now, cfg.githubTokenRefreshSkew)
+	app, err := loadGitHubAppFromEnv(s.githubAPI, client, s.now, githubAppConfig{
+		apiTimeout:          cfg.githubAPITimeout,
+		refreshSkew:         cfg.githubTokenRefreshSkew,
+		jwtClockSkew:        cfg.githubJWTClockSkew,
+		jwtTTL:              cfg.githubJWTTTL,
+		tokenDefaultTTL:     cfg.githubTokenDefaultTTL,
+		maxAPIResponseBytes: cfg.githubMaxAPIResponseBytes,
+	})
 	if err != nil {
 		return fmt.Errorf("loading GitHub App configuration: %w", err)
 	}
@@ -188,11 +227,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	err = waitForEventStream(ctx, s.js, s.eventStream, log)
+	err = waitForEventStream(ctx, s.js, s.eventStream, cfg.streamWaitInterval, log)
 	if err != nil {
 		return err
 	}
-	if streamErr := ensureGitHubEventStream(ctx, s.js, s.githubEventStream, log); streamErr != nil {
+	if streamErr := ensureGitHubEventStream(ctx, s.js, s.githubEventStream, cfg.githubEventDedupeWindow, cfg.streamWaitInterval, log); streamErr != nil {
 		return streamErr
 	}
 	seedRepositories, err := readRepositorySeeds(seedFile, runtimeConfig.DevPodDefaultTimeoutSeconds, runtimeConfig.DevPodDefaultTimeoutMode)
@@ -208,7 +247,7 @@ func run() error {
 		go s.seedUntilDone(ctx, seedRepositories)
 	}
 
-	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "connectors"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "connectors"), ReadHeaderTimeout: runtimeConfig.Server.ReadHeaderTimeout, IdleTimeout: runtimeConfig.Server.IdleTimeout}
 	done := make(chan error, 1)
 	go func() { log.Info("connectors listening", "address", server.Addr); done <- server.ListenAndServe() }()
 	select {
@@ -217,14 +256,14 @@ func run() error {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), runtimeConfig.Server.ShutdownTimeout)
 		defer cancel()
 		return server.Shutdown(drain)
 	}
 	return nil
 }
 
-func waitForEventStream(ctx context.Context, js jetstream.JetStream, name string, log *slog.Logger) error {
+func waitForEventStream(ctx context.Context, js jetstream.JetStream, name string, waitInterval time.Duration, log *slog.Logger) error {
 	for {
 		stream, err := js.Stream(ctx, name)
 		if err == nil {
@@ -246,7 +285,7 @@ func waitForEventStream(ctx context.Context, js jetstream.JetStream, name string
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(waitInterval):
 		}
 	}
 }
@@ -280,7 +319,24 @@ func configFromEnv(runtime *connectorRuntimeConfig) config {
 		idleOverride:                  seconds("DEVPOD_IDLE_SECONDS", 0),
 		holdTTL:                       seconds("DEVPOD_HOLD_SECONDS", 0),
 		startTimeout:                  seconds("DEVPOD_START_SECONDS", 180),
-		poll:                          time.Second,
+		poll:                          time.Duration(runtime.DevPodPollIntervalSeconds) * time.Second,
+		retryInterval:                 runtime.Server.RetryInterval,
+		streamWaitInterval:            runtime.Server.StreamWaitInterval,
+		commandRulesCacheTTL:          runtime.Server.CommandRulesCacheTTL,
+		maxRequestBodyBytes:           runtime.Server.MaxRequestBodyBytes,
+		gitHostMaxResponseBytes:       runtime.Server.GitHostMaxResponseBytes,
+		skillErrorMaxBytes:            runtime.Server.SkillErrorMaxBytes,
+		viewerSessionTTL:              time.Duration(runtime.ViewerSessionTTLSeconds) * time.Second,
+		viewerCleanupInterval:         time.Duration(runtime.ViewerCleanupIntervalSeconds) * time.Second,
+		viewerFetchWait:               time.Duration(runtime.ViewerFetchWaitSeconds * float64(time.Second)),
+		devPodMaxResponseBytes:        runtime.DevPodMaxResponseBytes,
+		devPodOpTimeout:               time.Duration(runtime.DevPodOpTimeoutSeconds) * time.Second,
+		devPodHelperTimeout:           time.Duration(runtime.DevPodHelperTimeoutSeconds) * time.Second,
+		devPodSaveTimeout:             time.Duration(runtime.DevPodSaveTimeoutSeconds) * time.Second,
+		devPodCreateWaitGrace:         time.Duration(runtime.DevPodCreateWaitGraceSeconds) * time.Second,
+		devPodDiscardTimeout:          time.Duration(runtime.DevPodDiscardTimeoutSeconds) * time.Second,
+		devPodHealthTimeout:           time.Duration(runtime.DevPodHealthTimeoutSeconds) * time.Second,
+		devPodStaleCreationGrace:      time.Duration(runtime.DevPodStaleCreationGraceSecs) * time.Second,
 		skillTimeout:                  positiveInt("SKILL_SCRIPT_TIMEOUT_SECONDS", 180),
 		skillOutputLines:              positiveInt("SKILL_OUTPUT_MAX_LINES", 1000),
 		skillOutputBytes:              positiveInt("SKILL_OUTPUT_MAX_BYTES", 10240),
@@ -297,10 +353,20 @@ func configFromEnv(runtime *connectorRuntimeConfig) config {
 		githubTokenRefreshSkew:        time.Duration(runtime.GitHubTokenRefreshSkewSeconds) * time.Second,
 		githubSyncLookback:            time.Duration(runtime.GitHubSyncLookbackSeconds) * time.Second,
 		githubIntentTTL:               time.Duration(runtime.GitHubIntentTTLSeconds) * time.Second,
+		githubJWTClockSkew:            time.Duration(runtime.GitHubJWTClockSkewSeconds) * time.Second,
+		githubJWTTTL:                  time.Duration(runtime.GitHubJWTTTLSeconds) * time.Second,
+		githubTokenDefaultTTL:         time.Duration(runtime.GitHubTokenDefaultTTLSeconds) * time.Second,
+		githubEventDedupeWindow:       time.Duration(runtime.GitHubEventDedupeWindowSecs) * time.Second,
+		githubRateLimitDefaultWait:    time.Duration(runtime.GitHubRateLimitDefaultWaitSec) * time.Second,
 		githubMentionHandle:           runtime.GitHubMentionHandle,
 		githubMaxActiveIntents:        runtime.GitHubMaxActiveIntents,
 		githubMaxUploadPackProbeBytes: runtime.GitHubMaxUploadPackProbeBytes,
 		githubMaxMCPBodyBytes:         runtime.GitHubMaxMCPBodyBytes,
+		githubMaxAPIResponseBytes:     runtime.GitHubMaxAPIResponseBytes,
+		githubMaxRepoMetadataBytes:    runtime.GitHubMaxRepoMetadataBytes,
+		githubMaxBranchResponseBytes:  runtime.GitHubMaxBranchResponseBytes,
+		githubMaxWebhookBodyBytes:     runtime.GitHubMaxWebhookBodyBytes,
+		githubMaxMCPErrorBytes:        runtime.GitHubMaxMCPErrorBytes,
 	}
 }
 
@@ -420,7 +486,7 @@ func (s *service) loadUntilDone(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(s.cfg.retryInterval):
 		}
 	}
 }
@@ -454,8 +520,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-func readJSON(w http.ResponseWriter, r *http.Request, out any) error {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+func (s *service) readJSON(w http.ResponseWriter, r *http.Request, out any) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.maxRequestBodyBytes))
 	if err != nil {
 		return statusError(400, "the request body cannot be read: %v", err)
 	}

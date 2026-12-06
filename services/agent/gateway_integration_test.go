@@ -137,7 +137,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 
 	mockAddress := integrationAddr(t)
 	mockURL := "http://" + mockAddress
-	integrationLaunch(t, nil, mockBinary, "-http", mockAddress)
+	integrationLaunch(t, nil, mockBinary, "-http", mockAddress, "-read-header-timeout-seconds", "10")
 	integrationWaitHTTP(t, mockURL+"/calls")
 
 	gatewayAddress := integrationAddr(t)
@@ -190,7 +190,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 		}
 	}
 
-	deniedClient := &mcpClient{url: gatewayURL + "/mcp/docs", http: http.DefaultClient, maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
+	deniedClient := &mcpClient{url: gatewayURL + "/mcp/docs", http: http.DefaultClient, maxResponseBytes: testAgentSettings().MaxMCPResponseBytes, maxErrorBytes: testAgentSettings().MaxMCPErrorBytes, cleanupTimeout: testAgentSettings().MCPCleanupTimeout}
 	if connectErr := deniedClient.connect(context.Background()); connectErr != nil {
 		t.Fatal(connectErr)
 	}

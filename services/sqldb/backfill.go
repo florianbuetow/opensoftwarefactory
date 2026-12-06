@@ -25,7 +25,7 @@ func (s *service) backfillLoop(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(3 * time.Second):
+			case <-time.After(s.config.Backfill.RetryInterval):
 				continue
 			}
 		}
@@ -94,7 +94,7 @@ func (s *service) listBlobs(ctx context.Context, prefix string) (out blobList, e
 	if resp.StatusCode/100 != 2 {
 		return out, fmt.Errorf("blobstore list %s: %s", prefix, resp.Status)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, s.config.Backfill.MaxListBytes)).Decode(&out); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -116,7 +116,7 @@ func (s *service) readBlob(ctx context.Context, id string) (data []byte, found b
 	if resp.StatusCode/100 != 2 {
 		return nil, false, fmt.Errorf("blobstore read %s: %s", id, resp.Status)
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, s.config.Backfill.MaxBlobBytes))
 	return data, true, err
 }
 

@@ -48,7 +48,7 @@ func TestMCPClientInitializationSessionAndCleanup(t *testing.T) {
 		writeRPCResult(w, request.ID, `{"tools":[]}`)
 	}))
 	defer server.Close()
-	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
+	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes, maxErrorBytes: testAgentSettings().MaxMCPErrorBytes, cleanupTimeout: testAgentSettings().MCPCleanupTimeout}
 	if err := client.connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestMCPClientRejectsWrongVersionOrMissingTools(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			writeRPCResult(w, request.ID, result)
 		}))
-		client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
+		client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes, maxErrorBytes: testAgentSettings().MaxMCPErrorBytes, cleanupTimeout: testAgentSettings().MCPCleanupTimeout}
 		if err := client.connect(context.Background()); err == nil {
 			t.Fatalf("accepted initialize result %s", result)
 		}
@@ -89,7 +89,7 @@ func TestMCPClientKeepsErrorPreviewAtOneMiB(t *testing.T) {
 		_, _ = w.Write(bytes.Repeat([]byte("x"), 2<<20))
 	}))
 	defer server.Close()
-	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: 16 << 20}
+	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: 16 << 20, maxErrorBytes: 1 << 20, cleanupTimeout: time.Second}
 	_, err := client.listTools(context.Background())
 	if err == nil {
 		t.Fatal("non-success response was accepted")
@@ -124,7 +124,7 @@ func TestMCPClientCancelsActiveCall(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes}
+	client := &mcpClient{url: server.URL, http: server.Client(), maxResponseBytes: testAgentSettings().MaxMCPResponseBytes, maxErrorBytes: testAgentSettings().MaxMCPErrorBytes, cleanupTimeout: testAgentSettings().MCPCleanupTimeout}
 	if err := client.connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -185,17 +185,17 @@ func TestMCPClientEnforcesSkillResponseLimit(t *testing.T) {
 			}))
 			defer server.Close()
 
-			missingLimit := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20}
+			missingLimit := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxErrorBytes: 1 << 20, cleanupTimeout: time.Second}
 			if _, _, err := missingLimit.callTool(context.Background(), skillScriptTool, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "max_skill_response_bytes") {
 				t.Fatalf("missing skill limit error = %v", err)
 			}
 
-			bounded := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxSkillResponseBytes: 128}
+			bounded := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxSkillResponseBytes: 128, maxErrorBytes: 1 << 20, cleanupTimeout: time.Second}
 			if _, _, err := bounded.callTool(context.Background(), skillScriptTool, json.RawMessage(`{}`)); err == nil {
 				t.Fatalf("oversized %s skill response was accepted", contentType)
 			}
 
-			within := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxSkillResponseBytes: 2048}
+			within := &mcpClient{url: server.URL, service: skillsService, http: server.Client(), maxResponseBytes: 16 << 20, maxSkillResponseBytes: 2048, maxErrorBytes: 1 << 20, cleanupTimeout: time.Second}
 			got, isErr, err := within.callTool(context.Background(), skillScriptTool, json.RawMessage(`{}`))
 			if err != nil || isErr || got != largeText {
 				t.Fatalf("within-limit %s skill response = (%q, %v, %v)", contentType, got, isErr, err)

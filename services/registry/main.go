@@ -103,7 +103,7 @@ func run() error {
 		return fmt.Errorf("initializing telemetry: %w", err)
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), limits.telemetryShutdownTimeout)
 		defer cancel()
 		if err := shutdownTelemetry(ctx); err != nil {
 			logger.Warn("telemetry shutdown failed", "error", err)
@@ -122,11 +122,11 @@ func run() error {
 		logger:         logger,
 	}
 	if *seed != "" {
-		if err := reg.seedWithRetry(context.Background(), *seed, 2*time.Minute); err != nil {
+		if err := reg.seedWithRetry(context.Background(), *seed, limits.seedTimeout); err != nil {
 			return fmt.Errorf("seeding %s: %w", *prefix, err)
 		}
 	}
-	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(reg.routes(), "registry"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(reg.routes(), "registry"), ReadHeaderTimeout: limits.readHeaderTimeout, IdleTimeout: limits.idleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	result := make(chan error, 1)
@@ -140,7 +140,7 @@ func run() error {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), limits.shutdownTimeout)
 		defer cancel()
 		return server.Shutdown(drain)
 	}
@@ -749,7 +749,7 @@ func (r *registry) validatePolicyReferences(ctx context.Context, prompt string) 
 }
 
 func (r *registry) fetchStatus(ctx context.Context, endpoint string) (_ int, err error) {
-	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
@@ -760,7 +760,7 @@ func (r *registry) fetchStatus(ctx context.Context, endpoint string) (_ int, err
 		return 0, err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	if _, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)); err != nil {
+	if _, err = io.Copy(io.Discard, io.LimitReader(resp.Body, r.statusFetchMaxBytes)); err != nil {
 		return 0, err
 	}
 	return resp.StatusCode, nil
@@ -1139,7 +1139,7 @@ func (r *registry) seedWithRetry(ctx context.Context, dir string, wait time.Dura
 			return err
 		}
 		r.logger.Warn("seeding failed, retrying", "error", err)
-		time.Sleep(2 * time.Second)
+		time.Sleep(r.seedRetryInterval)
 	}
 }
 

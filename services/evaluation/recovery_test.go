@@ -12,7 +12,7 @@ import (
 
 func TestIntentRecoveryAppliesCanonicalBeforeProjection(t *testing.T) {
 	_, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	occurred := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	m := Measurement{SchemaVersion: 1, ID: "recover", Kind: "execution", TraceID: runA, ExecutionID: "exec", OccurredAt: occurred, Status: "missing", Missing: []string{"duration_ms/unavailable"}}
 	raw, _ := json.Marshal(m)
@@ -33,7 +33,7 @@ func TestIntentRecoveryAppliesCanonicalBeforeProjection(t *testing.T) {
 
 func TestConflictedIntentIsNeverProjectedOrCompleted(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	hour := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	f.mu.Lock()
 	f.objects[measurementObject("execution", "same")] = []byte(`{"id":"other"}`)
@@ -56,7 +56,7 @@ func TestConflictedIntentIsNeverProjectedOrCompleted(t *testing.T) {
 
 func TestCalculationPendingRetriesDependencyFailure(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	price := Price{Vendor: "v", Model: "m", Effort: "none", Modes: map[string]string{}, From: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Currency: "EUR", UnitTokens: 1000, InputUncached: "1", InputCached: "1", Output: "1"}
 	f.mu.Lock()
 	f.objects[price.Key().objectID()], _ = json.Marshal(price)
@@ -92,7 +92,7 @@ func TestMeasurementHandlerOnlyEnqueuesProjection(t *testing.T) {
 	remoteCalls := 0
 	openobserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { remoteCalls++; http.Error(w, "unexpected", 500) }))
 	defer openobserve.Close()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: openobserve.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	body := `{"schema_version":1,"id":"queued","kind":"execution","trace_id":"run","execution_id":"exec","occurred_at":"2026-11-01T12:00:00Z","status":"missing","missing":["duration_ms/unavailable"]}`

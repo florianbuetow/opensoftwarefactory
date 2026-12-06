@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -43,8 +44,8 @@ func (f *fakeJS) Publish(_ context.Context, subject string, payload []byte, _ ..
 
 func TestPublisherAndStreamHelpers(t *testing.T) {
 	t.Parallel()
-	cfg := StreamConfig("INTEGRATION_EVENTS")
-	if cfg.Name != "INTEGRATION_EVENTS" || len(cfg.Subjects) != 1 || cfg.Subjects[0] != "integrations.>" {
+	cfg := StreamConfig("INTEGRATION_EVENTS", 24*time.Hour)
+	if cfg.Name != "INTEGRATION_EVENTS" || len(cfg.Subjects) != 1 || cfg.Subjects[0] != "integrations.>" || cfg.Duplicates != 24*time.Hour {
 		t.Fatalf("unexpected StreamConfig: %+v", cfg)
 	}
 	if sub := Subject("slack", "slack.eng", "mention"); sub != "integrations.slack.slack_eng.mention" {
@@ -57,7 +58,7 @@ func TestPublisherAndStreamHelpers(t *testing.T) {
 	}
 
 	js := &fakeJS{}
-	if err := EnsureStream(t.Context(), js, "INTEGRATION_EVENTS", slog.New(slog.DiscardHandler)); err != nil {
+	if err := EnsureStream(t.Context(), js, "INTEGRATION_EVENTS", 24*time.Hour, time.Second, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("EnsureStream err=%v", err)
 	}
 	pub := NewPublisher(js)
@@ -95,7 +96,7 @@ func TestPublisherAndStreamHelpers(t *testing.T) {
 	ctxES, cancelStream := context.WithCancel(t.Context())
 	cancelStream()
 	js.streamErr = errors.New("nats starting")
-	if err := EnsureStream(ctxES, js, "INTEGRATION_EVENTS", slog.New(slog.DiscardHandler)); !errors.Is(err, context.Canceled) {
+	if err := EnsureStream(ctxES, js, "INTEGRATION_EVENTS", 24*time.Hour, time.Second, slog.New(slog.DiscardHandler)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from EnsureStream, got %v", err)
 	}
 	if err := (*Publisher)(nil).Publish(t.Context(), &domain.NormalizedEvent{}); err == nil {

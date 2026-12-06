@@ -14,8 +14,8 @@ import (
 
 // seedDefaults stores every regular file below dir at its relative object ID,
 // retrying while the blobstore starts. Missing and empty directories are valid.
-func seedDefaults(ctx context.Context, blobs, dir string, logger *slog.Logger) {
-	deadline := time.Now().Add(2 * time.Minute)
+func seedDefaults(ctx context.Context, blobs, dir string, timeout, retryInterval time.Duration, logger *slog.Logger) {
+	deadline := time.Now().Add(timeout)
 	for {
 		err := seedDirectory(ctx, blobs, dir)
 		if err == nil {
@@ -28,7 +28,7 @@ func seedDefaults(ctx context.Context, blobs, dir string, logger *slog.Logger) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(retryInterval):
 		}
 	}
 }

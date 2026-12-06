@@ -95,6 +95,12 @@ Configuration must never be hardcoded in code. Configuration must always be deri
 
 Why: hardcoded configuration makes it more difficult to debug and reduces transparency. We aim to be explicit with our configuration via config files.
 
+## All timeouts are config-driven
+
+Every timeout, deadline, polling interval, and retry backoff — whether for HTTP servers/clients, storage/checkpoint writes, Temporal activities, commands, or agent turns — must come from a configuration file and never be hardcoded in source code. Services must fail fast on startup if a required timeout is missing or non-positive, with no silent fallback.
+
+Why: hardcoded timeouts hide operational limits, cause unexpected `context deadline exceeded` failures under local load, and make tuning impossible without rebuilding services. Enforced in CI by Semgrep (`go.no-hardcoded-durations` and `go.no-hardcoded-operational-limits`).
+
 ## Factory configuration is mapped to the host filesystem
 
 All configuration files of the factory are mapped to the host filesystem for direct inspection rather than hidden inside ephemeral container volumes.
@@ -152,6 +158,7 @@ Why: keeping one canonical internal unit (seconds) avoids unit mismatches across
 - Workflow run operations use key-based lookups. See "Workflow run operations use key-based lookups".
 - Never write partial data. See "Never write partial data".
 - Configuration is never hardcoded. See "Configuration is never hardcoded".
+- All timeouts are config-driven. See "All timeouts are config-driven".
 - Factory configuration is mapped to the host filesystem. See "Factory configuration is mapped to the host filesystem".
 - Evaluation judges are normal workflows. See "Evaluation judges are normal workflows".
 - Usage records are immutable; costs are derived. See "Usage records are immutable; costs are derived".

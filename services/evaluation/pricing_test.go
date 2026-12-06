@@ -32,7 +32,7 @@ func (f *fixture) objectCopy(id string) []byte {
 
 func TestLegacyPriceIsRefusedUntilMigrated(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	legacy := pricePrefix + "/0b6f6c1e-2d4f-4a57-9a43-5c1d2a8e7f10.json"
 	f.mu.Lock()
 	f.objects[legacy] = []byte(`{"id":"0b6f6c1e-2d4f-4a57-9a43-5c1d2a8e7f10","vendor":"v","model":"m","effort":"e","modes":{"tier":"batch"},"from":"2026-01-01T00:00:00Z","to":null,"currency":"EUR","unit_tokens":1,"input_uncached":"1","input_cached":"0","output":"0"}`)
@@ -60,7 +60,7 @@ func TestLegacyPriceIsRefusedUntilMigrated(t *testing.T) {
 
 func TestLegacyConversionIsRefusedUntilMigrated(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	legacy := conversionPrefix + "/usd-eur.json"
 	f.mu.Lock()
 	f.objects[legacy] = []byte(`{"id":"usd-eur","from_currency":"USD","to_currency":"EUR","rate":"0.92"}`)
@@ -88,7 +88,7 @@ func TestLegacyConversionIsRefusedUntilMigrated(t *testing.T) {
 
 func TestMalformedStoredPricingIsDependencyError(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	f.mu.Lock()
 	f.objects[pricePrefix+"/bad.json"] = []byte(`{bad`)
 	f.mu.Unlock()
@@ -118,7 +118,7 @@ func TestMalformedStoredPricingIsDependencyError(t *testing.T) {
 
 func TestPriceAndConversionCRUDAndValidation(t *testing.T) {
 	f, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 
@@ -367,7 +367,7 @@ func TestPriceAndConversionCRUDAndValidation(t *testing.T) {
 
 func TestSeedPricesNeverOverwritesAndValidatesDefaultFile(t *testing.T) {
 	_, blob, orch := newFixture(t)
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 

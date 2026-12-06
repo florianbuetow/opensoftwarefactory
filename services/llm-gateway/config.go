@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -41,9 +42,66 @@ type transportConfig struct {
 	DisableCompression  *bool `yaml:"disable_compression"`
 }
 
+type serverConfig struct {
+	ReadHeaderTimeoutSeconds *int `yaml:"read_header_timeout_seconds"`
+	IdleTimeoutSeconds       *int `yaml:"idle_timeout_seconds"`
+	ShutdownTimeoutSeconds   *int `yaml:"shutdown_timeout_seconds"`
+}
+
+type resolvedServerConfig struct {
+	readHeaderTimeout time.Duration
+	idleTimeout       time.Duration
+	shutdownTimeout   time.Duration
+}
+
+type timeoutsConfig struct {
+	EvidenceClientSeconds        *int `yaml:"evidence_client_seconds"`
+	ModelListSeconds             *int `yaml:"model_list_seconds"`
+	DiscoverySeconds             *int `yaml:"discovery_seconds"`
+	SelectionWaitSeconds         *int `yaml:"selection_wait_seconds"`
+	SelectionPollIntervalSeconds *int `yaml:"selection_poll_interval_seconds"`
+	StartupReplaySeconds         *int `yaml:"startup_replay_seconds"`
+	UsageDeliverySeconds         *int `yaml:"usage_delivery_seconds"`
+	UsageReplayIntervalSeconds   *int `yaml:"usage_replay_interval_seconds"`
+	UsageReplaySeconds           *int `yaml:"usage_replay_seconds"`
+}
+
+type resolvedTimeouts struct {
+	evidenceClient        time.Duration
+	modelList             time.Duration
+	discovery             time.Duration
+	selectionWait         time.Duration
+	selectionPollInterval time.Duration
+	startupReplay         time.Duration
+	usageDelivery         time.Duration
+	usageReplayInterval   time.Duration
+	usageReplay           time.Duration
+}
+
+type limitsConfig struct {
+	MaxRequestBodyBytes      *int64 `yaml:"max_request_body_bytes"`
+	MaxListResponseBytes     *int64 `yaml:"max_list_response_bytes"`
+	MaxProviderResponseBytes *int64 `yaml:"max_provider_response_bytes"`
+	MaxEvidenceResponseBytes *int64 `yaml:"max_evidence_response_bytes"`
+	MaxDrainBytes            *int64 `yaml:"max_drain_bytes"`
+	MaxErrorSnippetBytes     *int64 `yaml:"max_error_snippet_bytes"`
+}
+
+type resolvedLimits struct {
+	maxRequestBodyBytes      int64
+	maxListResponseBytes     int64
+	maxProviderResponseBytes int64
+	maxEvidenceResponseBytes int64
+	maxDrainBytes            int64
+	maxErrorSnippetBytes     int64
+}
+
 // Config is the gateway configuration file.
 type Config struct {
 	Transport        transportConfig `yaml:"transport"`
+	Server           serverConfig    `yaml:"server"`
+	Timeouts         timeoutsConfig  `yaml:"timeouts"`
+	Limits           limitsConfig    `yaml:"limits"`
 	UsageReplayLimit *int            `yaml:"usage_replay_limit"`
 	Providers        []Provider      `yaml:"providers"`
 	LogLevel         string          `yaml:"log_level"`
@@ -88,6 +146,18 @@ func loadConfig(path string) (_ Config, err error) {
 		return c, err
 	}
 	if _, err = c.Telemetry.GetBatchSize(); err != nil {
+		return c, err
+	}
+	if _, err = c.Telemetry.GetShutdownTimeout(); err != nil {
+		return c, err
+	}
+	if _, err = c.resolveServer(); err != nil {
+		return c, err
+	}
+	if _, err = c.resolveTimeouts(); err != nil {
+		return c, err
+	}
+	if _, err = c.resolveLimits(); err != nil {
 		return c, err
 	}
 	_, err = routes(&c)
@@ -163,6 +233,91 @@ func positiveInt(key string, value *int) (int, error) {
 		return 0, fmt.Errorf("%s must be positive", key)
 	}
 	return n, err
+}
+
+func positiveInt64(key string, value *int64) (int64, error) {
+	n, err := requiredValue(key, value)
+	if err == nil && n <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return n, err
+}
+
+func positiveSeconds(key string, value *int) (time.Duration, error) {
+	n, err := positiveInt(key, value)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
+func (c *Config) resolveServer() (resolvedServerConfig, error) {
+	readHeader, err := positiveSeconds("server.read_header_timeout_seconds", c.Server.ReadHeaderTimeoutSeconds)
+	if err != nil {
+		return resolvedServerConfig{}, err
+	}
+	idle, err := positiveSeconds("server.idle_timeout_seconds", c.Server.IdleTimeoutSeconds)
+	if err != nil {
+		return resolvedServerConfig{}, err
+	}
+	shutdown, err := positiveSeconds("server.shutdown_timeout_seconds", c.Server.ShutdownTimeoutSeconds)
+	if err != nil {
+		return resolvedServerConfig{}, err
+	}
+	return resolvedServerConfig{
+		readHeaderTimeout: readHeader,
+		idleTimeout:       idle,
+		shutdownTimeout:   shutdown,
+	}, nil
+}
+
+func (c *Config) resolveTimeouts() (resolvedTimeouts, error) {
+	var out resolvedTimeouts
+	for _, spec := range []struct {
+		ptr *int
+		dst *time.Duration
+		key string
+	}{
+		{c.Timeouts.EvidenceClientSeconds, &out.evidenceClient, "timeouts.evidence_client_seconds"},
+		{c.Timeouts.ModelListSeconds, &out.modelList, "timeouts.model_list_seconds"},
+		{c.Timeouts.DiscoverySeconds, &out.discovery, "timeouts.discovery_seconds"},
+		{c.Timeouts.SelectionWaitSeconds, &out.selectionWait, "timeouts.selection_wait_seconds"},
+		{c.Timeouts.SelectionPollIntervalSeconds, &out.selectionPollInterval, "timeouts.selection_poll_interval_seconds"},
+		{c.Timeouts.StartupReplaySeconds, &out.startupReplay, "timeouts.startup_replay_seconds"},
+		{c.Timeouts.UsageDeliverySeconds, &out.usageDelivery, "timeouts.usage_delivery_seconds"},
+		{c.Timeouts.UsageReplayIntervalSeconds, &out.usageReplayInterval, "timeouts.usage_replay_interval_seconds"},
+		{c.Timeouts.UsageReplaySeconds, &out.usageReplay, "timeouts.usage_replay_seconds"},
+	} {
+		d, err := positiveSeconds(spec.key, spec.ptr)
+		if err != nil {
+			return resolvedTimeouts{}, err
+		}
+		*spec.dst = d
+	}
+	return out, nil
+}
+
+func (c *Config) resolveLimits() (resolvedLimits, error) {
+	var out resolvedLimits
+	for _, spec := range []struct {
+		ptr *int64
+		dst *int64
+		key string
+	}{
+		{c.Limits.MaxRequestBodyBytes, &out.maxRequestBodyBytes, "limits.max_request_body_bytes"},
+		{c.Limits.MaxListResponseBytes, &out.maxListResponseBytes, "limits.max_list_response_bytes"},
+		{c.Limits.MaxProviderResponseBytes, &out.maxProviderResponseBytes, "limits.max_provider_response_bytes"},
+		{c.Limits.MaxEvidenceResponseBytes, &out.maxEvidenceResponseBytes, "limits.max_evidence_response_bytes"},
+		{c.Limits.MaxDrainBytes, &out.maxDrainBytes, "limits.max_drain_bytes"},
+		{c.Limits.MaxErrorSnippetBytes, &out.maxErrorSnippetBytes, "limits.max_error_snippet_bytes"},
+	} {
+		v, err := positiveInt64(spec.key, spec.ptr)
+		if err != nil {
+			return resolvedLimits{}, err
+		}
+		*spec.dst = v
+	}
+	return out, nil
 }
 
 // GetUsageReplayLimit returns the configured usage replay batch limit.

@@ -122,7 +122,7 @@ func (s *service) callPod(ctx context.Context, id string, server podServer, meth
 	defer func() { err = closeAfter(err, resp.Body) }()
 	var response io.Reader = resp.Body
 	if path != skillScriptPath {
-		response = io.LimitReader(response, 64<<20)
+		response = io.LimitReader(response, s.cfg.devPodMaxResponseBytes)
 	}
 	data, err = io.ReadAll(response)
 	return resp.StatusCode, data, err
@@ -130,7 +130,7 @@ func (s *service) callPod(ctx context.Context, id string, server podServer, meth
 
 // op runs one operation of the tool server in the work container.
 func (s *service) op(ctx context.Context, id, name string, args any) (json.RawMessage, error) {
-	return s.opWithin(ctx, id, name, args, 11*time.Minute)
+	return s.opWithin(ctx, id, name, args, s.cfg.devPodOpTimeout)
 }
 
 func (s *service) opWithin(ctx context.Context, id, name string, args any, limit time.Duration) (json.RawMessage, error) {
@@ -184,7 +184,7 @@ func (s *service) runCommand(ctx context.Context, id, command string, timeoutSec
 // helper calls git-helper, the only container that holds the repository's credential.
 func (s *service) helper(ctx context.Context, id, path string, in any) (helperResult, error) {
 	var out helperResult
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.devPodHelperTimeout)
 	defer cancel()
 	status, data, err := s.callPod(ctx, id, helperServer, http.MethodPost, path, in)
 	if err != nil {
@@ -235,7 +235,7 @@ func (s *service) execPod(w http.ResponseWriter, r *http.Request) {
 		Command        string `json:"command"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
 	}
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

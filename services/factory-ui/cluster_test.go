@@ -48,7 +48,16 @@ func fakeCluster(t *testing.T) (proxy *clusterProxy, got chan kubeRequest) {
 			t.Fatal(err)
 		}
 	}
-	return &clusterProxy{apiBase: api.URL, dir: dir, logger: slog.New(slog.DiscardHandler)}, got
+	limits := testSearchLimits()
+	return &clusterProxy{
+		apiBase:             api.URL,
+		dir:                 dir,
+		logger:              slog.New(slog.DiscardHandler),
+		timeout:             limits.clusterTimeout,
+		tlsHandshakeTimeout: limits.clusterTLSHandshakeTimeout,
+		maxIdleConnsPerHost: limits.clusterMaxIdleConnsPerHost,
+		maxErrorBytes:       limits.clusterMaxErrorBytes,
+	}, got
 }
 
 func clusterUI(t *testing.T, c *clusterProxy) http.Handler {
@@ -273,7 +282,16 @@ func TestClusterServiceAccountAndUpstreamErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c2 := &clusterProxy{apiBase: api.URL, dir: dir2, logger: slog.New(slog.DiscardHandler)}
+	limits := testSearchLimits()
+	c2 := &clusterProxy{
+		apiBase:             api.URL,
+		dir:                 dir2,
+		logger:              slog.New(slog.DiscardHandler),
+		timeout:             limits.clusterTimeout,
+		tlsHandshakeTimeout: limits.clusterTLSHandshakeTimeout,
+		maxIdleConnsPerHost: limits.clusterMaxIdleConnsPerHost,
+		maxErrorBytes:       limits.clusterMaxErrorBytes,
+	}
 	h := clusterUI(t, c2)
 
 	mode = "plain-500"

@@ -276,6 +276,12 @@ func testOperationalLimits() pipeline.OperationalLimits {
 		DefaultCommandTimeout: 2 * time.Minute,
 		MaxCommandTimeout:     10 * time.Minute,
 		MaxGroupLabel:         80,
+		DefaultStepTimeout:    10 * time.Minute,
+		ActivityTimeout:       time.Minute,
+		ActivityMaxAttempts:   3,
+		ActivityTimeoutBuffer: time.Minute,
+		HeartbeatTimeout:      30 * time.Second,
+		TeamTurnMaxAttempts:   1,
 	}
 }
 
@@ -287,6 +293,7 @@ func testTeamCommsSettings() teamCommsSettings {
 		DefaultPullLimit:  10,
 		MaxPullLimit:      100,
 		PullBatchSize:     64,
+		AckWait:           30 * time.Second,
 	}
 }
 
@@ -294,7 +301,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *fakeRunner, *memStore, *wor
 	t.Helper()
 	workflows := storeWorkflows(t, sampleConfig)
 	runner, store := &fakeRunner{}, newMemStore()
-	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits(), commsConfig: testTeamCommsSettings()}
+	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, sqldbTimeout: 5 * time.Second, registryTimeout: 10 * time.Second, limits: testOperationalLimits(), commsConfig: testTeamCommsSettings()}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv, runner, store, workflows

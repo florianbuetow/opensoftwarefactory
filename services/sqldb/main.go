@@ -128,7 +128,7 @@ func run() (err error) {
 	s := &service{
 		db:     db,
 		blobs:  strings.TrimRight(blobstoreURL, "/"),
-		http:   &http.Client{Timeout: 30 * time.Second},
+		http:   &http.Client{Timeout: c.Backfill.HTTPTimeout},
 		log:    log,
 		config: c,
 	}
@@ -143,8 +143,8 @@ func run() (err error) {
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           s.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: c.Server.ReadHeaderTimeout,
+		IdleTimeout:       c.Server.IdleTimeout,
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -157,7 +157,7 @@ func run() (err error) {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), c.Server.ShutdownTimeout)
 		defer cancel()
 		return srv.Shutdown(drain)
 	}
@@ -189,7 +189,7 @@ func (s *service) putRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var row RunRow
-	if err := decodeJSON(r, &row); err != nil {
+	if err := s.decodeJSON(r, &row); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -302,7 +302,7 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var m MeasurementRow
-	if err := decodeJSON(r, &m); err != nil {
+	if err := s.decodeJSON(r, &m); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -461,7 +461,7 @@ func (s *service) putCost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c CostRow
-	if err := decodeJSON(r, &c); err != nil {
+	if err := s.decodeJSON(r, &c); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -492,7 +492,7 @@ func (s *service) upsertCost(ctx context.Context, c *CostRow) error {
 
 func (s *service) putConversion(w http.ResponseWriter, r *http.Request) {
 	var c ConversionRow
-	if err := decodeJSON(r, &c); err != nil {
+	if err := s.decodeJSON(r, &c); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -540,9 +540,9 @@ func normalizeRFC3339(raw string) string {
 	return raw
 }
 
-func decodeJSON(r *http.Request, dst any) (err error) {
+func (s *service) decodeJSON(r *http.Request, dst any) (err error) {
 	defer func() { err = closeAfter(err, r.Body) }()
-	return json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(dst)
+	return json.NewDecoder(io.LimitReader(r.Body, s.config.Server.MaxBodyBytes)).Decode(dst)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

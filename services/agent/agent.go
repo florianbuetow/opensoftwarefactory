@@ -530,7 +530,7 @@ func validName(name string) bool {
 	return true
 }
 
-func startHeartbeat(ctx context.Context, note string) func() {
+func startHeartbeat(ctx context.Context, note string, interval time.Duration) func() {
 	if !activity.IsActivity(ctx) {
 		return func() {}
 	}
@@ -538,7 +538,7 @@ func startHeartbeat(ctx context.Context, note string) func() {
 	var once sync.Once
 	activity.RecordHeartbeat(ctx, note)
 	go func() {
-		t := time.NewTicker(5 * time.Second)
+		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
 			select {
@@ -604,7 +604,7 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	if req == nil {
 		return StepResult{}, temporal.NewNonRetryableApplicationError("step request is missing", "InvalidStepRequest", nil)
 	}
-	stopHB := startHeartbeat(ctx, "running")
+	stopHB := startHeartbeat(ctx, "running", s.Settings.HeartbeatInterval)
 	defer stopHB()
 	executionID := req.ExecutionID
 	if activity.IsActivity(ctx) {
@@ -1239,7 +1239,7 @@ func (s *Service) toolGatewayNamespaces(ctx context.Context) (namespaces map[str
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, s.Settings.MaxToolGatewayErrorBytes))
 		if readErr != nil {
 			return nil, fmt.Errorf("listing tool gateway namespaces: HTTP %d (reading body: %w)", resp.StatusCode, readErr)
 		}
@@ -1308,6 +1308,8 @@ func (s *Service) discoverTools(ctx context.Context, selected []string) (tools [
 			http:                  s.HTTP,
 			maxResponseBytes:      s.Settings.MaxMCPResponseBytes,
 			maxSkillResponseBytes: s.Settings.MaxSkillResponseBytes,
+			maxErrorBytes:         s.Settings.MaxMCPErrorBytes,
+			cleanupTimeout:        s.Settings.MCPCleanupTimeout,
 		}
 		clients = append(clients, client)
 		if connectErr := client.connect(ctx); connectErr != nil {

@@ -50,7 +50,7 @@ func run() error {
 		return fmt.Errorf("initializing telemetry: %w", err)
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), settings.TelemetryShutdownTimeout)
 		defer cancel()
 		if shutdownErr := shutdownTelemetry(ctx); shutdownErr != nil {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
@@ -73,7 +73,7 @@ func run() error {
 	tracedHTTP := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	svc := &Service{
 		Settings:          settings,
-		Store:             HTTPStore{BaseURL: blobURL, Client: tracedHTTP},
+		Store:             HTTPStore{BaseURL: blobURL, Client: tracedHTTP, MaxListBytes: settings.MaxBlobListBytes},
 		RegistryURL:       registryURL,
 		PolicyRegistryURL: policyRegistryURL,
 		SkillRegistryURL:  skillRegistryURL,
@@ -86,7 +86,7 @@ func run() error {
 	}
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()
-	replayCtx, replayCancel := context.WithTimeout(serviceCtx, 20*time.Second)
+	replayCtx, replayCancel := context.WithTimeout(serviceCtx, settings.ExtractionReplayTimeout)
 	if reconcileErr := svc.reconcileExtractionIntents(replayCtx, 100); reconcileErr != nil {
 		logger.Warn("judge extraction reconciliation incomplete", "error", reconcileErr)
 	}
@@ -99,7 +99,7 @@ func run() error {
 	replayCancel()
 	go svc.replayExtractionLoop(serviceCtx)
 	// The chat API serves interactive sessions next to the worker and stops with it.
-	chatServer := &http.Server{Addr: chatAddr, Handler: otelhttp.NewHandler(svc.routes(), "agent.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	chatServer := &http.Server{Addr: chatAddr, Handler: otelhttp.NewHandler(svc.routes(), "agent.http"), ReadHeaderTimeout: settings.HTTPReadHeaderTimeout, IdleTimeout: settings.HTTPIdleTimeout}
 	stop := make(chan interface{}, 2)
 	chatFailed := make(chan error, 1)
 	go func() {
@@ -110,13 +110,13 @@ func run() error {
 		}
 	}()
 	defer func() {
-		drain, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), settings.HTTPShutdownTimeout)
 		defer cancel()
 		if shutdownErr := chatServer.Shutdown(drain); shutdownErr != nil {
 			logger.Warn("chat server shutdown failed", "error", shutdownErr)
 		}
 	}()
-	c, err := dial()
+	c, err := dial(settings.TemporalDialTimeout, settings.TemporalDialRetryInterval)
 	if err != nil {
 		return fmt.Errorf("connecting to temporal: %w", err)
 	}
@@ -137,8 +137,8 @@ func run() error {
 	}
 }
 
-// dial connects to Temporal, retrying for up to two minutes while it starts.
-func dial() (client.Client, error) {
+// dial connects to Temporal, retrying until timeout while it starts.
+func dial(timeout, retryInterval time.Duration) (client.Client, error) {
 	hostPort, err := requiredEnv("TEMPORAL_ADDRESS")
 	if err != nil {
 		return nil, err
@@ -156,13 +156,13 @@ func dial() (client.Client, error) {
 		Namespace:    namespace,
 		Interceptors: []interceptor.ClientInterceptor{tracing},
 	}
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(timeout)
 	for {
 		c, err := client.Dial(opts)
 		if err == nil || time.Now().After(deadline) {
 			return c, err
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(retryInterval)
 	}
 }
 

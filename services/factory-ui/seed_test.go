@@ -118,7 +118,7 @@ func TestSeedDefaultsSucceedsAndCancelsOnRetry(t *testing.T) {
 	store, server := newSeedStore(t, map[string]string{})
 	defer server.Close()
 
-	seedDefaults(context.Background(), server.URL, dir, slog.New(slog.DiscardHandler))
+	seedDefaults(context.Background(), server.URL, dir, 2*time.Minute, 2*time.Second, slog.New(slog.DiscardHandler))
 	store.mu.Lock()
 	got := store.objects["ok.md"]
 	store.mu.Unlock()
@@ -133,7 +133,7 @@ func TestSeedDefaultsSucceedsAndCancelsOnRetry(t *testing.T) {
 	defer badServer.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	seedDefaults(ctx, badServer.URL, dir, slog.New(slog.DiscardHandler))
+	seedDefaults(ctx, badServer.URL, dir, 2*time.Minute, 2*time.Second, slog.New(slog.DiscardHandler))
 }
 
 func TestEnsureObjectAndSeedDirectoryErrors(t *testing.T) {

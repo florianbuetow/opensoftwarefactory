@@ -69,7 +69,7 @@ func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Defini
 		InputArtifact: record.InputArtifact, Agents: map[string]any{},
 	}
 	// A registry that does not answer must not hold up the start of the run for long.
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, s.registryTimeout)
 	defer cancel()
 	nested := pipeline.NestedDefinitions(c.Workflows, def)
 	for i := range nested {

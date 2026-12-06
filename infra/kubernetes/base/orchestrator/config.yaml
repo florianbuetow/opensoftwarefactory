@@ -2,8 +2,26 @@ metadata:
   schema_version: 1
 http:
   max_body_bytes: 67108864
+  read_header_timeout: 10
+  idle_timeout: 60
+  shutdown_timeout: 10
+  telemetry_shutdown_timeout: 5
+  sqldb_timeout: 5
+  registry_timeout: 10
+  store_retry_interval: 2
+temporal:
+  dial_timeout: 120
+  dial_retry_interval: 2
+  describe_timeout: 5
+events:
+  poll_interval: 5
+  stream_setup_timeout: 10
 recalculation:
   batch_size: 100
+  batch_timeout: 60
+  retry_initial_interval: 1
+  retry_max_interval: 60
+  retry_sleep: 5
 pipeline:
   default_max_turns: 40
   max_depth: 8
@@ -15,6 +33,12 @@ pipeline:
   default_command_timeout: 600
   max_command_timeout: 600
   max_group_label: 80
+  default_step_timeout: 600
+  activity_timeout: 60
+  activity_max_attempts: 3
+  activity_timeout_buffer: 60
+  heartbeat_timeout: 30
+  team_turn_max_attempts: 1
 scheduler:
   tick_interval: 10
   due_grace_window: 60
@@ -23,6 +47,7 @@ intake:
   tick_interval: 1
   ack_wait_seconds: 30
   fetch_batch_size: 32
+  fetch_max_wait_ms: 100
 team_comms:
   max_age: 604800
   max_msgs_per_subject: 10000
@@ -30,3 +55,4 @@ team_comms:
   default_pull_limit: 10
   max_pull_limit: 100
   pull_batch_size: 64
+  ack_wait_seconds: 30

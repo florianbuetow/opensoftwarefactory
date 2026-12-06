@@ -42,7 +42,7 @@ type skillScriptResult struct {
 
 func (s *service) skillTool(w http.ResponseWriter, r *http.Request) {
 	var in skillToolInput
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -188,7 +188,7 @@ func (s *service) skillFiles(ctx context.Context, skill, version string) (files 
 		return nil, fmt.Errorf("refused: skill %q version %s does not exist. Fix the agent to use a stored skill version", skill, version)
 	}
 	if resp.StatusCode != http.StatusOK {
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 2000))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, s.cfg.skillErrorMaxBytes))
 		if readErr != nil {
 			return nil, fmt.Errorf("refused: skill %q version %s could not be read from the skill registry: %s (and reading body failed: %v). Try again", skill, version, resp.Status, readErr)
 		}

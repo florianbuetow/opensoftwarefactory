@@ -1,2 +1,10 @@
 max_body_bytes: 16777216
 max_name_depth: 4
+read_header_timeout_seconds: 10
+idle_timeout_seconds: 60
+shutdown_timeout_seconds: 10
+telemetry_shutdown_timeout_seconds: 5
+seed_timeout_seconds: 120
+seed_retry_interval_seconds: 2
+status_fetch_timeout_seconds: 5
+status_fetch_max_bytes: 1048576

@@ -50,7 +50,7 @@ func serverWith(t *testing.T, config string, agents func(context.Context, string
 	t.Helper()
 	workflows := storeWorkflows(t, config)
 	runner, store := &fakeRunner{}, newMemStore()
-	s := &server{workflows: workflows, blobs: store, runner: runner, comms: pipeline.NewMemComms(), commsConfig: testTeamCommsSettings(), agents: agents, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
+	s := &server{workflows: workflows, blobs: store, runner: runner, comms: pipeline.NewMemComms(), commsConfig: testTeamCommsSettings(), agents: agents, logger: slog.New(slog.DiscardHandler), maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, sqldbTimeout: 5 * time.Second, registryTimeout: 10 * time.Second, limits: testOperationalLimits()}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv, runner, store, workflows

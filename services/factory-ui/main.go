@@ -116,7 +116,15 @@ func run() error {
 		connectors:   connectorsURL,
 		integrations: integrationsURL,
 		gitHost:      gitHostURL,
-		cluster:      &clusterProxy{apiBase: inClusterAPI(), dir: serviceAccountDir, logger: logger},
+		cluster: &clusterProxy{
+			apiBase:             inClusterAPI(),
+			dir:                 serviceAccountDir,
+			logger:              logger,
+			timeout:             config.clusterTimeout,
+			tlsHandshakeTimeout: config.clusterTLSHandshakeTimeout,
+			maxIdleConnsPerHost: config.clusterMaxIdleConnsPerHost,
+			maxErrorBytes:       config.clusterMaxErrorBytes,
+		},
 		observability: loadObservability(config, validateObservabilityURL(observabilityURL),
 			observabilityConfig,
 			validateObservabilityURL(logCollectorURL),
@@ -126,10 +134,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: config.httpReadHeaderTimeout, IdleTimeout: config.httpIdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go seedDefaults(ctx, blobsURL, seedDir, logger)
+	go seedDefaults(ctx, blobsURL, seedDir, config.seedTimeout, config.seedRetryInterval, logger)
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("factory-ui listening", "address", server.Addr)
@@ -141,7 +149,7 @@ func run() error {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), config.httpShutdownTimeout)
 		defer cancel()
 		return server.Shutdown(drain)
 	}

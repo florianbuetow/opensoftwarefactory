@@ -17,8 +17,9 @@ const configPrefix = "mcp-gateway/"
 var configFiles = []string{"mcpconfig.json", "allowlist.json", "denylist.json"}
 
 type blobStore struct {
-	client *http.Client
-	base   string
+	client       *http.Client
+	base         string
+	maxBodyBytes int64
 }
 
 // closeAfter closes c and adds a close failure to err.
@@ -54,7 +55,7 @@ func (s blobStore) request(ctx context.Context, method, path string, data []byte
 	if res.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("blobstore %s %s: HTTP %d", method, path, res.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	return io.ReadAll(io.LimitReader(res.Body, s.maxBodyBytes))
 }
 
 var errMissing = fmt.Errorf("not found")

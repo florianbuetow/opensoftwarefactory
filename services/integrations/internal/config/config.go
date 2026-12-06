@@ -15,70 +15,86 @@ import (
 )
 
 type rawConfig struct {
-	ListenAddr                 *string `yaml:"listen_addr"`
-	BlobstoreURL               *string `yaml:"blobstore_url"`
-	NATSURL                    *string `yaml:"nats_url"`
-	IntegrationStream          *string `yaml:"integration_stream"`
-	KubeAPIURL                 *string `yaml:"kube_api_url"`
-	KubeTokenFile              *string `yaml:"kube_token_file"`
-	PodNamespace               *string `yaml:"pod_namespace"`
-	LinearMCPURL               *string `yaml:"linear_mcp_url"`
-	LinearAPIURL               *string `yaml:"linear_api_url"`
-	AtlassianMCPURL            *string `yaml:"atlassian_mcp_url"`
-	SlackMCPURL                *string `yaml:"slack_mcp_url"`
-	SlackAPIURL                *string `yaml:"slack_api_url"`
-	DiscordAPIURL              *string `yaml:"discord_api_url"`
-	DiscordGatewayURL          *string `yaml:"discord_gateway_url"`
-	TelegramAPIURL             *string `yaml:"telegram_api_url"`
-	TwitchAPIURL               *string `yaml:"twitch_api_url"`
-	TwitchTokenURL             *string `yaml:"twitch_token_url"`
-	TwitchEventSubURL          *string `yaml:"twitch_eventsub_url"`
-	MentionHandle              *string `yaml:"mention_handle"`
-	APITimeoutSeconds          *int    `yaml:"api_timeout_seconds"`
-	MaxBodyBytes               *int64  `yaml:"max_body_bytes"`
-	MaxResponseBytes           *int64  `yaml:"max_response_bytes"`
-	MaxMCPBodyBytes            *int64  `yaml:"max_mcp_body_bytes"`
-	MaxWebhookBodyBytes        *int64  `yaml:"max_webhook_body_bytes"`
-	DefaultPollIntervalSeconds *int    `yaml:"default_poll_interval_seconds"`
-	SyncLookbackSeconds        *int    `yaml:"sync_lookback_seconds"`
-	ReconnectBaseSeconds       *int    `yaml:"reconnect_base_seconds"`
-	ReconnectMaxSeconds        *int    `yaml:"reconnect_max_seconds"`
-	TokenRefreshSkewSeconds    *int    `yaml:"token_refresh_skew_seconds"`
-	DefaultCooldownSeconds     *int    `yaml:"default_cooldown_seconds"`
+	ListenAddr                      *string `yaml:"listen_addr"`
+	BlobstoreURL                    *string `yaml:"blobstore_url"`
+	NATSURL                         *string `yaml:"nats_url"`
+	IntegrationStream               *string `yaml:"integration_stream"`
+	KubeAPIURL                      *string `yaml:"kube_api_url"`
+	KubeTokenFile                   *string `yaml:"kube_token_file"`
+	PodNamespace                    *string `yaml:"pod_namespace"`
+	LinearMCPURL                    *string `yaml:"linear_mcp_url"`
+	LinearAPIURL                    *string `yaml:"linear_api_url"`
+	AtlassianMCPURL                 *string `yaml:"atlassian_mcp_url"`
+	SlackMCPURL                     *string `yaml:"slack_mcp_url"`
+	SlackAPIURL                     *string `yaml:"slack_api_url"`
+	DiscordAPIURL                   *string `yaml:"discord_api_url"`
+	DiscordGatewayURL               *string `yaml:"discord_gateway_url"`
+	TelegramAPIURL                  *string `yaml:"telegram_api_url"`
+	TwitchAPIURL                    *string `yaml:"twitch_api_url"`
+	TwitchTokenURL                  *string `yaml:"twitch_token_url"`
+	TwitchEventSubURL               *string `yaml:"twitch_eventsub_url"`
+	MentionHandle                   *string `yaml:"mention_handle"`
+	APITimeoutSeconds               *int    `yaml:"api_timeout_seconds"`
+	MaxBodyBytes                    *int64  `yaml:"max_body_bytes"`
+	MaxResponseBytes                *int64  `yaml:"max_response_bytes"`
+	MaxMCPBodyBytes                 *int64  `yaml:"max_mcp_body_bytes"`
+	MaxWebhookBodyBytes             *int64  `yaml:"max_webhook_body_bytes"`
+	DefaultPollIntervalSeconds      *int    `yaml:"default_poll_interval_seconds"`
+	SyncLookbackSeconds             *int    `yaml:"sync_lookback_seconds"`
+	ReconnectBaseSeconds            *int    `yaml:"reconnect_base_seconds"`
+	ReconnectMaxSeconds             *int    `yaml:"reconnect_max_seconds"`
+	TokenRefreshSkewSeconds         *int    `yaml:"token_refresh_skew_seconds"`
+	DefaultCooldownSeconds          *int    `yaml:"default_cooldown_seconds"`
+	ReadHeaderTimeoutSeconds        *int    `yaml:"read_header_timeout_seconds"`
+	ShutdownTimeoutSeconds          *int    `yaml:"shutdown_timeout_seconds"`
+	TelemetryShutdownTimeoutSeconds *int    `yaml:"telemetry_shutdown_timeout_seconds"`
+	KubeTimeoutSeconds              *int    `yaml:"kube_timeout_seconds"`
+	MaxBlobBytes                    *int64  `yaml:"max_blob_bytes"`
+	StreamDuplicatesSeconds         *int    `yaml:"stream_duplicates_seconds"`
+	StreamProvisionRetrySeconds     *int    `yaml:"stream_provision_retry_seconds"`
+	SlackWebhookSkewSeconds         *int    `yaml:"slack_webhook_skew_seconds"`
 }
 
 // Config holds the validated runtime settings loaded strictly from YAML.
 type Config struct {
-	ListenAddr          string
-	BlobstoreURL        string
-	NATSURL             string
-	IntegrationStream   string
-	KubeAPIURL          string
-	KubeTokenFile       string
-	PodNamespace        string
-	LinearMCPURL        string
-	LinearAPIURL        string
-	AtlassianMCPURL     string
-	SlackMCPURL         string
-	SlackAPIURL         string
-	DiscordAPIURL       string
-	DiscordGatewayURL   string
-	TelegramAPIURL      string
-	TwitchAPIURL        string
-	TwitchTokenURL      string
-	TwitchEventSubURL   string
-	MentionHandle       string
-	APITimeout          time.Duration
-	MaxBodyBytes        int64
-	MaxResponseBytes    int64
-	MaxMCPBodyBytes     int64
-	MaxWebhookBodyBytes int64
-	DefaultPollInterval time.Duration
-	SyncLookback        time.Duration
-	ReconnectBase       time.Duration
-	ReconnectMax        time.Duration
-	TokenRefreshSkew    time.Duration
-	DefaultCooldown     time.Duration
+	ListenAddr               string
+	BlobstoreURL             string
+	NATSURL                  string
+	IntegrationStream        string
+	KubeAPIURL               string
+	KubeTokenFile            string
+	PodNamespace             string
+	LinearMCPURL             string
+	LinearAPIURL             string
+	AtlassianMCPURL          string
+	SlackMCPURL              string
+	SlackAPIURL              string
+	DiscordAPIURL            string
+	DiscordGatewayURL        string
+	TelegramAPIURL           string
+	TwitchAPIURL             string
+	TwitchTokenURL           string
+	TwitchEventSubURL        string
+	MentionHandle            string
+	APITimeout               time.Duration
+	MaxBodyBytes             int64
+	MaxResponseBytes         int64
+	MaxMCPBodyBytes          int64
+	MaxWebhookBodyBytes      int64
+	DefaultPollInterval      time.Duration
+	SyncLookback             time.Duration
+	ReconnectBase            time.Duration
+	ReconnectMax             time.Duration
+	TokenRefreshSkew         time.Duration
+	DefaultCooldown          time.Duration
+	ReadHeaderTimeout        time.Duration
+	ShutdownTimeout          time.Duration
+	TelemetryShutdownTimeout time.Duration
+	KubeTimeout              time.Duration
+	MaxBlobBytes             int64
+	StreamDuplicates         time.Duration
+	StreamProvisionRetry     time.Duration
+	SlackWebhookSkew         time.Duration
 }
 
 // Load reads and strictly validates the YAML file at path.
@@ -177,6 +193,13 @@ func (r *rawConfig) resolve() (Config, error) {
 		{&cfg.ReconnectMax, r.ReconnectMaxSeconds, "reconnect_max_seconds"},
 		{&cfg.TokenRefreshSkew, r.TokenRefreshSkewSeconds, "token_refresh_skew_seconds"},
 		{&cfg.DefaultCooldown, r.DefaultCooldownSeconds, "default_cooldown_seconds"},
+		{&cfg.ReadHeaderTimeout, r.ReadHeaderTimeoutSeconds, "read_header_timeout_seconds"},
+		{&cfg.ShutdownTimeout, r.ShutdownTimeoutSeconds, "shutdown_timeout_seconds"},
+		{&cfg.TelemetryShutdownTimeout, r.TelemetryShutdownTimeoutSeconds, "telemetry_shutdown_timeout_seconds"},
+		{&cfg.KubeTimeout, r.KubeTimeoutSeconds, "kube_timeout_seconds"},
+		{&cfg.StreamDuplicates, r.StreamDuplicatesSeconds, "stream_duplicates_seconds"},
+		{&cfg.StreamProvisionRetry, r.StreamProvisionRetrySeconds, "stream_provision_retry_seconds"},
+		{&cfg.SlackWebhookSkew, r.SlackWebhookSkewSeconds, "slack_webhook_skew_seconds"},
 	} {
 		if *item.target, err = requiredSeconds(item.key, item.val); err != nil {
 			return Config{}, err
@@ -191,6 +214,7 @@ func (r *rawConfig) resolve() (Config, error) {
 		{&cfg.MaxResponseBytes, r.MaxResponseBytes, "max_response_bytes"},
 		{&cfg.MaxMCPBodyBytes, r.MaxMCPBodyBytes, "max_mcp_body_bytes"},
 		{&cfg.MaxWebhookBodyBytes, r.MaxWebhookBodyBytes, "max_webhook_body_bytes"},
+		{&cfg.MaxBlobBytes, r.MaxBlobBytes, "max_blob_bytes"},
 	} {
 		if *item.target, err = requiredPositive64(item.key, item.val); err != nil {
 			return Config{}, err

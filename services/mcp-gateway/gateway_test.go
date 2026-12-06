@@ -19,7 +19,24 @@ import (
 	"time"
 )
 
-var testRuntimeConfig = resolvedRuntimeConfig{MaxStdioMessageBytes: 16 << 20, MaxResponseBytes: 16 << 20}
+var testRuntimeConfig = resolvedRuntimeConfig{
+	MaxStdioMessageBytes:     16 << 20,
+	MaxResponseBytes:         16 << 20,
+	MaxRequestBodyBytes:      1 << 20,
+	MaxBlobBytes:             2 << 20,
+	ServerReadHeaderTimeout:  10 * time.Second,
+	ServerIdleTimeout:        60 * time.Second,
+	ServerShutdownTimeout:    10 * time.Second,
+	TelemetryShutdownTimeout: 5 * time.Second,
+	BlobstoreTimeout:         10 * time.Second,
+	StartupWaitTimeout:       2 * time.Minute,
+	StartupRetryInterval:     time.Second,
+	RequestTimeout:           2 * time.Minute,
+	UpstreamControlTimeout:   10 * time.Second,
+	SessionCleanupTimeout:    2 * time.Second,
+	StdioCancelTimeout:       100 * time.Millisecond,
+	StdioStopTimeout:         2 * time.Second,
+}
 
 func TestPolicyAndConfig(t *testing.T) {
 	c := Config{MCPConfig: Connection{Transport: "streamable-http", URL: "http://localhost/mcp"}, Allowlist: []string{"yes", "both"}, Denylist: []string{"no", "both"}}
@@ -75,7 +92,7 @@ func TestConfigurationFailures(t *testing.T) {
 		}
 	}))
 	defer blob.Close()
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client()}, slog.Default(), testRuntimeConfig)
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.Default(), testRuntimeConfig)
 	defer g.close()
 	srv := httptest.NewServer(g.routes())
 	defer srv.Close()
@@ -282,10 +299,10 @@ func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 	waitHTTP(t, blobURL+"/healthz")
 	mockBin := buildFixture(t, ".", "./testdata/mock")
 	mockAddr := freeAddr(t)
-	launch(t, mockBin, "-http", mockAddr)
+	launch(t, mockBin, "-http", mockAddr, "-read-header-timeout-seconds", "10")
 	mockURL := "http://" + mockAddr
 	waitHTTP(t, mockURL+"/calls")
-	store := blobStore{base: blobURL, client: &http.Client{Timeout: 5 * time.Second}}
+	store := blobStore{base: blobURL, client: &http.Client{Timeout: 5 * time.Second}, maxBodyBytes: testRuntimeConfig.MaxBlobBytes}
 	g := newGateway(store, slog.Default(), testRuntimeConfig)
 	if err := g.load(context.Background()); err != nil {
 		t.Fatal(err)
@@ -630,7 +647,7 @@ func TestGatewayReadHealthSaveAndRemoveErrors(t *testing.T) {
 	}))
 	defer blob.Close()
 
-	g := newGateway(blobStore{base: blob.URL, client: blob.Client()}, slog.New(slog.DiscardHandler), testRuntimeConfig)
+	g := newGateway(blobStore{base: blob.URL, client: blob.Client(), maxBodyBytes: testRuntimeConfig.MaxBlobBytes}, slog.New(slog.DiscardHandler), testRuntimeConfig)
 	oldUp := &stubUpstream{}
 	g.entries["svc"] = &entry{
 		config:   Config{MCPConfig: Connection{Transport: "streamable-http", URL: "http://old.invalid/mcp"}, Allowlist: []string{"echo"}, Denylist: []string{}},

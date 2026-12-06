@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type errCloser struct{ err error }
@@ -37,13 +38,19 @@ func TestNewHTTPStoreAndConnectorsFromEnv(t *testing.T) {
 		t.Fatalf("custom connectors = (%+v, %v)", c, err)
 	}
 
+	if _, err := Dial(0, time.Second); err == nil {
+		t.Fatal("expected error for non-positive dial timeout")
+	}
+	if _, err := Dial(time.Second, 0); err == nil {
+		t.Fatal("expected error for non-positive dial retry interval")
+	}
 	t.Setenv("TEMPORAL_ADDRESS", "")
-	if _, err := Dial(); err == nil {
+	if _, err := Dial(time.Second, time.Second); err == nil {
 		t.Fatal("expected error for unset TEMPORAL_ADDRESS")
 	}
 	t.Setenv("TEMPORAL_ADDRESS", "127.0.0.1:7233")
 	t.Setenv("TEMPORAL_NAMESPACE", "")
-	if _, err := Dial(); err == nil {
+	if _, err := Dial(time.Second, time.Second); err == nil {
 		t.Fatal("expected error for unset TEMPORAL_NAMESPACE")
 	}
 

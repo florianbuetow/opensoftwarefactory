@@ -76,7 +76,7 @@ func githubEventSubject(repoName, eventType string) string {
 	return "factory.github." + safeRepo + "." + eventType
 }
 
-func githubEventStreamConfig(name string) jetstream.StreamConfig {
+func githubEventStreamConfig(name string, dedupeWindow time.Duration) jetstream.StreamConfig {
 	return jetstream.StreamConfig{
 		Name:         name,
 		Subjects:     []string{"factory.github.>"},
@@ -88,13 +88,13 @@ func githubEventStreamConfig(name string) jetstream.StreamConfig {
 		MaxMsgs:      -1,
 		MaxBytes:     -1,
 		MaxMsgSize:   -1,
-		Duplicates:   24 * time.Hour,
+		Duplicates:   dedupeWindow,
 	}
 }
 
-func ensureGitHubEventStream(ctx context.Context, js jetstream.JetStream, name string, log *slog.Logger) error {
+func ensureGitHubEventStream(ctx context.Context, js jetstream.JetStream, name string, dedupeWindow, waitInterval time.Duration, log *slog.Logger) error {
 	for {
-		_, err := js.CreateOrUpdateStream(ctx, githubEventStreamConfig(name))
+		_, err := js.CreateOrUpdateStream(ctx, githubEventStreamConfig(name, dedupeWindow))
 		if err == nil {
 			return nil
 		}
@@ -107,7 +107,7 @@ func ensureGitHubEventStream(ctx context.Context, js jetstream.JetStream, name s
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(waitInterval):
 		}
 	}
 }
@@ -255,7 +255,7 @@ func (s *service) syncGitHubRepoNow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		LookbackSeconds int `json:"lookback_seconds"`
 	}
-	if readErr := readJSON(w, r, &in); readErr != nil {
+	if readErr := s.readJSON(w, r, &in); readErr != nil {
 		s.fail(w, 400, readErr)
 		return
 	}
@@ -559,7 +559,7 @@ func (s *service) githubPollEndpoint(ctx context.Context, token, path string, st
 		reset := s.parseRateLimitReset(resp.Header)
 		return resp.StatusCode, &reset, fmt.Errorf("GitHub rate limit hit (%s)", resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, s.cfg.githubMaxAPIResponseBytes))
 	if err != nil {
 		return resp.StatusCode, nil, err
 	}
@@ -586,7 +586,7 @@ func (s *service) parseRateLimitReset(h http.Header) time.Time {
 			return time.Unix(ts, 0).UTC()
 		}
 	}
-	return now.Add(time.Minute)
+	return now.Add(s.cfg.githubRateLimitDefaultWait)
 }
 
 func (s *service) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
@@ -594,7 +594,7 @@ func (s *service) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 403, errors.New("GitHub webhook secret is not configured"))
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.githubMaxWebhookBodyBytes))
 	if err != nil {
 		s.fail(w, 400, fmt.Errorf("reading webhook body: %w", err))
 		return

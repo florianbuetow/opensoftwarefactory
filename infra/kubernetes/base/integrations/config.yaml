@@ -28,3 +28,11 @@ reconnect_base_seconds: 2
 reconnect_max_seconds: 60
 token_refresh_skew_seconds: 300
 default_cooldown_seconds: 15
+read_header_timeout_seconds: 10
+shutdown_timeout_seconds: 10
+telemetry_shutdown_timeout_seconds: 5
+kube_timeout_seconds: 30
+max_blob_bytes: 16777216
+stream_duplicates_seconds: 86400
+stream_provision_retry_seconds: 1
+slack_webhook_skew_seconds: 300

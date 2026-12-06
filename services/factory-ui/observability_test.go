@@ -118,7 +118,7 @@ func TestObservabilitySpansSearchTheTimeOfTheAttempt(t *testing.T) {
 	}
 	// Without a time, the search goes back an hour at a time and never starts at Unix time 0 or
 	// before the bound for a store where nothing expires: the store refuses those.
-	if resp := get(t, ui.URL+trace); resp.status != http.StatusOK || from <= 0 || time.Since(time.UnixMicro(from)) > time.Duration(client.unlimitedSearchDays+1)*24*time.Hour || to-from > searchSlice.Microseconds() {
+	if resp := get(t, ui.URL+trace); resp.status != http.StatusOK || from <= 0 || time.Since(time.UnixMicro(from)) > time.Duration(client.unlimitedSearchDays+1)*24*time.Hour || to-from > client.hourSearchSlice.Microseconds() {
 		t.Fatalf("status %d, an untimed search covered %d to %d", resp.status, from, to)
 	}
 	if resp := get(t, ui.URL+trace+"&start="+finished.Format(time.RFC3339Nano)+"&end="+started.Format(time.RFC3339Nano)); resp.status != http.StatusBadRequest {
@@ -174,7 +174,7 @@ func TestObservabilitySpansOfALongAttemptAreReadByTheHour(t *testing.T) {
 		t.Fatalf("windows = %v", windows)
 	}
 	for i, window := range windows {
-		if window[1]-window[0] > searchSlice.Microseconds() || i > 0 && window[0] != windows[i-1][1] {
+		if window[1]-window[0] > client.hourSearchSlice.Microseconds() || i > 0 && window[0] != windows[i-1][1] {
 			t.Fatalf("window %d = %v after %v", i, window, windows[:i])
 		}
 	}
@@ -526,5 +526,27 @@ func TestObservabilityHandlerValidationAndHealthStates(t *testing.T) {
 }
 
 func testSearchLimits() searchLimits {
-	return searchLimits{traceSearchMargin: 10 * time.Minute, searchSeconds: 12, unlimitedSearchDays: 90, hourSearchSeconds: 6, hourSearchBudget: 10 * time.Second}
+	return searchLimits{
+		traceSearchMargin:           10 * time.Minute,
+		logTimestampMargin:          time.Second,
+		logSearchMargin:             time.Minute,
+		searchSeconds:               12,
+		unlimitedSearchDays:         90,
+		hourSearchSeconds:           6,
+		hourSearchBudget:            10 * time.Second,
+		hourSearchSlice:             time.Hour,
+		httpReadHeaderTimeout:       10 * time.Second,
+		httpIdleTimeout:             60 * time.Second,
+		httpShutdownTimeout:         10 * time.Second,
+		clusterTimeout:              30 * time.Second,
+		clusterTLSHandshakeTimeout:  10 * time.Second,
+		clusterMaxIdleConnsPerHost:  4,
+		clusterMaxErrorBytes:        1 << 20,
+		observabilityHTTPTimeout:    15 * time.Second,
+		observabilityMaxErrorBytes:  1 << 20,
+		observabilityMaxSearchBytes: 8 << 20,
+		observabilityMaxHealthBytes: 1 << 20,
+		seedTimeout:                 2 * time.Minute,
+		seedRetryInterval:           2 * time.Second,
+	}
 }

@@ -98,7 +98,7 @@ func (s *service) proxyGitHubMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	copyMCPHeaders(w.Header(), resp.Header, mcpResponseHeaders)
 	if resp.StatusCode >= 400 {
-		errData, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		errData, readErr := io.ReadAll(io.LimitReader(resp.Body, s.cfg.githubMaxMCPErrorBytes))
 		if readErr != nil {
 			s.fail(w, 502, fmt.Errorf("reading GitHub MCP error response: %s", scrubSecret(readErr.Error(), token)))
 			return

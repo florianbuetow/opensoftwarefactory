@@ -192,13 +192,16 @@ func TestInitTelemetryEndpointRequired(t *testing.T) {
 	t.Setenv("NATS_USER", "")
 	t.Setenv("NATS_PASSWORD", "")
 	t.Setenv("NATS_URL", "")
-	if _, _, err := connectNATS(); err == nil {
+	if _, _, err := connectNATS(10 * time.Second); err == nil {
 		t.Fatal("expected error for unset NATS_URL")
 	}
 	t.Setenv("NATS_URL", "nats://127.0.0.1:4222")
 	t.Setenv("NATS_STREAM", "")
-	if _, _, err := connectNATS(); err == nil {
+	if _, _, err := connectNATS(10 * time.Second); err == nil {
 		t.Fatal("expected error for unset NATS_STREAM")
+	}
+	if _, _, err := connectNATS(0); err == nil {
+		t.Fatal("expected error for non-positive stream setup timeout")
 	}
 }
 
@@ -434,14 +437,22 @@ func TestStartIntakeRunAndRecalculationAndEventStatus(t *testing.T) {
 	ws := storeWorkflows(t, "workflows:\n  - name: group/score\n    steps:\n      - id: s\n        service: svc\n")
 	blobs := newMemStore()
 	s := &server{
-		workflows:              ws,
-		blobs:                  blobs,
-		runner:                 &fakeRunner{},
-		logger:                 slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		maxBodyBytes:           testMaxBodyBytes,
-		metadataSchemaVersion:  testMetadataSchemaVersion,
-		recalculationBatchSize: 7,
-		limits:                 testOperationalLimits(),
+		workflows:             ws,
+		blobs:                 blobs,
+		runner:                &fakeRunner{},
+		logger:                slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		maxBodyBytes:          testMaxBodyBytes,
+		metadataSchemaVersion: testMetadataSchemaVersion,
+		sqldbTimeout:          5 * time.Second,
+		registryTimeout:       10 * time.Second,
+		recalculation: recalculationSettings{
+			BatchSize:            7,
+			BatchTimeout:         time.Minute,
+			RetryInitialInterval: time.Second,
+			RetryMaxInterval:     time.Minute,
+			RetrySleep:           5 * time.Second,
+		},
+		limits: testOperationalLimits(),
 	}
 	// workflowEventStatus with nil events -> 503.
 	rec := httptest.NewRecorder()
@@ -547,11 +558,11 @@ func TestStartIntakeRunAndRecalculationAndEventStatus(t *testing.T) {
 	if err := closeAfter(errors.New("a"), errCloser{err: errors.New("b")}); err == nil {
 		t.Fatal("expected joined error from closeAfter")
 	}
-	if _, err := openWorkflowStoreWithRetry(context.Background(), ws.blobs, new(testOperationalLimits()), s.logger, 0); err != nil {
+	if _, err := openWorkflowStoreWithRetry(context.Background(), ws.blobs, new(testOperationalLimits()), s.logger, 0, time.Millisecond); err != nil {
 		t.Fatalf("openWorkflowStoreWithRetry: %v", err)
 	}
 	badBlobs := &failingStore{eventMemoryStore: &eventMemoryStore{data: map[string][]byte{}}, listErr: errors.New("down")}
-	if _, err := openWorkflowStoreWithRetry(context.Background(), badBlobs, new(testOperationalLimits()), s.logger, 0); err == nil {
+	if _, err := openWorkflowStoreWithRetry(context.Background(), badBlobs, new(testOperationalLimits()), s.logger, 0, time.Millisecond); err == nil {
 		t.Fatal("expected openWorkflowStoreWithRetry error")
 	}
 }

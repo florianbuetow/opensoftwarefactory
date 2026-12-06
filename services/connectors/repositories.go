@@ -115,7 +115,7 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in repositoryInput
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

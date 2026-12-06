@@ -1,3 +1,8 @@
 limits:
   max_object_bytes: 268435456
   max_header_value_bytes: 256
+server:
+  read_header_timeout_seconds: 10
+  idle_timeout_seconds: 60
+  shutdown_timeout_seconds: 10
+  telemetry_shutdown_timeout_seconds: 5

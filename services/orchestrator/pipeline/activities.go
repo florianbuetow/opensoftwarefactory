@@ -78,6 +78,7 @@ type Activities struct {
 	EvaluationURL string
 	// SQLDBURL is the base URL of the sqldb read-model service.
 	SQLDBURL     string
+	SQLDBTimeout time.Duration
 	MaxBodyBytes int64
 }
 
@@ -150,7 +151,7 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 			if marshalErr != nil {
 				return marshalErr
 			}
-			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			reqCtx, cancel := context.WithTimeout(ctx, a.SQLDBTimeout)
 			defer cancel()
 			if httpReq, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPut, baseURL.String(), bytes.NewReader(payload)); reqErr == nil {
 				httpReq.URL.Path = strings.TrimRight(baseURL.Path, "/") + "/api/runs/" + url.PathEscape(req.TraceID)

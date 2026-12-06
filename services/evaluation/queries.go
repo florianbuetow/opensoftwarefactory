@@ -79,7 +79,7 @@ func (s *service) openObserveSearch(ctx context.Context, sql string, from, to ti
 	if resp.StatusCode != 200 {
 		return openObserveResult{}, openObserveHTTPError{resp.StatusCode}
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result)
+	err = json.NewDecoder(io.LimitReader(resp.Body, s.settings.MaxJSONResponseBytes)).Decode(&result)
 	if err != nil {
 		return result, err
 	}
@@ -244,9 +244,9 @@ func (s *service) getEvidence(w http.ResponseWriter, r *http.Request) {
 	}
 	to := time.Now().UTC()
 	if scope.ClosedAt != nil {
-		to = scope.ClosedAt.Add(5 * time.Minute)
+		to = scope.ClosedAt.Add(s.settings.EvidenceWindowPadding)
 	}
-	from := scope.StartedAt.Add(-5 * time.Minute)
+	from := scope.StartedAt.Add(-s.settings.EvidenceWindowPadding)
 	if scope.StartedAt.IsZero() {
 		from = to.Add(-30 * 24 * time.Hour)
 	}

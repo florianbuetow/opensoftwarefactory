@@ -21,8 +21,32 @@ import (
 )
 
 var testConnectorRuntime = connectorRuntimeConfig{
-	ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20, WorkPort: 8080, HelperPort: 8081,
+	Server: connectorServerConfig{
+		ReadHeaderTimeout:        10 * time.Second,
+		IdleTimeout:              60 * time.Second,
+		ShutdownTimeout:          10 * time.Second,
+		TelemetryShutdownTimeout: 5 * time.Second,
+		HTTPClientTimeout:        30 * time.Second,
+		KubeTimeout:              30 * time.Second,
+		RetryInterval:            2 * time.Second,
+		StreamWaitInterval:       time.Second,
+		CommandRulesCacheTTL:     30 * time.Second,
+		MaxRequestBodyBytes:      4 << 20,
+		BlobMaxBytes:             64 << 20,
+		BlobListMaxBytes:         16 << 20,
+		KubeMaxResponseBytes:     16 << 20,
+		GitHostMaxResponseBytes:  8 << 20,
+		SkillErrorMaxBytes:       2000,
+	},
+	ViewerMaxRows: 1000, ViewerMaxBytes: 4 << 20,
+	ViewerSessionTTLSeconds: 600, ViewerCleanupIntervalSeconds: 60, ViewerFetchWaitSeconds: 0.15,
+	WorkPort: 8080, HelperPort: 8081,
 	DevPodDefaultTimeoutSeconds: 1800, DevPodDefaultTimeoutMode: timeoutModeSinceLastUsage,
+	DevPodPollIntervalSeconds: 1, DevPodMaxResponseBytes: 64 << 20,
+	DevPodOpTimeoutSeconds: 660, DevPodHelperTimeoutSeconds: 900,
+	DevPodSaveTimeoutSeconds: 15, DevPodCreateWaitGraceSeconds: 900,
+	DevPodDiscardTimeoutSeconds: 30, DevPodHealthTimeoutSeconds: 3,
+	DevPodStaleCreationGraceSecs: 1800,
 	DevPodLimits: devPodLimitsConfig{
 		BindHost: "0.0.0.0", MaxBodyBytes: 33554432, WorkUID: 1000, GuardUID: 2000, WorkGID: 1000,
 		GitTimeoutSeconds: 300, GitViewLimit: 400000, OutputLimit: 20000,
@@ -33,6 +57,70 @@ var testConnectorRuntime = connectorRuntimeConfig{
 	GitHubPollIntervalSeconds: 60, GitHubAPITimeoutSeconds: 30, GitHubTokenRefreshSkewSeconds: 300,
 	GitHubSyncLookbackSeconds: 300, GitHubIntentTTLSeconds: 600, GitHubMentionHandle: "@factory",
 	GitHubMaxActiveIntents: 1000, GitHubMaxUploadPackProbeBytes: 262144, GitHubMaxMCPBodyBytes: 8388608,
+	GitHubJWTClockSkewSeconds: 60, GitHubJWTTTLSeconds: 540, GitHubTokenDefaultTTLSeconds: 3600,
+	GitHubEventDedupeWindowSecs: 86400, GitHubRateLimitDefaultWaitSec: 60,
+	GitHubMaxAPIResponseBytes: 8 << 20, GitHubMaxRepoMetadataBytes: 4 << 20,
+	GitHubMaxBranchResponseBytes: 1 << 20, GitHubMaxWebhookBodyBytes: 4 << 20,
+	GitHubMaxMCPErrorBytes: 1 << 20,
+}
+
+var testGitHubAppConfig = githubAppConfig{
+	apiTimeout:          30 * time.Second,
+	refreshSkew:         5 * time.Minute,
+	jwtClockSkew:        60 * time.Second,
+	jwtTTL:              9 * time.Minute,
+	tokenDefaultTTL:     time.Hour,
+	maxAPIResponseBytes: 8 << 20,
+}
+
+func testServiceConfig() config {
+	return config{
+		podNamespace: testNamespace, factoryNamespace: "opensoftwarefactory", image: "opensoftwarefactory-devpod:local", pullPolicy: "Never",
+		sweep: time.Hour, startTimeout: 2 * time.Second, poll: 5 * time.Millisecond,
+		retryInterval:                 testConnectorRuntime.Server.RetryInterval,
+		streamWaitInterval:            testConnectorRuntime.Server.StreamWaitInterval,
+		commandRulesCacheTTL:          testConnectorRuntime.Server.CommandRulesCacheTTL,
+		maxRequestBodyBytes:           testConnectorRuntime.Server.MaxRequestBodyBytes,
+		gitHostMaxResponseBytes:       testConnectorRuntime.Server.GitHostMaxResponseBytes,
+		skillErrorMaxBytes:            testConnectorRuntime.Server.SkillErrorMaxBytes,
+		viewerMaxRows:                 testConnectorRuntime.ViewerMaxRows,
+		viewerMaxBytes:                testConnectorRuntime.ViewerMaxBytes,
+		viewerSessionTTL:              time.Duration(testConnectorRuntime.ViewerSessionTTLSeconds) * time.Second,
+		viewerCleanupInterval:         time.Duration(testConnectorRuntime.ViewerCleanupIntervalSeconds) * time.Second,
+		viewerFetchWait:               time.Duration(testConnectorRuntime.ViewerFetchWaitSeconds * float64(time.Second)),
+		workPort:                      testConnectorRuntime.WorkPort,
+		helperPort:                    testConnectorRuntime.HelperPort,
+		defaultTimeoutSeconds:         testConnectorRuntime.DevPodDefaultTimeoutSeconds,
+		defaultTimeoutMode:            testConnectorRuntime.DevPodDefaultTimeoutMode,
+		devPodLimits:                  testConnectorRuntime.DevPodLimits,
+		devPodMaxResponseBytes:        testConnectorRuntime.DevPodMaxResponseBytes,
+		devPodOpTimeout:               time.Duration(testConnectorRuntime.DevPodOpTimeoutSeconds) * time.Second,
+		devPodHelperTimeout:           time.Duration(testConnectorRuntime.DevPodHelperTimeoutSeconds) * time.Second,
+		devPodSaveTimeout:             time.Duration(testConnectorRuntime.DevPodSaveTimeoutSeconds) * time.Second,
+		devPodCreateWaitGrace:         time.Duration(testConnectorRuntime.DevPodCreateWaitGraceSeconds) * time.Second,
+		devPodDiscardTimeout:          time.Duration(testConnectorRuntime.DevPodDiscardTimeoutSeconds) * time.Second,
+		devPodHealthTimeout:           time.Duration(testConnectorRuntime.DevPodHealthTimeoutSeconds) * time.Second,
+		devPodStaleCreationGrace:      time.Duration(testConnectorRuntime.DevPodStaleCreationGraceSecs) * time.Second,
+		githubPollInterval:            time.Duration(testConnectorRuntime.GitHubPollIntervalSeconds) * time.Second,
+		githubAPITimeout:              time.Duration(testConnectorRuntime.GitHubAPITimeoutSeconds) * time.Second,
+		githubTokenRefreshSkew:        time.Duration(testConnectorRuntime.GitHubTokenRefreshSkewSeconds) * time.Second,
+		githubSyncLookback:            time.Duration(testConnectorRuntime.GitHubSyncLookbackSeconds) * time.Second,
+		githubIntentTTL:               time.Duration(testConnectorRuntime.GitHubIntentTTLSeconds) * time.Second,
+		githubJWTClockSkew:            time.Duration(testConnectorRuntime.GitHubJWTClockSkewSeconds) * time.Second,
+		githubJWTTTL:                  time.Duration(testConnectorRuntime.GitHubJWTTTLSeconds) * time.Second,
+		githubTokenDefaultTTL:         time.Duration(testConnectorRuntime.GitHubTokenDefaultTTLSeconds) * time.Second,
+		githubEventDedupeWindow:       time.Duration(testConnectorRuntime.GitHubEventDedupeWindowSecs) * time.Second,
+		githubRateLimitDefaultWait:    time.Duration(testConnectorRuntime.GitHubRateLimitDefaultWaitSec) * time.Second,
+		githubMentionHandle:           testConnectorRuntime.GitHubMentionHandle,
+		githubMaxActiveIntents:        testConnectorRuntime.GitHubMaxActiveIntents,
+		githubMaxUploadPackProbeBytes: testConnectorRuntime.GitHubMaxUploadPackProbeBytes,
+		githubMaxMCPBodyBytes:         testConnectorRuntime.GitHubMaxMCPBodyBytes,
+		githubMaxAPIResponseBytes:     testConnectorRuntime.GitHubMaxAPIResponseBytes,
+		githubMaxRepoMetadataBytes:    testConnectorRuntime.GitHubMaxRepoMetadataBytes,
+		githubMaxBranchResponseBytes:  testConnectorRuntime.GitHubMaxBranchResponseBytes,
+		githubMaxWebhookBodyBytes:     testConnectorRuntime.GitHubMaxWebhookBodyBytes,
+		githubMaxMCPErrorBytes:        testConnectorRuntime.GitHubMaxMCPErrorBytes,
+	}
 }
 
 const (
@@ -429,31 +517,25 @@ func (w *world) start(registry string) *service {
 	if err := os.WriteFile(tokenFile, []byte("test-token\n"), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
-	cfg := config{
-		podNamespace: testNamespace, factoryNamespace: "opensoftwarefactory", image: "opensoftwarefactory-devpod:local", pullPolicy: "Never",
-		sweep: time.Hour, startTimeout: 2 * time.Second, poll: 5 * time.Millisecond,
-		viewerMaxRows: testConnectorRuntime.ViewerMaxRows, viewerMaxBytes: testConnectorRuntime.ViewerMaxBytes,
-		workPort: testConnectorRuntime.WorkPort, helperPort: testConnectorRuntime.HelperPort,
-		defaultTimeoutSeconds:         testConnectorRuntime.DevPodDefaultTimeoutSeconds,
-		defaultTimeoutMode:            testConnectorRuntime.DevPodDefaultTimeoutMode,
-		devPodLimits:                  testConnectorRuntime.DevPodLimits,
-		githubPollInterval:            time.Duration(testConnectorRuntime.GitHubPollIntervalSeconds) * time.Second,
-		githubAPITimeout:              time.Duration(testConnectorRuntime.GitHubAPITimeoutSeconds) * time.Second,
-		githubTokenRefreshSkew:        time.Duration(testConnectorRuntime.GitHubTokenRefreshSkewSeconds) * time.Second,
-		githubSyncLookback:            time.Duration(testConnectorRuntime.GitHubSyncLookbackSeconds) * time.Second,
-		githubIntentTTL:               time.Duration(testConnectorRuntime.GitHubIntentTTLSeconds) * time.Second,
-		githubMentionHandle:           testConnectorRuntime.GitHubMentionHandle,
-		githubMaxActiveIntents:        testConnectorRuntime.GitHubMaxActiveIntents,
-		githubMaxUploadPackProbeBytes: testConnectorRuntime.GitHubMaxUploadPackProbeBytes,
-		githubMaxMCPBodyBytes:         testConnectorRuntime.GitHubMaxMCPBodyBytes,
-	}
+	cfg := testServiceConfig()
 	kubeURL, err := url.Parse(w.kube.srv.URL)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	kube := &kubeClient{baseURL: kubeURL, namespace: testNamespace, tokenFile: tokenFile, http: http.DefaultClient}
+	kube := &kubeClient{
+		baseURL:          kubeURL,
+		namespace:        testNamespace,
+		tokenFile:        tokenFile,
+		http:             http.DefaultClient,
+		maxResponseBytes: testConnectorRuntime.Server.KubeMaxResponseBytes,
+	}
 	s := newService(&cfg, slog.New(slog.DiscardHandler), http.DefaultClient, kube)
-	s.blobs = blobClient{base: w.blobs.srv.URL, http: http.DefaultClient}
+	s.blobs = blobClient{
+		base:         w.blobs.srv.URL,
+		http:         http.DefaultClient,
+		maxBytes:     testConnectorRuntime.Server.BlobMaxBytes,
+		listMaxBytes: testConnectorRuntime.Server.BlobListMaxBytes,
+	}
 	s.registry = registry
 	s.skillRegistry = registry
 	s.podURL = func(string, int) string { return w.pod.srv.URL }

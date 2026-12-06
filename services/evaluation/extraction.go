@@ -36,7 +36,7 @@ type extractionRequest struct {
 
 func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 	var in extractionRequest
-	if err := decodeStrictJSON(w, r, &in); err != nil {
+	if err := s.decodeStrictJSON(w, r, &in); err != nil {
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}

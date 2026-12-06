@@ -132,13 +132,13 @@ func run() (err error) {
 		return err
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), settings.TelemetryShutdownTimeout)
 		defer cancel()
 		if shutdownErr := shutdown(ctx); shutdownErr != nil {
 			log.Warn("telemetry shutdown failed", "error", shutdownErr)
 		}
 	}()
-	client := &http.Client{Timeout: 15 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
+	client := &http.Client{Timeout: settings.HTTPClientTimeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	var openObserveConfig, lockPath, projectionStreamName, blobstoreURL, orchestratorURL, openObserveURL, listenAddr string
 	if loadErr := loadRequiredEnv([]envBinding{
 		{&openObserveConfig, "OPENOBSERVE_CONFIG"},
@@ -182,7 +182,7 @@ func run() (err error) {
 	if migrateErr := s.migrateLegacyConversions(context.Background()); migrateErr != nil {
 		return migrateErr
 	}
-	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "evaluation"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "evaluation"), ReadHeaderTimeout: settings.HTTPReadHeaderTimeout, IdleTimeout: settings.HTTPIdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go s.projectorLoop(ctx)
@@ -194,7 +194,7 @@ func run() (err error) {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), settings.HTTPShutdownTimeout)
 		defer cancel()
 		return server.Shutdown(drain)
 	}
@@ -411,7 +411,7 @@ func (s *service) getSet(w http.ResponseWriter, r *http.Request) {
 func (s *service) createSet(w http.ResponseWriter, r *http.Request) {
 	s.setMu.Lock()
 	defer s.setMu.Unlock()
-	in, ok := decodeSetInput(w, r)
+	in, ok := s.decodeSetInput(w, r)
 	if !ok {
 		return
 	}
@@ -446,7 +446,7 @@ func (s *service) updateSet(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, fmt.Errorf("invalid set id"))
 		return
 	}
-	in, ok := decodeSetInput(w, r)
+	in, ok := s.decodeSetInput(w, r)
 	if !ok {
 		return
 	}
@@ -492,9 +492,9 @@ func (s *service) updateSet(w http.ResponseWriter, r *http.Request) {
 
 var errNotFound = errors.New("evaluation set not found")
 
-func decodeSetInput(w http.ResponseWriter, r *http.Request) (setInput, bool) {
+func (s *service) decodeSetInput(w http.ResponseWriter, r *http.Request) (setInput, bool) {
 	var in setInput
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.settings.SetMaxBodyBytes))
 	d.DisallowUnknownFields()
 	if d.Decode(&in) != nil || strings.TrimSpace(in.Name) == "" || len([]rune(strings.TrimSpace(in.Name))) > 120 || len(in.RunIDs) > 1000 {
 		http.Error(w, "invalid evaluation set", 400)
@@ -751,7 +751,7 @@ func (s *service) getJSON(ctx context.Context, base, path string, out any) (err 
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("GET %s%s: %s", base, path, resp.Status)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, s.settings.MaxJSONResponseBytes)).Decode(out)
 }
 
 func (s *service) fail(w http.ResponseWriter, status int, err error) {

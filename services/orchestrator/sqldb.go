@@ -42,7 +42,7 @@ func (s *server) syncRunStart(ctx context.Context, run *RunRecord) {
 	if err != nil {
 		return
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, s.sqldbTimeout)
 	defer cancel()
 	req, err := s.newSQLDBRequest(reqCtx, http.MethodPut, "/api/runs/"+url.PathEscape(run.TraceID), bytes.NewReader(raw))
 	if err != nil {
@@ -65,7 +65,7 @@ func (s *server) syncRunDelete(ctx context.Context, traceID string) {
 	if s.sqldbURL == "" || s.httpClient == nil {
 		return
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, s.sqldbTimeout)
 	defer cancel()
 	req, err := s.newSQLDBRequest(reqCtx, http.MethodDelete, "/api/runs/"+url.PathEscape(traceID), http.NoBody)
 	if err != nil {

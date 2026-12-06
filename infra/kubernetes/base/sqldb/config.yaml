@@ -4,3 +4,13 @@ runs:
 measurements:
   default_page_size: 100
   max_page_size: 1000
+server:
+  read_header_timeout_seconds: 10
+  idle_timeout_seconds: 60
+  shutdown_timeout_seconds: 10
+  max_body_bytes: 4194304
+backfill:
+  retry_interval_seconds: 3
+  http_timeout_seconds: 30
+  max_list_bytes: 16777216
+  max_blob_bytes: 4194304

@@ -34,22 +34,35 @@ type cachedInstallationToken struct {
 	token     string
 }
 
+type githubAppConfig struct {
+	apiTimeout          time.Duration
+	refreshSkew         time.Duration
+	jwtClockSkew        time.Duration
+	jwtTTL              time.Duration
+	tokenDefaultTTL     time.Duration
+	maxAPIResponseBytes int64
+}
+
 // githubApp authenticates as a single local Factory GitHub App and mints short-lived
 // installation tokens in memory. Private keys and installation tokens are never persisted.
 type githubApp struct {
-	key           *rsa.PrivateKey
-	http          *http.Client
-	now           func() time.Time
-	tokens        map[int64]cachedInstallationToken
-	appID         string
-	slug          string
-	webhookSecret string
-	apiBase       string
-	refreshSkew   time.Duration
-	mu            sync.Mutex
+	key                 *rsa.PrivateKey
+	http                *http.Client
+	now                 func() time.Time
+	tokens              map[int64]cachedInstallationToken
+	appID               string
+	slug                string
+	webhookSecret       string
+	apiBase             string
+	refreshSkew         time.Duration
+	jwtClockSkew        time.Duration
+	jwtTTL              time.Duration
+	tokenDefaultTTL     time.Duration
+	maxAPIResponseBytes int64
+	mu                  sync.Mutex
 }
 
-func loadGitHubAppFromEnv(apiBase string, httpClient *http.Client, now func() time.Time, refreshSkew time.Duration) (*githubApp, error) {
+func loadGitHubAppFromEnv(apiBase string, httpClient *http.Client, now func() time.Time, cfg githubAppConfig) (*githubApp, error) {
 	appID := strings.TrimSpace(os.Getenv("GITHUB_APP_ID"))
 	slug := strings.TrimSpace(os.Getenv("GITHUB_APP_SLUG"))
 	keyPEM := strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY"))
@@ -69,34 +82,53 @@ func loadGitHubAppFromEnv(apiBase string, httpClient *http.Client, now func() ti
 	if appID == "" || slug == "" || keyPEM == "" {
 		return nil, errors.New("GITHUB_APP_ID, GITHUB_APP_SLUG, and GITHUB_APP_PRIVATE_KEY (or GITHUB_APP_PRIVATE_KEY_FILE) must all be set together")
 	}
-	return newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase, httpClient, now, refreshSkew)
+	return newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase, httpClient, now, cfg)
 }
 
-func newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase string, httpClient *http.Client, now func() time.Time, refreshSkew time.Duration) (*githubApp, error) {
+func newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase string, httpClient *http.Client, now func() time.Time, cfg githubAppConfig) (*githubApp, error) {
 	normalizedPEM := strings.ReplaceAll(strings.TrimSpace(keyPEM), `\n`, "\n")
 	key, err := parseRSAPrivateKey([]byte(normalizedPEM))
 	if err != nil {
 		return nil, fmt.Errorf("parsing GitHub App private key: %w", err)
 	}
+	if cfg.apiTimeout <= 0 {
+		return nil, errors.New("github.api_timeout_seconds must be positive")
+	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = &http.Client{Timeout: cfg.apiTimeout}
 	}
 	if now == nil {
 		now = time.Now
 	}
-	if refreshSkew <= 0 {
+	if cfg.refreshSkew <= 0 {
 		return nil, errors.New("github.token_refresh_skew_seconds must be positive")
 	}
+	if cfg.jwtClockSkew <= 0 {
+		return nil, errors.New("github.jwt_clock_skew_seconds must be positive")
+	}
+	if cfg.jwtTTL <= 0 {
+		return nil, errors.New("github.jwt_ttl_seconds must be positive")
+	}
+	if cfg.tokenDefaultTTL <= 0 {
+		return nil, errors.New("github.token_default_ttl_seconds must be positive")
+	}
+	if cfg.maxAPIResponseBytes <= 0 {
+		return nil, errors.New("github.max_api_response_bytes must be positive")
+	}
 	return &githubApp{
-		appID:         strings.TrimSpace(appID),
-		slug:          strings.TrimSpace(slug),
-		webhookSecret: strings.TrimSpace(webhookSecret),
-		key:           key,
-		apiBase:       strings.TrimRight(apiBase, "/"),
-		http:          noRedirectClient(httpClient),
-		now:           now,
-		refreshSkew:   refreshSkew,
-		tokens:        map[int64]cachedInstallationToken{},
+		appID:               strings.TrimSpace(appID),
+		slug:                strings.TrimSpace(slug),
+		webhookSecret:       strings.TrimSpace(webhookSecret),
+		key:                 key,
+		apiBase:             strings.TrimRight(apiBase, "/"),
+		http:                noRedirectClient(httpClient),
+		now:                 now,
+		refreshSkew:         cfg.refreshSkew,
+		jwtClockSkew:        cfg.jwtClockSkew,
+		jwtTTL:              cfg.jwtTTL,
+		tokenDefaultTTL:     cfg.tokenDefaultTTL,
+		maxAPIResponseBytes: cfg.maxAPIResponseBytes,
+		tokens:              map[int64]cachedInstallationToken{},
 	}, nil
 }
 
@@ -138,8 +170,8 @@ func (a *githubApp) signJWT() (string, error) {
 	now := a.now().UTC()
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 	claimsBytes, err := json.Marshal(map[string]any{
-		"iat": now.Add(-60 * time.Second).Unix(),
-		"exp": now.Add(9 * time.Minute).Unix(),
+		"iat": now.Add(-a.jwtClockSkew).Unix(),
+		"exp": now.Add(a.jwtTTL).Unix(),
 		"iss": a.appID,
 	})
 	if err != nil {
@@ -198,7 +230,7 @@ func (a *githubApp) doAPI(ctx context.Context, bearer, method, path string, in, 
 		return 0, errors.New("GitHub is not reachable")
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, a.maxAPIResponseBytes))
 	if err != nil {
 		return resp.StatusCode, err
 	}
@@ -248,7 +280,7 @@ func (a *githubApp) installationToken(ctx context.Context, installationID int64)
 	}
 	expiresAt := resp.ExpiresAt
 	if expiresAt.IsZero() {
-		expiresAt = a.now().Add(time.Hour)
+		expiresAt = a.now().Add(a.tokenDefaultTTL)
 	}
 	a.mu.Lock()
 	a.tokens[installationID] = cachedInstallationToken{token: resp.Token, expiresAt: expiresAt}

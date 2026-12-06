@@ -146,7 +146,7 @@ func (g gitHostProvider) call(ctx context.Context, method, path string, in, out 
 		return errors.New("git-host is not reachable")
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, g.s.cfg.gitHostMaxResponseBytes))
 	if err != nil {
 		return err
 	}
@@ -301,7 +301,7 @@ func (g githubProvider) call(ctx context.Context, repo *repository, method, path
 		return errors.New("GitHub is not reachable")
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, g.s.cfg.githubMaxAPIResponseBytes))
 	if err != nil {
 		return err
 	}
@@ -639,7 +639,7 @@ func (s *service) decidePublishRequest(w http.ResponseWriter, r *http.Request) {
 		Comment   string `json:"comment"`
 		DecidedBy string `json:"decided_by"`
 	}
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

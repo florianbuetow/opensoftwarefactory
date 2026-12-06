@@ -38,6 +38,12 @@ type OperationalLimits struct {
 	DefaultCommandTimeout time.Duration `json:"default_command_timeout"`
 	MaxCommandTimeout     time.Duration `json:"max_command_timeout"`
 	MaxGroupLabel         int           `json:"max_group_label"`
+	DefaultStepTimeout    time.Duration `json:"default_step_timeout"`
+	ActivityTimeout       time.Duration `json:"activity_timeout"`
+	ActivityMaxAttempts   int32         `json:"activity_max_attempts"`
+	ActivityTimeoutBuffer time.Duration `json:"activity_timeout_buffer"`
+	HeartbeatTimeout      time.Duration `json:"heartbeat_timeout"`
+	TeamTurnMaxAttempts   int32         `json:"team_turn_max_attempts"`
 }
 
 type historicalOperationalLimits struct {
@@ -51,6 +57,12 @@ type historicalOperationalLimits struct {
 	DefaultCommandTimeout *int `yaml:"default_command_timeout"`
 	MaxCommandTimeout     *int `yaml:"max_command_timeout"`
 	MaxGroupLabel         *int `yaml:"max_group_label"`
+	DefaultStepTimeout    *int `yaml:"default_step_timeout"`
+	ActivityTimeout       *int `yaml:"activity_timeout"`
+	ActivityMaxAttempts   *int `yaml:"activity_max_attempts"`
+	ActivityTimeoutBuffer *int `yaml:"activity_timeout_buffer"`
+	HeartbeatTimeout      *int `yaml:"heartbeat_timeout"`
+	TeamTurnMaxAttempts   *int `yaml:"team_turn_max_attempts"`
 }
 
 // ParseOperationalLimitsYAML reads the pipeline section used by tools outside the service
@@ -114,6 +126,28 @@ func ParseOperationalLimitsYAML(data []byte) (OperationalLimits, error) {
 	if limits.MaxGroupLabel, err = positive("max_group_label", stored.MaxGroupLabel); err != nil {
 		return OperationalLimits{}, err
 	}
+	if limits.DefaultStepTimeout, err = seconds("default_step_timeout", stored.DefaultStepTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.ActivityTimeout, err = seconds("activity_timeout", stored.ActivityTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	activityMaxAttempts, err := positive("activity_max_attempts", stored.ActivityMaxAttempts)
+	if err != nil {
+		return OperationalLimits{}, err
+	}
+	limits.ActivityMaxAttempts = int32(activityMaxAttempts)
+	if limits.ActivityTimeoutBuffer, err = seconds("activity_timeout_buffer", stored.ActivityTimeoutBuffer); err != nil {
+		return OperationalLimits{}, err
+	}
+	if limits.HeartbeatTimeout, err = seconds("heartbeat_timeout", stored.HeartbeatTimeout); err != nil {
+		return OperationalLimits{}, err
+	}
+	teamTurnMaxAttempts, err := positive("team_turn_max_attempts", stored.TeamTurnMaxAttempts)
+	if err != nil {
+		return OperationalLimits{}, err
+	}
+	limits.TeamTurnMaxAttempts = int32(teamTurnMaxAttempts)
 	if err := limits.Validate(); err != nil {
 		return OperationalLimits{}, err
 	}
@@ -147,6 +181,12 @@ func (l *OperationalLimits) Validate() error {
 		{"pipeline.default_command_timeout", int64(l.DefaultCommandTimeout)},
 		{"pipeline.max_command_timeout", int64(l.MaxCommandTimeout)},
 		{"pipeline.max_group_label", int64(l.MaxGroupLabel)},
+		{"pipeline.default_step_timeout", int64(l.DefaultStepTimeout)},
+		{"pipeline.activity_timeout", int64(l.ActivityTimeout)},
+		{"pipeline.activity_max_attempts", int64(l.ActivityMaxAttempts)},
+		{"pipeline.activity_timeout_buffer", int64(l.ActivityTimeoutBuffer)},
+		{"pipeline.heartbeat_timeout", int64(l.HeartbeatTimeout)},
+		{"pipeline.team_turn_max_attempts", int64(l.TeamTurnMaxAttempts)},
 	}
 	for _, setting := range values {
 		if setting.value <= 0 {
@@ -574,8 +614,8 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 	}
 	ownCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           TaskQueue,
-		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		StartToCloseTimeout: limits.ActivityTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
 	var stepCap time.Duration
 	if in.Step.Timeout != "" {
@@ -739,7 +779,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					memberTimeout := limits.TurnTimeout
 					reqTimeout := settings.TimeoutSeconds
 					if in.ResolveAgentSettings && settings.TimeoutSeconds > 0 {
-						memberTimeout = time.Duration(settings.TimeoutSeconds)*time.Second + time.Minute
+						memberTimeout = time.Duration(settings.TimeoutSeconds)*time.Second + limits.ActivityTimeoutBuffer
 					}
 					if stepCap > 0 && stepCap < memberTimeout {
 						memberTimeout = stepCap
@@ -750,8 +790,8 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					memberCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 						TaskQueue:           AgentService,
 						StartToCloseTimeout: memberTimeout,
-						HeartbeatTimeout:    30 * time.Second,
-						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+						HeartbeatTimeout:    limits.HeartbeatTimeout,
+						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.TeamTurnMaxAttempts},
 					})
 					turn := startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
 						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: lead, Agent: member.Ref,
@@ -831,7 +871,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 								fmt.Sprintf("team member %q failed: agent %q has no positive timeout_seconds", name, member.Ref), "InvalidAgent", nil,
 							)
 						}
-						memberTimeout = time.Duration(settings.TimeoutSeconds)*time.Second + time.Minute
+						memberTimeout = time.Duration(settings.TimeoutSeconds)*time.Second + limits.ActivityTimeoutBuffer
 					}
 					if stepCap > 0 && stepCap < memberTimeout {
 						memberTimeout = stepCap
@@ -842,8 +882,8 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					memberCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 						TaskQueue:           AgentService,
 						StartToCloseTimeout: memberTimeout,
-						HeartbeatTimeout:    30 * time.Second,
-						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+						HeartbeatTimeout:    limits.HeartbeatTimeout,
+						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.TeamTurnMaxAttempts},
 					})
 					turn = startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
 						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref,

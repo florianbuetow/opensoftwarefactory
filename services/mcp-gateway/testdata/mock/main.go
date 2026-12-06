@@ -106,8 +106,12 @@ func recordMockCall(path, name string) {
 
 func main() {
 	addr := flag.String("http", "", "HTTP listen address; omit for stdio")
+	readHeaderTimeoutSeconds := flag.Int("read-header-timeout-seconds", 0, "HTTP server read header timeout in seconds")
 	flag.Parse()
 	if *addr != "" {
+		if *readHeaderTimeoutSeconds <= 0 {
+			log.Fatal("-read-header-timeout-seconds must be positive")
+		}
 		http.HandleFunc("/calls", func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -178,7 +182,7 @@ func main() {
 				log.Printf("mock /mcp encode failed: %v", err)
 			}
 		})
-		server := &http.Server{Addr: *addr, ReadHeaderTimeout: 10 * time.Second}
+		server := &http.Server{Addr: *addr, ReadHeaderTimeout: time.Duration(*readHeaderTimeoutSeconds) * time.Second}
 		if err := server.ListenAndServe(); err != nil {
 			panic(err)
 		}

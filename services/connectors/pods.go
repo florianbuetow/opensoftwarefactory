@@ -212,7 +212,7 @@ func (s *service) change(ctx context.Context, id string, fn func(*devPod) error)
 		return devPod{}, err
 	}
 	// A change must survive even when the request that caused it was given up.
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.devPodSaveTimeout)
 	defer cancel()
 	if err := s.blobs.putJSON(save, podObject(id), p, "connectors", ""); err != nil {
 		return devPod{}, err
@@ -436,7 +436,7 @@ func (in *createInput) check() error {
 
 func (s *service) createPod(w http.ResponseWriter, r *http.Request) {
 	var in createInput
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -503,7 +503,7 @@ func (s *service) create(ctx context.Context, repo *repository, in *createInput)
 		repoName = repo.Name
 	}
 	timeoutSeconds, timeoutMode := s.resolvePodTimeout(repo, in)
-	deadline := s.now().Add(s.cfg.startTimeout + 15*time.Minute)
+	deadline := s.now().Add(s.cfg.startTimeout + s.cfg.devPodCreateWaitGrace)
 	for {
 		s.createMu.Lock()
 		existing, found := s.named(repoName, in.Name)
@@ -568,7 +568,7 @@ func (s *service) create(ctx context.Context, repo *repository, in *createInput)
 // discard clears away a dev pod that failed to start, also when the request that asked for it
 // was given up.
 func (s *service) discard(ctx context.Context, id string) {
-	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.devPodDiscardTimeout)
 	defer cancel()
 	if err := s.destroy(clean, id); err != nil {
 		s.log.Warn("clearing away a dev pod that failed to start", "pod", id, "error", err)
@@ -751,7 +751,7 @@ func (s *service) waitReady(ctx context.Context, id string) error {
 
 func (s *service) healthy(ctx context.Context, id string) error {
 	for _, server := range []podServer{workServer, helperServer} {
-		check, cancel := context.WithTimeout(ctx, 3*time.Second)
+		check, cancel := context.WithTimeout(ctx, s.cfg.devPodHealthTimeout)
 		status, _, err := s.callPod(check, id, server, http.MethodGet, "/healthz", nil)
 		cancel()
 		if err != nil {
@@ -805,7 +805,7 @@ type runInput struct {
 
 func (s *service) holdPod(w http.ResponseWriter, r *http.Request) {
 	var in runInput
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -833,7 +833,7 @@ func (s *service) holdPod(w http.ResponseWriter, r *http.Request) {
 // releasePod ends a run's hold. Releasing a pod that is gone already is not an error.
 func (s *service) releasePod(w http.ResponseWriter, r *http.Request) {
 	var in runInput
-	if err := readJSON(w, r, &in); err != nil {
+	if err := s.readJSON(w, r, &in); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -893,7 +893,7 @@ func (s *service) sweep(ctx context.Context) {
 		ttl := s.timeoutDuration(p)
 		mode := s.effectiveTimeoutMode(p)
 		switch {
-		case p.State == stateNew && now.Sub(p.Created) > s.cfg.startTimeout+30*time.Minute:
+		case p.State == stateNew && now.Sub(p.Created) > s.cfg.startTimeout+s.cfg.devPodStaleCreationGrace:
 			reason = "its creation was cut off"
 		case p.State == stateReady && listErr == nil && !inCluster[podName(p.ID)]:
 			reason = "its pod no longer exists"

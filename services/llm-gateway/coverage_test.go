@@ -358,14 +358,16 @@ func TestNormalizeUsageBranches(t *testing.T) {
 func TestUsageOutboxAndReplayErrorPaths(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 
+	timeouts, limits := testResolvedTimeouts(t), testResolvedLimits(t)
+
 	// Partial configuration fails beginUsageAttempt.
-	gPartial := &Gateway{usageReplayLimit: 100, blobstoreURL: "http://blob", log: logger, evidenceClient: &http.Client{}}
+	gPartial := &Gateway{usageReplayLimit: 100, timeouts: timeouts, limits: limits, blobstoreURL: "http://blob", log: logger, evidenceClient: &http.Client{}}
 	if err := gPartial.beginUsageAttempt(context.Background(), &usageContext{ID: "a"}); err == nil {
 		t.Fatal("expected error for partial usage config")
 	}
 
 	// Empty configuration returns nil for replayUsageOutbox and replayPendingUsage.
-	gEmpty := &Gateway{usageReplayLimit: 100, log: logger, evidenceClient: &http.Client{}}
+	gEmpty := &Gateway{usageReplayLimit: 100, timeouts: timeouts, limits: limits, log: logger, evidenceClient: &http.Client{}}
 	if err := gEmpty.replayUsageOutbox(context.Background()); err != nil {
 		t.Fatalf("replayUsageOutbox empty: %v", err)
 	}
@@ -389,7 +391,7 @@ func TestUsageOutboxAndReplayErrorPaths(t *testing.T) {
 	}))
 	defer errSrv.Close()
 
-	gErr := &Gateway{usageReplayLimit: 100, blobstoreURL: errSrv.URL, evaluationURL: errSrv.URL, log: logger, evidenceClient: errSrv.Client()}
+	gErr := &Gateway{usageReplayLimit: 100, timeouts: timeouts, limits: limits, blobstoreURL: errSrv.URL, evaluationURL: errSrv.URL, log: logger, evidenceClient: errSrv.Client()}
 	ob := &usageOutbox{Phase: phaseFinal, Measurement: usageMeasurement{ID: "m1", ArtifactID: usageOutboxPrefix + "/m1.json"}}
 	if err := gErr.storeOutbox(context.Background(), ob, true); err == nil {
 		t.Fatal("expected storeOutbox error")
@@ -434,7 +436,7 @@ func TestCompareExistingMeasurementAndCAS(t *testing.T) {
 	expectedBytes, _ := json.Marshal(base)
 
 	// 1. GET returns 500.
-	g := &Gateway{usageReplayLimit: 100, log: logger, evidenceClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	g := &Gateway{usageReplayLimit: 100, timeouts: testResolvedTimeouts(t), limits: testResolvedLimits(t), log: logger, evidenceClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error", Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}}
 	if err := g.compareExistingMeasurement(context.Background(), "http://eval/api/measurements/a1", expectedBytes); err == nil {
@@ -496,7 +498,8 @@ func TestReplayPendingUsageEdgeCases(t *testing.T) {
 		http.NotFound(w, nil)
 	}))
 	defer srv404.Close()
-	g404 := &Gateway{usageReplayLimit: 100, blobstoreURL: srv404.URL, evaluationURL: srv404.URL, log: logger, evidenceClient: srv404.Client()}
+	timeouts, limits := testResolvedTimeouts(t), testResolvedLimits(t)
+	g404 := &Gateway{usageReplayLimit: 100, timeouts: timeouts, limits: limits, blobstoreURL: srv404.URL, evaluationURL: srv404.URL, log: logger, evidenceClient: srv404.Client()}
 	if n, err := g404.pendingUsageCount(context.Background()); err != nil || n != 0 {
 		t.Fatalf("pendingUsageCount 404 = (%d, %v)", n, err)
 	}
@@ -509,7 +512,7 @@ func TestReplayPendingUsageEdgeCases(t *testing.T) {
 		_, _ = io.WriteString(w, `{"objects":[]}`)
 	}))
 	defer srvEmpty.Close()
-	gEmpty := &Gateway{usageReplayLimit: 100, blobstoreURL: srvEmpty.URL, evaluationURL: srvEmpty.URL, log: logger, evidenceClient: srvEmpty.Client()}
+	gEmpty := &Gateway{usageReplayLimit: 100, timeouts: timeouts, limits: limits, blobstoreURL: srvEmpty.URL, evaluationURL: srvEmpty.URL, log: logger, evidenceClient: srvEmpty.Client()}
 	if err := gEmpty.replayPendingUsage(context.Background(), true); err != nil {
 		t.Fatalf("replayPendingUsage empty = %v", err)
 	}
@@ -536,7 +539,7 @@ func TestReplayPendingUsageEdgeCases(t *testing.T) {
 		}
 	}))
 	defer srvBad.Close()
-	gBad := &Gateway{usageReplayLimit: 100, blobstoreURL: srvBad.URL, evaluationURL: srvBad.URL, log: logger, evidenceClient: srvBad.Client()}
+	gBad := &Gateway{usageReplayLimit: 100, timeouts: timeouts, limits: limits, blobstoreURL: srvBad.URL, evaluationURL: srvBad.URL, log: logger, evidenceClient: srvBad.Client()}
 	err := gBad.replayPendingUsage(context.Background(), true)
 	if err == nil {
 		t.Fatal("expected joined replay errors")

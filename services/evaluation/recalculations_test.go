@@ -27,7 +27,7 @@ func TestRecalculationReportsProjectionPendingThenComplete(t *testing.T) {
 	f.objects[measurementObject("usage", usage.ID)], _ = json.Marshal(usage)
 	f.objects[price.Key().objectID()], _ = json.Marshal(price)
 	f.mu.Unlock()
-	s := &service{blobs: blob.URL, orchestrator: orchestrator.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orchestrator.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	server := httptest.NewServer(s.routes())
 	defer server.Close()
 	code, data := request(t, http.MethodPost, server.URL+"/api/recalculations", `{"measurement_ids":["recalc-u"],"display_currency":"EUR"}`)
@@ -100,7 +100,7 @@ func TestRecalculationGetValidationAndErrorPaths(t *testing.T) {
 	f.objects[measurementObject(kindUsage, "u2")], _ = json.Marshal(usage2)
 	f.mu.Unlock()
 
-	s := &service{blobs: blob.URL, orchestrator: orchestrator.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orchestrator.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 

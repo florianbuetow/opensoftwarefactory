@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 import "opensoftwarefactory/integrations/internal/domain"
@@ -77,7 +78,7 @@ func TestHTTPBlobStoreAndKubeSecretStore(t *testing.T) {
 	}))
 	t.Cleanup(blobSrv.Close)
 
-	bs := NewHTTPBlobStore(blobSrv.URL, blobSrv.Client())
+	bs := NewHTTPBlobStore(blobSrv.URL, blobSrv.Client(), 16<<20)
 	if _, _, err := bs.GetWithRevision(t.Context(), "instances/a.json"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
@@ -158,7 +159,7 @@ func TestHTTPBlobStoreAndKubeSecretStore(t *testing.T) {
 	}))
 	t.Cleanup(kubeSrv.Close)
 
-	ks, err := NewKubeSecretStore(kubeSrv.URL, "osf", tokPath)
+	ks, err := NewKubeSecretStore(kubeSrv.URL, "osf", tokPath, 30*time.Second, 4<<20)
 	if err != nil {
 		t.Fatalf("NewKubeSecretStore err=%v", err)
 	}
@@ -180,7 +181,7 @@ func TestHTTPBlobStoreAndKubeSecretStore(t *testing.T) {
 	if err := ks.DeleteSecret(t.Context(), "osf-connector-a"); err != nil {
 		t.Fatalf("DeleteSecret 404 should ignore not found, got %v", err)
 	}
-	if _, err := NewKubeSecretStore("://bad", "ns", tokPath); err == nil {
+	if _, err := NewKubeSecretStore("://bad", "ns", tokPath, 30*time.Second, 4<<20); err == nil {
 		t.Fatal("expected invalid kube url error")
 	}
 	if _, err := bs.PutIfMatch(t.Context(), "x", []byte("{}"), "c", ""); err == nil {
@@ -191,7 +192,7 @@ func TestHTTPBlobStoreAndKubeSecretStore(t *testing.T) {
 	}
 
 	// Missing kube token file and invalid blobstore base URL fail cleanly.
-	missingTokKS, mkErr := NewKubeSecretStore(kubeSrv.URL, "osf", filepath.Join(t.TempDir(), "missing-tok"))
+	missingTokKS, mkErr := NewKubeSecretStore(kubeSrv.URL, "osf", filepath.Join(t.TempDir(), "missing-tok"), 30*time.Second, 4<<20)
 	if mkErr != nil {
 		t.Fatalf("NewKubeSecretStore=%v", mkErr)
 	}
@@ -199,7 +200,7 @@ func TestHTTPBlobStoreAndKubeSecretStore(t *testing.T) {
 	if _, secGetErr := missingTokKS.Secret(t.Context(), "any"); secGetErr == nil {
 		t.Fatal("expected missing token file error")
 	}
-	badBS := NewHTTPBlobStore("://bad-url", blobSrv.Client())
+	badBS := NewHTTPBlobStore("://bad-url", blobSrv.Client(), 16<<20)
 	if _, _, badErr := badBS.GetWithRevision(t.Context(), "x"); badErr == nil {
 		t.Fatal("expected bad blobstore url error")
 	}

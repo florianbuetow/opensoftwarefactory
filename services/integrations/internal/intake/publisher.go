@@ -24,7 +24,7 @@ type JetStreamClient interface {
 }
 
 // StreamConfig returns the required JetStream configuration for INTEGRATION_EVENTS.
-func StreamConfig(name string) jetstream.StreamConfig {
+func StreamConfig(name string, duplicates time.Duration) jetstream.StreamConfig {
 	return jetstream.StreamConfig{
 		Name:         name,
 		Subjects:     []string{"integrations.>"},
@@ -36,13 +36,13 @@ func StreamConfig(name string) jetstream.StreamConfig {
 		MaxMsgs:      -1,
 		MaxBytes:     -1,
 		MaxMsgSize:   -1,
-		Duplicates:   24 * time.Hour,
+		Duplicates:   duplicates,
 	}
 }
 
 // EnsureStream ensures INTEGRATION_EVENTS exists before webhook/poller ingestion starts.
-func EnsureStream(ctx context.Context, js JetStreamClient, name string, log *slog.Logger) error {
-	cfg := StreamConfig(name)
+func EnsureStream(ctx context.Context, js JetStreamClient, name string, duplicates, retryInterval time.Duration, log *slog.Logger) error {
+	cfg := StreamConfig(name, duplicates)
 	for {
 		if _, err := js.CreateOrUpdateStream(ctx, cfg); err == nil {
 			return nil
@@ -54,7 +54,7 @@ func EnsureStream(ctx context.Context, js JetStreamClient, name string, log *slo
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(retryInterval):
 		}
 	}
 }

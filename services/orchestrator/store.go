@@ -65,7 +65,7 @@ func openWorkflowStore(ctx context.Context, blobs workflowBlobs, limits *pipelin
 }
 
 // openWorkflowStoreWithRetry waits up to wait for the blobstore to answer.
-func openWorkflowStoreWithRetry(ctx context.Context, blobs workflowBlobs, limits *pipeline.OperationalLimits, logger *slog.Logger, wait time.Duration) (*workflowStore, error) {
+func openWorkflowStoreWithRetry(ctx context.Context, blobs workflowBlobs, limits *pipeline.OperationalLimits, logger *slog.Logger, wait, retryInterval time.Duration) (*workflowStore, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		s, err := openWorkflowStore(ctx, blobs, limits)
@@ -73,7 +73,7 @@ func openWorkflowStoreWithRetry(ctx context.Context, blobs workflowBlobs, limits
 			return s, err
 		}
 		logger.Warn("loading workflows failed, retrying", "error", err)
-		time.Sleep(2 * time.Second)
+		time.Sleep(retryInterval)
 	}
 }
 

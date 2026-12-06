@@ -50,7 +50,7 @@ type viewerResponse struct {
 
 func (s *service) createEventSession(w http.ResponseWriter, r *http.Request) {
 	var req createViewerRequest
-	if err := readJSON(w, r, &req); err != nil {
+	if err := s.readJSON(w, r, &req); err != nil {
 		s.fail(w, 400, err)
 		return
 	}
@@ -67,7 +67,7 @@ func (s *service) createEventSession(w http.ResponseWriter, r *http.Request) {
 	start := viewerStartSequence(info.State.FirstSeq, info.State.LastSeq, info.State.Msgs, s.cfg.viewerMaxRows)
 	name := "viewer-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	cfg := jetstream.ConsumerConfig{
-		Name: name, AckPolicy: jetstream.AckExplicitPolicy, InactiveThreshold: 10 * time.Minute,
+		Name: name, AckPolicy: jetstream.AckExplicitPolicy, InactiveThreshold: s.cfg.viewerSessionTTL,
 		FilterSubjects: []string{"factory.workflow.started", "factory.workflow.finished"}, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start,
 	}
 	if req.StartSequence != nil {
@@ -146,7 +146,7 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 	if query != "" {
 		fetchCount = s.cfg.viewerMaxRows
 	}
-	batch, err := session.consumer.Fetch(fetchCount, jetstream.FetchMaxWait(150*time.Millisecond))
+	batch, err := session.consumer.Fetch(fetchCount, jetstream.FetchMaxWait(s.cfg.viewerFetchWait))
 	if err != nil {
 		s.fail(w, 503, err)
 		return
@@ -199,7 +199,7 @@ func (s *service) fetchEventSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) runViewerCleanup(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(s.cfg.viewerCleanupInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -209,7 +209,7 @@ func (s *service) runViewerCleanup(ctx context.Context) {
 			var expired []string
 			s.viewerMu.Lock()
 			for id, session := range s.viewers {
-				if now.Sub(session.lastUsed) >= 10*time.Minute {
+				if now.Sub(session.lastUsed) >= s.cfg.viewerSessionTTL {
 					expired = append(expired, id)
 					delete(s.viewers, id)
 				}

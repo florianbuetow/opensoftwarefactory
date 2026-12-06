@@ -262,7 +262,7 @@ func TestChatModelFailurePersistsUserMessage(t *testing.T) {
 
 func TestChatStoreFailureDoesNotStartNewLog(t *testing.T) {
 	f := newFakes(t, chatAgentJSON, respond(finalResponse))
-	f.svc.Store = HTTPStore{BaseURL: "http://127.0.0.1:1/blobs", Client: http.DefaultClient}
+	f.svc.Store = HTTPStore{BaseURL: "http://127.0.0.1:1/blobs", Client: http.DefaultClient, MaxListBytes: testAgentSettings().MaxBlobListBytes}
 	if status, _ := postChat(t, f, chatBody()); status != http.StatusBadGateway {
 		t.Fatalf("response = %d", status)
 	}

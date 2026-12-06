@@ -174,6 +174,8 @@ func newSchedulerTestHarness(t *testing.T, now time.Time, sqldbURL string) (*ser
 		sqldbURL:              sqldbURL,
 		maxBodyBytes:          1 << 20,
 		metadataSchemaVersion: 1,
+		sqldbTimeout:          5 * time.Second,
+		registryTimeout:       10 * time.Second,
 		limits:                limits,
 	}
 	sched := newSchedulerService(srv, store, schedulerSettings{

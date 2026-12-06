@@ -3,11 +3,33 @@ transport:
   max_idle_conns: 100
   max_idle_conns_per_host: 16
   disable_compression: true
+server:
+  read_header_timeout_seconds: 10
+  idle_timeout_seconds: 60
+  shutdown_timeout_seconds: 10
+timeouts:
+  evidence_client_seconds: 10
+  model_list_seconds: 3
+  discovery_seconds: 8
+  selection_wait_seconds: 120
+  selection_poll_interval_seconds: 1
+  startup_replay_seconds: 30
+  usage_delivery_seconds: 10
+  usage_replay_interval_seconds: 30
+  usage_replay_seconds: 20
+limits:
+  max_request_body_bytes: 4194304
+  max_list_response_bytes: 4194304
+  max_provider_response_bytes: 16777216
+  max_evidence_response_bytes: 2097152
+  max_drain_bytes: 65536
+  max_error_snippet_bytes: 512
 log_level: DEBUG
 
 telemetry:
   queue_size: 512
   batch_size: 128
+  shutdown_timeout_seconds: 5
   endpoint: ""
   insecure: false
 

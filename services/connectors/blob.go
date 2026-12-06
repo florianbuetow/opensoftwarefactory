@@ -16,8 +16,10 @@ var errNotFound = errors.New("not found")
 
 // blobClient reads and writes objects of the blob store over HTTP.
 type blobClient struct {
-	http *http.Client
-	base string
+	http         *http.Client
+	base         string
+	maxBytes     int64
+	listMaxBytes int64
 }
 
 // closeAfter closes c and adds a failed Close to the error the caller returns.
@@ -57,7 +59,7 @@ func (b blobClient) get(ctx context.Context, id string) (data []byte, err error)
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("reading %s from the blob store: %s", id, resp.Status)
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, b.maxBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +179,7 @@ func (b blobClient) list(ctx context.Context, prefix string) (ids []string, err 
 			ID string `json:"id"`
 		} `json:"objects"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&listing)
+	err = json.NewDecoder(io.LimitReader(resp.Body, b.listMaxBytes)).Decode(&listing)
 	if err != nil {
 		return nil, err
 	}

@@ -390,6 +390,11 @@ func (s *service) advanceProjection(ctx context.Context, hour time.Time, generat
 	return false, nil
 }
 
+func nextHour(hour time.Time) time.Time {
+	h := hour.UTC()
+	return time.Date(h.Year(), h.Month(), h.Day(), h.Hour()+1, h.Minute(), h.Second(), h.Nanosecond(), time.UTC)
+}
+
 func (s *service) openObserveRequest(ctx context.Context, method, endpoint string, body []byte) (status int, data []byte, err error) {
 	if s.openobserve == "" || s.openobserveUser == "" || s.openobservePassword == "" {
 		return 0, nil, errors.New("OpenObserve is not configured")
@@ -405,12 +410,12 @@ func (s *service) openObserveRequest(ctx context.Context, method, endpoint strin
 		return 0, nil, err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxOpenObserveResponseBytes))
 	return resp.StatusCode, data, err
 }
 
 func (s *service) requestHourDelete(ctx context.Context, hour time.Time) (job string, definitive bool, err error) {
-	q := url.Values{"type": {"logs"}, "start": {strconv.FormatInt(hour.UnixMicro(), 10)}, "end": {strconv.FormatInt(hour.Add(time.Hour).UnixMicro(), 10)}}
+	q := url.Values{"type": {"logs"}, "start": {strconv.FormatInt(hour.UnixMicro(), 10)}, "end": {strconv.FormatInt(nextHour(hour).UnixMicro(), 10)}}
 	status, data, err := s.openObserveRequest(ctx, http.MethodDelete, "/api/default/streams/"+s.projectionStreamName()+"/data_by_time_range?"+q.Encode(), nil)
 	if err != nil {
 		return "", false, err
@@ -466,7 +471,7 @@ func (s *service) projectionEmpty(ctx context.Context, hour time.Time) (bool, er
 	if status/100 != 2 {
 		return false, fmt.Errorf("OpenObserve stream schema returned %d while verifying deletion", status)
 	}
-	result, err := s.openObserveSearch(ctx, "SELECT projection_id FROM \""+stream+"\"", hour, hour.Add(time.Hour), 0, 1, "")
+	result, err := s.openObserveSearch(ctx, "SELECT projection_id FROM \""+stream+"\"", hour, nextHour(hour), 0, 1, "")
 	return err == nil && !result.Partial && result.Total == 0, err
 }
 
@@ -483,7 +488,7 @@ func (s *service) projectionQuiescent(ctx context.Context, hour time.Time) (quie
 		return false, false, fmt.Errorf("OpenObserve stream schema returned %d", schemaStatus)
 	}
 	sql := "SELECT COUNT(*) AS record_count FROM \"" + stream + "\""
-	full, err := s.openObserveSearch(ctx, sql, hour, hour.Add(time.Hour), 0, 1, "")
+	full, err := s.openObserveSearch(ctx, sql, hour, nextHour(hour), 0, 1, "")
 	if err != nil {
 		return false, false, err
 	}
@@ -494,7 +499,7 @@ func (s *service) projectionQuiescent(ctx context.Context, hour time.Time) (quie
 	if !ok {
 		return false, false, errors.New("OpenObserve visible-count response omitted numeric record_count")
 	}
-	body, err := json.Marshal(map[string]any{"sql": "SELECT projection_id FROM \"" + stream + "\" ORDER BY _timestamp", "start_time": hour.UnixMicro(), "end_time": hour.Add(time.Hour).UnixMicro()})
+	body, err := json.Marshal(map[string]any{"sql": "SELECT projection_id FROM \"" + stream + "\" ORDER BY _timestamp", "start_time": hour.UnixMicro(), "end_time": nextHour(hour).UnixMicro()})
 	if err != nil {
 		return false, false, err
 	}
@@ -584,7 +589,7 @@ type (
 )
 
 func (s *service) verifyProjectionBatch(ctx context.Context, hour time.Time, offset, limit int) (identities []projectedIdentity, total int, partial bool, err error) {
-	result, err := s.openObserveSearch(ctx, "SELECT projection_id, generation FROM \""+s.projectionStreamName()+"\" ORDER BY projection_id", hour, hour.Add(time.Hour), offset, limit, "")
+	result, err := s.openObserveSearch(ctx, "SELECT projection_id, generation FROM \""+s.projectionStreamName()+"\" ORDER BY projection_id", hour, nextHour(hour), offset, limit, "")
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -691,7 +696,7 @@ func (s *service) snapshotRecord(ctx context.Context, kind, objectID string, hou
 	if json.Unmarshal(object.Data, &measurement) != nil {
 		return projectionSnapshotRecord{}, false, fmt.Errorf("canonical measurement %s is malformed", objectID)
 	}
-	if measurement.OccurredAt.Before(hour) || !measurement.OccurredAt.Before(hour.Add(time.Hour)) {
+	if measurement.OccurredAt.Before(hour) || !measurement.OccurredAt.Before(nextHour(hour)) {
 		return projectionSnapshotRecord{}, false, nil
 	}
 	raw, err := json.Marshal(measurement)

@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -16,13 +17,33 @@ type rawBlobLimits struct {
 	MaxHeaderValueBytes *int   `yaml:"max_header_value_bytes"`
 }
 
+type rawBlobServer struct {
+	ReadHeaderTimeoutSeconds        *int `yaml:"read_header_timeout_seconds"`
+	IdleTimeoutSeconds              *int `yaml:"idle_timeout_seconds"`
+	ShutdownTimeoutSeconds          *int `yaml:"shutdown_timeout_seconds"`
+	TelemetryShutdownTimeoutSeconds *int `yaml:"telemetry_shutdown_timeout_seconds"`
+}
+
 type blobConfig struct {
 	Limits rawBlobLimits `yaml:"limits"`
+	Server rawBlobServer `yaml:"server"`
 }
 
 type blobLimits struct {
 	MaxObjectBytes      int64
 	MaxHeaderValueBytes int
+}
+
+type blobServerConfig struct {
+	ReadHeaderTimeout        time.Duration
+	IdleTimeout              time.Duration
+	ShutdownTimeout          time.Duration
+	TelemetryShutdownTimeout time.Duration
+}
+
+type resolvedBlobConfig struct {
+	Limits blobLimits
+	Server blobServerConfig
 }
 
 func loadBlobConfig(path string) (_ blobConfig, err error) {
@@ -58,20 +79,54 @@ func (c blobConfig) MaxHeaderValueBytes() (int, error) {
 	return *c.Limits.MaxHeaderValueBytes, nil
 }
 
-func (c blobConfig) resolve() (blobLimits, error) {
+func requiredSeconds(v *int, key string) (time.Duration, error) {
+	if v == nil {
+		return 0, fmt.Errorf("missing required configuration key %s", key)
+	}
+	if *v <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return time.Duration(*v) * time.Second, nil
+}
+
+func (c blobConfig) resolve() (resolvedBlobConfig, error) {
 	maxObjectBytes, err := c.MaxObjectBytes()
 	if err != nil {
-		return blobLimits{}, err
+		return resolvedBlobConfig{}, err
 	}
 	maxHeaderValueBytes, err := c.MaxHeaderValueBytes()
 	if err != nil {
-		return blobLimits{}, err
+		return resolvedBlobConfig{}, err
 	}
 	if maxObjectBytes <= 0 || maxObjectBytes == math.MaxInt64 {
-		return blobLimits{}, fmt.Errorf("limits.max_object_bytes must be between 1 and MaxInt64-1")
+		return resolvedBlobConfig{}, fmt.Errorf("limits.max_object_bytes must be between 1 and MaxInt64-1")
 	}
 	if maxHeaderValueBytes <= 0 {
-		return blobLimits{}, fmt.Errorf("limits.max_header_value_bytes must be positive")
+		return resolvedBlobConfig{}, fmt.Errorf("limits.max_header_value_bytes must be positive")
 	}
-	return blobLimits{MaxObjectBytes: maxObjectBytes, MaxHeaderValueBytes: maxHeaderValueBytes}, nil
+	readHeaderTimeout, err := requiredSeconds(c.Server.ReadHeaderTimeoutSeconds, "server.read_header_timeout_seconds")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
+	idleTimeout, err := requiredSeconds(c.Server.IdleTimeoutSeconds, "server.idle_timeout_seconds")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
+	shutdownTimeout, err := requiredSeconds(c.Server.ShutdownTimeoutSeconds, "server.shutdown_timeout_seconds")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
+	telemetryShutdownTimeout, err := requiredSeconds(c.Server.TelemetryShutdownTimeoutSeconds, "server.telemetry_shutdown_timeout_seconds")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
+	return resolvedBlobConfig{
+		Limits: blobLimits{MaxObjectBytes: maxObjectBytes, MaxHeaderValueBytes: maxHeaderValueBytes},
+		Server: blobServerConfig{
+			ReadHeaderTimeout:        readHeaderTimeout,
+			IdleTimeout:              idleTimeout,
+			ShutdownTimeout:          shutdownTimeout,
+			TelemetryShutdownTimeout: telemetryShutdownTimeout,
+		},
+	}, nil
 }

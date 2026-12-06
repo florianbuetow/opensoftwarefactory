@@ -39,6 +39,14 @@ reconnect_base_seconds: 1
 reconnect_max_seconds: 30
 token_refresh_skew_seconds: 300
 default_cooldown_seconds: 15
+read_header_timeout_seconds: 10
+shutdown_timeout_seconds: 10
+telemetry_shutdown_timeout_seconds: 5
+kube_timeout_seconds: 30
+max_blob_bytes: 16777216
+stream_duplicates_seconds: 86400
+stream_provision_retry_seconds: 1
+slack_webhook_skew_seconds: 300
 `
 }
 
@@ -53,8 +61,15 @@ func TestLoadValidAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load valid config failed: %v", err)
 	}
-	if cfg.ListenAddr != ":8086" || cfg.DefaultPollInterval != time.Minute || cfg.APITimeout != 15*time.Second {
+	if cfg.ListenAddr != ":8086" || cfg.DefaultPollInterval != time.Minute || cfg.APITimeout != 15*time.Second ||
+		cfg.ReadHeaderTimeout != 10*time.Second || cfg.ShutdownTimeout != 10*time.Second ||
+		cfg.TelemetryShutdownTimeout != 5*time.Second || cfg.KubeTimeout != 30*time.Second ||
+		cfg.MaxBlobBytes != 16<<20 || cfg.StreamDuplicates != 24*time.Hour ||
+		cfg.StreamProvisionRetry != time.Second || cfg.SlackWebhookSkew != 5*time.Minute {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+	if _, err := Load("../../../../infra/kubernetes/base/integrations/config.yaml"); err != nil {
+		t.Fatalf("Load base integrations config failed: %v", err)
 	}
 
 	// Unknown field fails strictly.

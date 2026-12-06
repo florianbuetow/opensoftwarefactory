@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,18 +46,25 @@ type cluster interface {
 
 // kubeClient talks to the Kubernetes REST API with the service account of the pod it runs in.
 type kubeClient struct {
-	http      *http.Client
-	baseURL   *url.URL
-	namespace string
-	tokenFile string
+	http             *http.Client
+	baseURL          *url.URL
+	namespace        string
+	tokenFile        string
+	maxResponseBytes int64
 }
 
 // newKubeClient trusts the cluster's certificate authority when the service account provides
 // one. Outside a cluster the client is still created; its calls then fail with a clear error.
-func newKubeClient(base, namespace, tokenFile string) (*kubeClient, error) {
+func newKubeClient(base, namespace, tokenFile string, timeout time.Duration, maxResponseBytes int64) (*kubeClient, error) {
 	parsed, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || (parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS) || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid Kubernetes API URL %q", base)
+	}
+	if timeout <= 0 {
+		return nil, errors.New("server.kube_timeout_seconds must be positive")
+	}
+	if maxResponseBytes <= 0 {
+		return nil, errors.New("server.kube_max_response_bytes must be positive")
 	}
 	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -71,10 +79,11 @@ func newKubeClient(base, namespace, tokenFile string) (*kubeClient, error) {
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	return &kubeClient{
-		baseURL:   parsed,
-		namespace: namespace,
-		tokenFile: tokenFile,
-		http:      &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		baseURL:          parsed,
+		namespace:        namespace,
+		tokenFile:        tokenFile,
+		maxResponseBytes: maxResponseBytes,
+		http:             &http.Client{Timeout: timeout, Transport: transport},
 	}, nil
 }
 
@@ -138,7 +147,7 @@ func (k *kubeClient) do(ctx context.Context, method, path string, in, out any) (
 		return 0, fmt.Errorf("the Kubernetes API is not reachable: %w", err)
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, k.maxResponseBytes))
 	if err != nil {
 		return resp.StatusCode, err
 	}

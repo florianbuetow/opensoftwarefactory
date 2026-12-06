@@ -30,6 +30,7 @@ func TestRegisterProvidersAndEnvHelpers(t *testing.T) {
 		MentionHandle:       "@factory",
 		DefaultPollInterval: time.Minute,
 		DefaultCooldown:     15 * time.Second,
+		SlackWebhookSkew:    5 * time.Minute,
 	}
 	tc := transport.NewClient(nil, time.Second, 1<<20)
 	oauthMgr := oauth.NewManager(nil, func(id string) string { return id }, time.Minute)
@@ -101,6 +102,14 @@ reconnect_base_seconds: 1
 reconnect_max_seconds: 5
 token_refresh_skew_seconds: 30
 default_cooldown_seconds: 10
+read_header_timeout_seconds: 10
+shutdown_timeout_seconds: 10
+telemetry_shutdown_timeout_seconds: 5
+kube_timeout_seconds: 30
+max_blob_bytes: 16777216
+stream_duplicates_seconds: 86400
+stream_provision_retry_seconds: 1
+slack_webhook_skew_seconds: 300
 `), 0o600)
 	t.Setenv("INTEGRATIONS_CONFIG", cfgPath)
 	t.Setenv("NATS_INTEGRATIONS_USER", "")

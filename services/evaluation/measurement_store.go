@@ -60,7 +60,7 @@ func (s *service) readObject(ctx context.Context, id string) (object storedObjec
 	if resp.StatusCode/100 != 2 {
 		return storedObject{}, fmt.Errorf("reading blob %s: %s", id, resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxBlobBytes))
 	if err != nil {
 		return storedObject{}, err
 	}
@@ -142,7 +142,7 @@ func (s *service) writeObject(ctx context.Context, id string, value any, conditi
 		return "", errPrecondition
 	}
 	if resp.StatusCode == http.StatusBadRequest {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxErrorBodyBytes))
 		if readErr != nil {
 			return "", fmt.Errorf("invalid conditional blob write (reading error body failed: %w)", readErr)
 		}
@@ -273,8 +273,8 @@ func (s *service) listObjects(ctx context.Context, prefix string) ([]string, err
 	return ids, nil
 }
 
-func decodeStrictJSON(w http.ResponseWriter, r *http.Request, out any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+func (s *service) decodeStrictJSON(w http.ResponseWriter, r *http.Request, out any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.settings.MaxRequestBodyBytes))
 	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {

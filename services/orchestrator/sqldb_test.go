@@ -37,7 +37,7 @@ func TestSQLDBRunSynchronizationUsesTraceIDContract(t *testing.T) {
 	}))
 	t.Cleanup(sqldb.Close)
 
-	server := &server{sqldbURL: sqldb.URL + "/root/", httpClient: sqldb.Client()}
+	server := &server{sqldbURL: sqldb.URL + "/root/", httpClient: sqldb.Client(), sqldbTimeout: 5 * time.Second}
 	started := time.Date(2026, 12, 1, 10, 11, 12, 0, time.FixedZone("test", 3600))
 	run := &RunRecord{
 		TraceID:         "0123456789abcdef0123456789abcdef",

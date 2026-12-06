@@ -105,7 +105,7 @@ func (c *jetStreamComms) ensureConsumer(ctx context.Context, stream jetstream.St
 		FilterSubject: teamChannelSubject(traceID, team, channel),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
-		AckWait:       30 * time.Second,
+		AckWait:       c.settings.AckWait,
 	})
 }
 

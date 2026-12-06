@@ -720,7 +720,7 @@ func (s *schedulerService) fetchRuns(ctx context.Context, filter url.Values) (ru
 	if s.server.sqldbURL == "" || s.server.httpClient == nil {
 		return nil, nil
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, s.server.sqldbTimeout)
 	defer cancel()
 	req, err := s.server.newSQLDBRequest(reqCtx, http.MethodGet, "/api/runs", http.NoBody)
 	if err != nil {

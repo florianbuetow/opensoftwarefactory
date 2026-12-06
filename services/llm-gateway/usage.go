@@ -342,7 +342,7 @@ func (g *Gateway) completeUsage(ctx context.Context, c *usageContext, raw json.R
 	outbox := usageOutbox{Phase: phaseFinal, Measurement: normalizeUsage(&measured, raw, complete), Attribution: usageAttribution{
 		ActivityID: c.ActivityID, ActivityAttempt: c.ActivityAttempt, Turn: c.Turn, AgentRef: c.AgentRef, RequestSettings: c.RequestSettings,
 	}}
-	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.timeouts.usageDelivery)
 	defer cancel()
 	var err error
 	for range 3 {
@@ -382,7 +382,7 @@ func (g *Gateway) storeOutbox(ctx context.Context, outbox *usageOutbox, createOn
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); drainErr != nil {
+	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
 		return drainErr
 	}
 	if resp.StatusCode/100 != 2 {
@@ -411,7 +411,7 @@ func (g *Gateway) storePending(ctx context.Context, pending usagePending, create
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); drainErr != nil {
+	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
 		return drainErr
 	}
 	if resp.StatusCode/100 != 2 {
@@ -431,7 +431,7 @@ func (g *Gateway) deletePending(ctx context.Context, id string) (err error) {
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); drainErr != nil {
+	if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
 		return drainErr
 	}
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound {
@@ -458,7 +458,7 @@ func (g *Gateway) deliverOutbox(ctx context.Context, outbox *usageOutbox) error 
 			err = doErr
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, g.limits.maxEvidenceResponseBytes))
 		closeErr := resp.Body.Close()
 		if readErr != nil {
 			err = errors.Join(readErr, closeErr)
@@ -496,7 +496,7 @@ func (g *Gateway) compareExistingMeasurement(ctx context.Context, endpoint strin
 		return err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, g.limits.maxEvidenceResponseBytes))
 	if err != nil {
 		return err
 	}
@@ -530,7 +530,7 @@ func (g *Gateway) compareExistingMeasurement(ctx context.Context, endpoint strin
 				return doErr
 			}
 			defer func() { err = closeAfter(err, resp.Body) }()
-			if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); drainErr != nil {
+			if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
 				return drainErr
 			}
 			if resp.StatusCode/100 == 2 {
@@ -588,7 +588,7 @@ func (g *Gateway) pendingUsageCount(ctx context.Context) (_ int, err error) {
 	var listing struct {
 		Objects []json.RawMessage `json:"objects"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&listing); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, g.limits.maxListResponseBytes)).Decode(&listing); err != nil {
 		return 0, err
 	}
 	return len(listing.Objects), nil
@@ -618,7 +618,7 @@ func (g *Gateway) replayPendingUsage(ctx context.Context, recoverActive bool) (e
 			ID string `json:"id"`
 		} `json:"objects"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&listing); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, g.limits.maxListResponseBytes)).Decode(&listing); err != nil {
 		return err
 	}
 	if len(listing.Objects) == 0 {
@@ -687,18 +687,18 @@ func (g *Gateway) getBlobJSON(ctx context.Context, id string, target any) (err e
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", id, resp.Status)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(target)
+	return json.NewDecoder(io.LimitReader(resp.Body, g.limits.maxEvidenceResponseBytes)).Decode(target)
 }
 
 func (g *Gateway) replayUsageOutboxLoop(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(g.timeouts.usageReplayInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			replayCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			replayCtx, cancel := context.WithTimeout(ctx, g.timeouts.usageReplay)
 			if err := g.replayPendingUsage(replayCtx, false); err != nil {
 				g.log.Warn("usage outbox replay incomplete", "error", err)
 			}

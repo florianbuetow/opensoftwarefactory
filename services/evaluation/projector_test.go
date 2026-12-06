@@ -216,7 +216,7 @@ func TestIngestionHTTP200WithFailedRowsIsNotComplete(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"status": []map[string]int{{"successful": 1, "failed": 1}}})
 	}))
 	defer server.Close()
-	s := &service{openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient}
+	s := &service{openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, settings: testServiceSettings()}
 	definitive, err := s.ingestProjection(t.Context(), []map[string]any{{"id": 1}, {"id": 2}})
 	var partial partialIngestError
 	if err == nil || !definitive || !errors.As(err, &partial) {
@@ -400,7 +400,7 @@ func TestPersistenceBarrierRejectsMissingCountsAndPartialSearch(t *testing.T) {
 				writeJSON(w, 200, test.full)
 			}))
 			defer server.Close()
-			s := &service{openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient}
+			s := &service{openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", http: http.DefaultClient, settings: testServiceSettings()}
 			quiescent, _, err := s.projectionQuiescent(t.Context(), hour)
 			if quiescent || test.wantErr != (err != nil) {
 				t.Fatalf("quiescent=%v err=%v", quiescent, err)
@@ -433,7 +433,7 @@ func TestMissingStreamRequiresConfirmedSchema404(t *testing.T) {
 			}))
 			defer server.Close()
 			_, blob, orch := newFixture(t)
-			s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", projectionStream: "smoke_unique", http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+			s := &service{blobs: blob.URL, orchestrator: orch.URL, openobserve: server.URL, openobserveUser: "u", openobservePassword: "p", projectionStream: "smoke_unique", http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 			_, _ = s.advanceProjection(t.Context(), time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), 1)
 			if (deletes == 1) != test.wantDelete || searches != 0 {
 				t.Fatalf("delete=%d search=%d", deletes, searches)
@@ -560,7 +560,7 @@ func TestProjectorInt64Helpers(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer sqlSrv.Close()
-	s := &service{sqldb: sqlSrv.URL, http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler)}
+	s := &service{sqldb: sqlSrv.URL, http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	s.syncMeasurementToSQLDB(t.Context(), []byte(`{"id":"m-1"}`))
 	s.syncMeasurementToSQLDB(t.Context(), []byte(`{bad`))
 	s.syncCostToSQLDB(t.Context(), &CurrentCost{UsageID: "u-1"})
@@ -569,9 +569,9 @@ func TestProjectorInt64Helpers(t *testing.T) {
 	s.syncConversionToSQLDB(t.Context(), nil)
 	s.deleteConversionFromSQLDB(t.Context(), ConversionKey{FromCurrency: "EUR", ToCurrency: "USD"})
 	s.sendSQLDB(t.Context(), http.MethodGet, "/api/ping", map[string][]string{"k": {"v"}}, nil, "ping")
-	badReqSrv := &service{sqldb: "://bad", http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler)}
+	badReqSrv := &service{sqldb: "://bad", http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	badReqSrv.sendSQLDB(t.Context(), http.MethodGet, "/api/ping", nil, nil, "bad-req")
-	downSrv := &service{sqldb: "http://127.0.0.1:1", http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler)}
+	downSrv := &service{sqldb: "http://127.0.0.1:1", http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	downSrv.sendSQLDB(t.Context(), http.MethodGet, "/api/ping", nil, nil, "down")
 	if seen != 5 {
 		t.Fatalf("expected 5 SQLDB sync calls, got %d", seen)

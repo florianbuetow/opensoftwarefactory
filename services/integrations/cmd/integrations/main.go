@@ -52,18 +52,6 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	shutdownTelemetry, err := initTelemetry(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if shutErr := shutdownTelemetry(shutdownCtx); shutErr != nil {
-			log.Warn("telemetry shutdown failed", "error", shutErr)
-		}
-	}()
-
 	cfgPath, err := requiredEnv("INTEGRATIONS_CONFIG")
 	if err != nil {
 		return err
@@ -81,13 +69,25 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	shutdownTelemetry, err := initTelemetry(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.TelemetryShutdownTimeout)
+		defer cancel()
+		if shutErr := shutdownTelemetry(shutdownCtx); shutErr != nil {
+			log.Warn("telemetry shutdown failed", "error", shutErr)
+		}
+	}()
+
 	httpClient := &http.Client{
 		Timeout:   cfg.APITimeout,
 		Transport: otelhttp.NewTransport(http.DefaultTransport),
 	}
 	tc := transport.NewClient(httpClient, cfg.APITimeout, cfg.MaxResponseBytes)
-	blobs := store.NewHTTPBlobStore(cfg.BlobstoreURL, httpClient)
-	secrets, err := store.NewKubeSecretStore(cfg.KubeAPIURL, cfg.PodNamespace, cfg.KubeTokenFile)
+	blobs := store.NewHTTPBlobStore(cfg.BlobstoreURL, httpClient, cfg.MaxBlobBytes)
+	secrets, err := store.NewKubeSecretStore(cfg.KubeAPIURL, cfg.PodNamespace, cfg.KubeTokenFile, cfg.KubeTimeout, cfg.MaxResponseBytes)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func run(log *slog.Logger) error {
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           otelhttp.NewHandler(srv.Handler(), "integrations"),
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 	}
 
 	errCh := make(chan error, 1)
@@ -122,7 +122,7 @@ func run(log *slog.Logger) error {
 	}()
 
 	go func() {
-		if ensureErr := intake.EnsureStream(ctx, js, cfg.IntegrationStream, log); ensureErr != nil {
+		if ensureErr := intake.EnsureStream(ctx, js, cfg.IntegrationStream, cfg.StreamDuplicates, cfg.StreamProvisionRetry, log); ensureErr != nil {
 			if ctx.Err() == nil {
 				log.Error("provisioning integration stream failed", "error", ensureErr)
 			}
@@ -136,7 +136,7 @@ func run(log *slog.Logger) error {
 	case serveErr := <-errCh:
 		return serveErr
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		return httpSrv.Shutdown(shutdownCtx)
 	}
@@ -153,7 +153,7 @@ func registerProviders(cfg *config.Config, tc *transport.Client, oauthMgr *oauth
 	reg.Register(linear.New(tc, cfg.LinearAPIURL, cfg.LinearMCPURL, cfg.MentionHandle, pollSec))
 	reg.Register(jira.New(tc, cfg.AtlassianMCPURL, cfg.MentionHandle, pollSec))
 	reg.Register(confluence.New(tc, cfg.AtlassianMCPURL, cfg.MentionHandle, pollSec))
-	reg.Register(slack.New(tc, cfg.SlackAPIURL, cfg.SlackMCPURL, cfg.MentionHandle))
+	reg.Register(slack.New(tc, cfg.SlackAPIURL, cfg.SlackMCPURL, cfg.MentionHandle, cfg.SlackWebhookSkew))
 	reg.Register(discord.New(tc, cfg.DiscordAPIURL, cfg.DiscordGatewayURL, cfg.MentionHandle))
 	reg.Register(telegram.New(tc, cfg.TelegramAPIURL, cfg.MentionHandle, pollSec))
 	reg.Register(twitchProv)

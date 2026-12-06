@@ -63,6 +63,12 @@ func run() error {
 		DefaultCommandTimeout: settings.Pipeline.DefaultCommandTimeout,
 		MaxCommandTimeout:     settings.Pipeline.MaxCommandTimeout,
 		MaxGroupLabel:         settings.Pipeline.MaxGroupLabel,
+		DefaultStepTimeout:    settings.Pipeline.DefaultStepTimeout,
+		ActivityTimeout:       settings.Pipeline.ActivityTimeout,
+		ActivityMaxAttempts:   settings.Pipeline.ActivityMaxAttempts,
+		ActivityTimeoutBuffer: settings.Pipeline.ActivityTimeoutBuffer,
+		HeartbeatTimeout:      settings.Pipeline.HeartbeatTimeout,
+		TeamTurnMaxAttempts:   settings.Pipeline.TeamTurnMaxAttempts,
 	}
 	err = limits.Validate()
 	if err != nil {
@@ -74,7 +80,7 @@ func run() error {
 		return err
 	}
 	blobs.Client = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	workflows, err := openWorkflowStoreWithRetry(context.Background(), blobs, &limits, logger, time.Minute)
+	workflows, err := openWorkflowStoreWithRetry(context.Background(), blobs, &limits, logger, time.Minute, settings.HTTP.StoreRetryInterval)
 	if err != nil {
 		return fmt.Errorf("loading workflows: %w", err)
 	}
@@ -90,7 +96,7 @@ func run() error {
 		return fmt.Errorf("initializing telemetry: %w", err)
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), settings.HTTP.TelemetryShutdownTimeout)
 		defer cancel()
 		if shutdownErr := shutdownTelemetry(ctx); shutdownErr != nil {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
@@ -100,12 +106,12 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("creating tracing interceptor: %w", err)
 	}
-	c, err := pipeline.Dial(tracing)
+	c, err := pipeline.Dial(settings.Temporal.DialTimeout, settings.Temporal.DialRetryInterval, tracing)
 	if err != nil {
 		return fmt.Errorf("connecting to Temporal: %w", err)
 	}
 	defer c.Close()
-	nc, js, err := connectNATS()
+	nc, js, err := connectNATS(settings.Events.StreamSetupTimeout)
 	if err != nil {
 		return fmt.Errorf("connecting to JetStream: %w", err)
 	}
@@ -123,7 +129,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	connectorsClient, err := pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.MaxBodyBytes)
+	connectorsClient, err := pipeline.NewHTTPConnectorsFromEnv(blobs.Client, settings.HTTP.MaxBodyBytes)
 	if err != nil {
 		return err
 	}
@@ -147,7 +153,7 @@ func run() error {
 	}
 	comms := newJetStreamComms(js, blobs, settings.TeamComms)
 	sqldbURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SQLDB_URL")), "/")
-	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, Comms: comms, EvaluationURL: evaluationURL, SQLDBURL: sqldbURL, HTTPClient: blobs.Client, MaxBodyBytes: settings.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
+	w.RegisterActivity(&pipeline.Activities{Store: blobs, Conditional: blobs, Comms: comms, EvaluationURL: evaluationURL, SQLDBURL: sqldbURL, SQLDBTimeout: settings.HTTP.SQLDBTimeout, HTTPClient: blobs.Client, MaxBodyBytes: settings.HTTP.MaxBodyBytes, LoadDefinitions: func() ([]pipeline.Definition, error) {
 		cfg, snapshotErr := workflows.snapshot()
 		return cfg.Workflows, snapshotErr
 	}, DescribeAgent: agentDescriber(agents, logger), LoadAgentSettings: func(ctx context.Context, ref string) (pipeline.AgentExecutionSettings, error) {
@@ -176,18 +182,19 @@ func run() error {
 	defer w.Stop()
 
 	s := &server{
-		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace}, comms: comms, agents: agents.settings, logger: logger,
+		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace, describeTimeout: settings.Temporal.DescribeTimeout}, comms: comms, agents: agents.settings, logger: logger,
 		agentURL: strings.TrimRight(agentURL, "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
-		maxBodyBytes: settings.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
-		recalculationBatchSize: settings.RecalculationBatchSize, limits: limits, commsConfig: settings.TeamComms,
+		maxBodyBytes: settings.HTTP.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
+		sqldbTimeout: settings.HTTP.SQLDBTimeout, registryTimeout: settings.HTTP.RegistryTimeout,
+		recalculation: settings.Recalculation, limits: limits, commsConfig: settings.TeamComms,
 	}
-	httpServer := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(s.routes(), "orchestrator.http"), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	httpServer := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(s.routes(), "orchestrator.http"), ReadHeaderTimeout: settings.HTTP.ReadHeaderTimeout, IdleTimeout: settings.HTTP.IdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	events := &eventService{temporal: c, store: blobs, js: js, interval: 5 * time.Second, log: logger, http: blobs.Client, evaluationURL: evaluationURL, maxBodyBytes: settings.MaxBodyBytes}
+	events := &eventService{temporal: c, store: blobs, js: js, interval: settings.Events.PollInterval, log: logger, http: blobs.Client, evaluationURL: evaluationURL, maxBodyBytes: settings.HTTP.MaxBodyBytes}
 	s.events = events
 	s.scheduler = newSchedulerService(s, blobs, settings.Scheduler)
-	s.intake = newIntakeService(blobs, intakeJS, s.acceptIntakeRun, logger, workflowStream, githubStream, integrationStream, settings.MaxBodyBytes, settings.Intake)
+	s.intake = newIntakeService(blobs, intakeJS, s.acceptIntakeRun, logger, workflowStream, githubStream, integrationStream, settings.HTTP.MaxBodyBytes, settings.Intake)
 	go events.run(ctx)
 	go s.scheduler.run(ctx)
 	go s.intake.run(ctx)
@@ -202,7 +209,7 @@ func run() error {
 			return err
 		}
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), settings.HTTP.ShutdownTimeout)
 		defer cancel()
 		return httpServer.Shutdown(drain)
 	}
@@ -210,8 +217,9 @@ func run() error {
 }
 
 type temporalRunner struct {
-	c         client.Client
-	namespace string
+	c               client.Client
+	namespace       string
+	describeTimeout time.Duration
 }
 
 // Start uses the trace ID as the Temporal workflow ID, so each run is
@@ -242,7 +250,7 @@ func (r temporalRunner) StartExecution(ctx context.Context, in *pipeline.Input) 
 		}
 		// A deadline or transport error can be ambiguous: Temporal may have accepted this
 		// start even though this client missed the response.
-		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.describeTimeout)
 		defer cancel()
 		if desc, describeErr := r.c.DescribeWorkflowExecution(checkCtx, in.TraceID, ""); describeErr == nil && desc.GetWorkflowExecutionInfo().GetExecution().GetRunId() != "" {
 			return desc.GetWorkflowExecutionInfo().GetExecution().GetRunId(), nil

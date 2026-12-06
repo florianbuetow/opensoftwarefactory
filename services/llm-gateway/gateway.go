@@ -39,6 +39,8 @@ type Gateway struct {
 	blobstoreURL     string
 	evaluationURL    string
 	providers        []*Provider
+	timeouts         resolvedTimeouts
+	limits           resolvedLimits
 	mu               sync.RWMutex
 	replayMu         sync.Mutex
 	replayOffset     int
@@ -47,6 +49,14 @@ type Gateway struct {
 
 func newGateway(c *Config, l *slog.Logger) (*Gateway, error) {
 	replayLimit, err := c.GetUsageReplayLimit()
+	if err != nil {
+		return nil, err
+	}
+	timeouts, err := c.resolveTimeouts()
+	if err != nil {
+		return nil, err
+	}
+	limits, err := c.resolveLimits()
 	if err != nil {
 		return nil, err
 	}
@@ -77,8 +87,9 @@ func newGateway(c *Config, l *slog.Logger) (*Gateway, error) {
 	}
 	return &Gateway{
 		usageReplayLimit: replayLimit, routes: routes, selections: make(map[string]map[string]string), providers: providers, transport: t, log: l,
+		timeouts: timeouts, limits: limits,
 		blobstoreURL: strings.TrimRight(c.BlobstoreURL, "/"), evaluationURL: strings.TrimRight(c.EvaluationURL, "/"),
-		evidenceClient: &http.Client{Timeout: 10 * time.Second},
+		evidenceClient: &http.Client{Timeout: timeouts.evidenceClient},
 	}, nil
 }
 
@@ -489,9 +500,9 @@ func (g *Gateway) listModels(ctx context.Context) []modelInfo {
 	return out
 }
 
-// providerModels lists the upstream models a provider serves now, at most three seconds.
+// providerModels lists the upstream models a provider serves now within the configured timeout.
 func (g *Gateway) providerModels(ctx context.Context, p *Provider) providerCatalog {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, g.timeouts.modelList)
 	defer cancel()
 	catalog, _, err := g.discoverProvider(ctx, p)
 	if err != nil {

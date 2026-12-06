@@ -276,7 +276,7 @@ func hasMissingField(missing []string, field string) bool {
 
 func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 	var m Measurement
-	if err := decodeStrictJSON(w, r, &m); err != nil {
+	if err := s.decodeStrictJSON(w, r, &m); err != nil {
 		s.fail(w, 400, err)
 		return
 	}

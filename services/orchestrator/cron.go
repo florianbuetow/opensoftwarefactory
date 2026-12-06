@@ -177,12 +177,16 @@ func (c *cronSpec) matches(local time.Time) bool {
 		c.dayMatches(local)
 }
 
+func addUTCMinutes(t time.Time, minutes int) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute()+minutes, 0, 0, time.UTC)
+}
+
 // nextAfter returns the first matching UTC minute strictly after after in loc.
 func (c *cronSpec) nextAfter(loc *time.Location, after time.Time) (time.Time, bool) {
 	if loc == nil {
 		loc = time.UTC
 	}
-	cur := after.UTC().Truncate(time.Minute).Add(time.Minute)
+	cur := addUTCMinutes(after.UTC(), 1)
 	limit := cur.Add(4 * 366 * 24 * time.Hour)
 	for !cur.After(limit) {
 		local := cur.In(loc)
@@ -190,10 +194,10 @@ func (c *cronSpec) nextAfter(loc *time.Location, after time.Time) (time.Time, bo
 			return cur, true
 		}
 		if (!c.hours[local.Hour()] || !c.months[int(local.Month())] || !c.dayMatches(local)) && local.Minute() < 45 {
-			cur = cur.Add(15 * time.Minute)
+			cur = addUTCMinutes(cur, 15)
 			continue
 		}
-		cur = cur.Add(time.Minute)
+		cur = addUTCMinutes(cur, 1)
 	}
 	return time.Time{}, false
 }

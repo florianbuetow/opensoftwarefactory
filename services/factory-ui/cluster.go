@@ -39,11 +39,15 @@ var podNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`
 //	/api/cluster/events            /api/v1/namespaces/<ns>/events
 //	/api/cluster/pods/{name}/log   /api/v1/namespaces/<ns>/pods/{name}/log, for a pod the namespace lists
 type clusterProxy struct {
-	logger  *slog.Logger
-	client  *http.Client // built on first use, guarded by mu
-	apiBase string       // https://host:port, empty outside a cluster
-	dir     string       // service account directory
-	mu      sync.Mutex
+	logger              *slog.Logger
+	client              *http.Client // built on first use, guarded by mu
+	apiBase             string       // https://host:port, empty outside a cluster
+	dir                 string       // service account directory
+	timeout             time.Duration
+	tlsHandshakeTimeout time.Duration
+	maxIdleConnsPerHost int
+	maxErrorBytes       int64
+	mu                  sync.Mutex
 }
 
 // inClusterAPI returns the API server URL from the environment Kubernetes sets.
@@ -124,7 +128,12 @@ func (c *clusterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var status struct {
 			Message string `json:"message"`
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if c.maxErrorBytes <= 0 {
+			c.logger.Error("cluster_max_error_bytes must be positive")
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cluster proxy misconfigured"})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxErrorBytes))
 		if err != nil {
 			c.logger.Warn("reading kubernetes error response", "path", resource, "error", err)
 			status.Message = resp.Status
@@ -242,12 +251,15 @@ func (c *clusterProxy) httpClient() (*http.Client, error) {
 	if !pool.AppendCertsFromPEM(pem) {
 		return nil, errors.New("ca.crt holds no certificate")
 	}
+	if c.timeout <= 0 || c.tlsHandshakeTimeout <= 0 || c.maxIdleConnsPerHost <= 0 {
+		return nil, errors.New("cluster HTTP client timeouts and connection limit must be positive")
+	}
 	c.client = &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: c.timeout,
 		Transport: &http.Transport{
 			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout: 10 * time.Second,
-			MaxIdleConnsPerHost: 4,
+			TLSHandshakeTimeout: c.tlsHandshakeTimeout,
+			MaxIdleConnsPerHost: c.maxIdleConnsPerHost,
 		},
 	}
 	return c.client, nil

@@ -19,7 +19,7 @@ func TestLegacyBackfillIsResumableAndKeepsZeroAmbiguous(t *testing.T) {
 	f.objects["runs/"+runA+"/metadata.json"], _ = json.Marshal(map[string]any{"finished": started.Add(time.Second).Format(time.RFC3339Nano), "status": "completed"})
 	f.objects["runs/"+runA+"/step.run.json"], _ = json.Marshal(map[string]any{"agent": "legacy/agent@v1", "model": "legacy-model", "started": started, "usage": map[string]any{"prompt_tokens": 0, "completion_tokens": 0}})
 	f.mu.Unlock()
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 	code, data := request(t, http.MethodPost, srv.URL+"/api/backfills", `{"run_ids":["`+runA+`"]}`)
@@ -72,7 +72,7 @@ func TestLegacyBackfillDoesNotSilentlyCompleteEvidenceGaps(t *testing.T) {
 			f.objects["runs/"+runA+"/run.json"], _ = json.Marshal(map[string]any{"trace_id": runA})
 			f.objects["runs/"+runA+"/step.run.json"] = record
 			f.mu.Unlock()
-			s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+			s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 			if _, err := s.backfillRun(t.Context(), runA, 1); err == nil {
 				t.Fatal("legacy evidence gap was silently skipped")
 			}
@@ -96,7 +96,7 @@ func TestBackfillGetValidationAndResume(t *testing.T) {
 	f.objects["runs/"+runB+"/step.run.json"], _ = json.Marshal(map[string]any{"agent": "a@v1", "model": "m", "started": started, "usage": map[string]any{"prompt_tokens": 10}})
 	f.mu.Unlock()
 
-	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: testServiceSettings()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
 

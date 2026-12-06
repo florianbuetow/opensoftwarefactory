@@ -112,7 +112,7 @@ func TestGitHubPollerColdStartETagRateLimitAndDeterministicDedupe(t *testing.T) 
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, 5*time.Minute)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestGitHubPollerColdStartETagRateLimitAndDeterministicDedupe(t *testing.T) 
 	w.s.githubAPI = hub.srv.URL
 	w.s.githubGitBase = hub.srv.URL
 	w.s.js = js
-	if err := ensureGitHubEventStream(context.Background(), js, "GITHUB_EVENTS", nil); err != nil {
+	if err := ensureGitHubEventStream(context.Background(), js, "GITHUB_EVENTS", 24*time.Hour, time.Second, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -373,7 +373,7 @@ func TestGitHubWebhookEventVariantsAndBranchMatching(t *testing.T) {
 	}
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, 5*time.Minute)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
