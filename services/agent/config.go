@@ -12,7 +12,6 @@ import (
 )
 
 type rawAgentConfig struct {
-	MaxAnswerTokens       *int    `yaml:"max_answer_tokens"`
 	MaxChatBodyBytes      *int64  `yaml:"max_chat_body_bytes"`
 	ChatTurnTimeout       *string `yaml:"chat_turn_timeout"`
 	ChatSaveTimeout       *string `yaml:"chat_save_timeout"`
@@ -22,7 +21,6 @@ type rawAgentConfig struct {
 }
 
 type agentSettings struct {
-	MaxAnswerTokens       int
 	MaxChatBodyBytes      int64
 	ChatTurnTimeout       time.Duration
 	ChatSaveTimeout       time.Duration
@@ -71,10 +69,6 @@ func requiredDuration(key string, value *string) (time.Duration, error) {
 	return parsed, nil
 }
 
-func (c rawAgentConfig) GetMaxAnswerTokens() (int, error) {
-	return requiredPositive("max_answer_tokens", c.MaxAnswerTokens)
-}
-
 func (c rawAgentConfig) GetMaxChatBodyBytes() (int64, error) {
 	return requiredPositive("max_chat_body_bytes", c.MaxChatBodyBytes)
 }
@@ -102,9 +96,6 @@ func (c rawAgentConfig) GetTeamRefusedSendsLimit() (int, error) {
 func (c rawAgentConfig) settings() (agentSettings, error) {
 	var settings agentSettings
 	var err error
-	if settings.MaxAnswerTokens, err = c.GetMaxAnswerTokens(); err != nil {
-		return agentSettings{}, err
-	}
 	if settings.MaxChatBodyBytes, err = c.GetMaxChatBodyBytes(); err != nil {
 		return agentSettings{}, err
 	}

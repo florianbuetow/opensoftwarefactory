@@ -25,8 +25,8 @@ import (
 
 func testAgentSettings() agentSettings {
 	return agentSettings{
-		MaxAnswerTokens: 6000, MaxChatBodyBytes: 4 << 20,
-		ChatTurnTimeout: 10 * time.Minute, ChatSaveTimeout: 10 * time.Second,
+		MaxChatBodyBytes: 4 << 20,
+		ChatTurnTimeout:  10 * time.Minute, ChatSaveTimeout: 10 * time.Second,
 		MaxMCPResponseBytes: 16 << 20, MaxSkillResponseBytes: 256 << 10, TeamRefusedSendsLimit: 2,
 	}
 }
@@ -1058,5 +1058,18 @@ func TestProcessAbortsAndReportsAgentTimeout(t *testing.T) {
 	}
 	if len(record.Events) != 1 || record.Events[0].Category != categoryTimeout || record.Events[0].Error != expectedAgentTimeoutMsg {
 		t.Fatalf("events = %+v", record.Events)
+	}
+}
+
+func TestAgentRequestOmitsMaxTokens(t *testing.T) {
+	f := newFakes(t, `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":[],"max_turns":1}`, respond(finalResponse))
+	if _, err := f.svc.Process(context.Background(), request()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.llmReqs) != 1 {
+		t.Fatalf("llm requests = %d, want 1", len(f.llmReqs))
+	}
+	if _, exists := f.llmReqs[0]["max_tokens"]; exists {
+		t.Fatalf("agent request must not contain max_tokens: %v", f.llmReqs[0])
 	}
 }

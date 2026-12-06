@@ -114,7 +114,7 @@ const (
 const jsonTypeObject = "object"
 
 // chatRequest builds the model request of this agent for the given conversation.
-func (d *Definition) chatRequest(messages, tools []any, maxAnswerTokens int) chatRequest {
+func (d *Definition) chatRequest(messages, tools []any) chatRequest {
 	// An agent with an output contract answers with one JSON object. It asks for it with a JSON
 	// schema that accepts any object: the OpenAI API and compatible servers take it, while LM
 	// Studio refuses the older format json_object with 400 ("'response_format.type' must be
@@ -126,7 +126,7 @@ func (d *Definition) chatRequest(messages, tools []any, maxAnswerTokens int) cha
 			"json_schema": map[string]any{"name": "output", "schema": map[string]any{"type": jsonTypeObject}},
 		}
 	}
-	return chatRequest{Model: d.Models[0], Messages: messages, Tools: tools, ReasoningEffort: d.Effort, Temperature: d.Temperature, ResponseFormat: responseFormat, MaxTokens: maxAnswerTokens}
+	return chatRequest{Model: d.Models[0], Messages: messages, Tools: tools, ReasoningEffort: d.Effort, Temperature: d.Temperature, ResponseFormat: responseFormat}
 }
 
 // RunRecord is stored next to the output artifact as <artifact>.run.json.
@@ -815,7 +815,7 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		calls++
 		record.ModelCalls = calls
 		record.Messages = messages
-		modelRequest := def.chatRequest(messages, tools, s.Settings.MaxAnswerTokens)
+		modelRequest := def.chatRequest(messages, tools)
 		inputEstimate := estimateJSONTokens(modelRequest)
 		eventCtx, event, eventTrace := eventSpan(ctx, &RunEvent{Kind: kindModelCall, Name: "chat completion", Model: def.Models[0], Turn: calls, Status: statusRunning, Started: time.Now().UTC(), Inputs: inputArtifacts(req), EstimatedInputTokens: &inputEstimate, EstimationMethod: estimationMethod}, "agent.model_call", attribute.String("gen_ai.request.model", def.Models[0]), attribute.Int("factory.turn", calls))
 		record.Events = append(record.Events, event)

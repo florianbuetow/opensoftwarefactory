@@ -78,9 +78,7 @@ type chatRequest struct {
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 	Messages        []any          `json:"messages"`
 	Tools           []any          `json:"tools,omitempty"`
-	// MaxTokens limits one answer, so a model that does not stop cannot hold a step for minutes.
-	MaxTokens int  `json:"max_tokens,omitempty"`
-	Stream    bool `json:"stream"`
+	Stream          bool           `json:"stream"`
 }
 
 // completion is one parsed model response. Message is the assistant message

@@ -1,4 +1,3 @@
-max_answer_tokens: 6000
 max_chat_body_bytes: 4194304
 chat_turn_timeout: 10m
 chat_save_timeout: 10s

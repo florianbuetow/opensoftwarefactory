@@ -380,7 +380,7 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 	for calls := 1; calls <= maxCalls; calls++ {
 		eventCtx, event, eventTrace := eventSpan(ctx, &RunEvent{Kind: kindModelCall, Started: time.Now().UTC()}, "agent.model_call",
 			attribute.String("gen_ai.request.model", def.Models[0]), attribute.Int("factory.turn", calls))
-		modelRequest := def.chatRequest(history.modelMessages(), tools, s.Settings.MaxAnswerTokens)
+		modelRequest := def.chatRequest(history.modelMessages(), tools)
 		inputEstimate := estimateJSONTokens(modelRequest)
 		modelEvent := TurnEvent{
 			Kind: kindModelCall, Name: "chat completion", Model: def.Models[0], Turn: calls, Started: event.Started,
