@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -267,6 +270,69 @@ func (s *service) migrateLegacyPrices(ctx context.Context) error {
 			return fmt.Errorf("removing legacy price %s: %w", id, err)
 		}
 		s.log.Info("migrated legacy price", "from", id, "to", target)
+	}
+	return nil
+}
+
+// seedPrices loads default price rows from path and writes any that do not
+// already exist or overlap an existing price for the same dimensions.
+// Existing operator prices are never overwritten.
+func (s *service) seedPrices(ctx context.Context, path string) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return fmt.Errorf("reading price seed %s: %w", path, err)
+	}
+	var seeds []Price
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decodeErr := decoder.Decode(&seeds); decodeErr != nil {
+		return fmt.Errorf("decoding price seed %s: %w", path, decodeErr)
+	}
+	var extra any
+	if extraErr := decoder.Decode(&extra); extraErr != io.EOF {
+		return fmt.Errorf("price seed %s must contain one JSON array", path)
+	}
+	for i := range seeds {
+		seeds[i].Revision = ""
+		if validateErr := validatePrice(&seeds[i]); validateErr != nil {
+			return fmt.Errorf("price seed %s[%d] is invalid: %w", path, i, validateErr)
+		}
+	}
+	s.measurementMu.Lock()
+	defer s.measurementMu.Unlock()
+	existing, err := s.loadPrices(ctx)
+	if err != nil {
+		return fmt.Errorf("loading existing prices for seed: %w", err)
+	}
+	seeded := 0
+	for i := range seeds {
+		p := &seeds[i]
+		key := p.Key()
+		conflict := false
+		for j := range existing {
+			other := &existing[j]
+			if other.Key().equal(key) || (other.Vendor == p.Vendor && other.Model == p.Model && other.Effort == p.Effort && modesKey(other.Modes) == modesKey(p.Modes) && intervalsOverlap(p.From, p.To, other.From, other.To)) {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
+			continue
+		}
+		if _, writeErr := s.writeObject(ctx, key.objectID(), p, "*"); writeErr != nil {
+			if errors.Is(writeErr, errPrecondition) {
+				continue
+			}
+			return fmt.Errorf("writing price seed %s/%s/%s: %w", p.Vendor, p.Model, p.Effort, writeErr)
+		}
+		existing = append(existing, *p)
+		seeded++
+	}
+	if seeded > 0 {
+		s.log.Info("seeded default prices", "path", path, "count", seeded)
 	}
 	return nil
 }

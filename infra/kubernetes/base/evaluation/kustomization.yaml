@@ -7,3 +7,4 @@ configMapGenerator:
   - name: evaluation-config
     files:
       - config.yaml
+      - prices.json

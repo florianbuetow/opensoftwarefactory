@@ -10,6 +10,7 @@ const Inputs = (() => {
   const TEMPLATES = "templates/tasks/";
   const DEFAULT_TEMPLATE = "default";
   const LAST_KEY = "factory.lastInput.";
+  const VALID_COMMIT = /^(HEAD|[0-9a-f]{7,64})$/i;
   const TEXT_EXTENSIONS = /\.(txt|md|markdown|json|ya?ml|toml|ini|cfg|conf|csv|tsv|log|xml|html?|css|js|mjs|ts|tsx|jsx|go|py|rb|rs|java|kt|c|h|cpp|hpp|cs|sh|bash|zsh|sql|diff|patch|env|properties|gradle|tf|proto|graphql|rst|adoc|tex)$/i;
 
   // blocker is set by the Workflows page: a reason runs cannot start now, or "".
@@ -113,7 +114,12 @@ const Inputs = (() => {
     const inputs = await resolve(choice);
     const bodies = inputs.map((i) => ({ ...i, body: compose(template, i.text) })).filter((i) => i.body);
     if (!bodies.length) throw new Error("The input is empty");
-    const url = `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/runs${version > 0 ? `?version=${version}` : ""}`;
+    const params = [];
+    if (version > 0) params.push(`version=${version}`);
+    if (choice.repository) params.push(`repository=${encodeURIComponent(choice.repository)}`);
+    if (choice.sourceBranch) params.push(`source_branch=${encodeURIComponent(choice.sourceBranch)}`);
+    if (choice.sourceCommit) params.push(`source_commit=${encodeURIComponent(choice.sourceCommit)}`);
+    const url = `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/runs${params.length ? `?${params.join("&")}` : ""}`;
     let started = 0, last = "";
     for (const i of bodies) {
       const run = await api("POST", url, i.body, creatorHeaders());
@@ -205,9 +211,16 @@ const Inputs = (() => {
       collection: remembered.collection || "",
       previous: remembered.previous || "",
       template: remembered.template || DEFAULT_TEMPLATE,
+      sourceMode: remembered.sourceMode || "custom",
+      repository: remembered.repository || "",
+      sourceBranch: remembered.sourceBranch || "",
+      sourceCommit: remembered.sourceCommit || "",
       collections: null,
+      devpodStep: null,
+      repos: [],
       busy: false,
     };
+    const prevSources = new Map(); // trace -> { repository, sourceBranch, sourceCommit }
 
     // Mode control.
     const modes = [["text", "Text"], ["collection", "Task collection"], ["previous", "Previous input"]];
@@ -222,6 +235,8 @@ const Inputs = (() => {
         type: "button", role: "radio", "aria-checked": String(st.mode === m), onclick: () => { st.mode = m; renderMode(); segmented.querySelector("[aria-checked=true]").focus(); },
       }, label)));
       for (const [m, pane] of Object.entries(panes)) pane.hidden = m !== st.mode;
+      if (st.mode === "previous" && st.previous) loadPreviousSource(st.previous);
+      renderSource();
       update();
     };
 
@@ -330,7 +345,12 @@ const Inputs = (() => {
           h("span", { className: "grow" },
             h("span", { className: "row-title" }, titleCase(r.workflow) || midTruncate(r.trace_id, 13), h("span", { className: "meta" }, " · ", timeEl(r.started))),
             preview));
-        const pick = () => { st.previous = r.trace_id; renderPrevious(); update(); };
+        const pick = () => {
+          st.previous = r.trace_id;
+          renderPrevious();
+          loadPreviousSource(r.trace_id);
+          update();
+        };
         li.addEventListener("click", pick);
         li.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); } });
         li.addEventListener("contextmenu", (ev) => {
@@ -412,6 +432,116 @@ const Inputs = (() => {
       };
     };
 
+    // Source (repository, branch, commit override for workflows with a devpod step).
+    const sourceModeBar = h("div", { className: "segmented source-mode", role: "radiogroup", "aria-label": "Source mode", hidden: true });
+    const repoSelect = h("select", { id: "inputs-repository" });
+    const branchInput = h("input", { id: "inputs-branch", value: st.sourceBranch, placeholder: "Workflow default", spellcheck: false });
+    const commitInput = h("input", { id: "inputs-commit", value: st.sourceCommit, placeholder: "HEAD", spellcheck: false });
+    const sourceFields = h("div", { className: "source-fields" },
+      h("div", { className: "field" }, h("label", { htmlFor: repoSelect.id }, "Repository"), repoSelect),
+      h("div", { className: "field" }, h("label", { htmlFor: branchInput.id }, "Source branch"), branchInput),
+      h("div", { className: "field" }, h("label", { htmlFor: commitInput.id }, "Source commit"), commitInput),
+    );
+    const sourceSection = h("div", { className: "source-section", hidden: true }, sourceModeBar, sourceFields);
+
+    const activePrevSource = () => (st.mode === "previous" && st.previous ? prevSources.get(st.previous) || null : null);
+    const isBacktestLocked = () => {
+      const prev = activePrevSource();
+      return st.mode === "previous" && st.sourceMode === "backtest" && !!(prev && (prev.repository || prev.sourceBranch || prev.sourceCommit));
+    };
+
+    const renderSource = () => {
+      sourceSection.hidden = !st.devpodStep;
+      if (!st.devpodStep) return;
+      const prev = activePrevSource();
+      const hasPrevSource = !!(prev && (prev.repository || prev.sourceBranch || prev.sourceCommit));
+      sourceModeBar.hidden = !(st.mode === "previous" && hasPrevSource);
+      if (!sourceModeBar.hidden) {
+        const opts = [["backtest", "Backtest"], ["custom", "Re-run"]];
+        sourceModeBar.replaceChildren(...opts.map(([m, label]) => h("button", {
+          type: "button", role: "radio", "aria-checked": String(st.sourceMode === m),
+          title: m === "backtest" ? "Uses the selected run's recorded repository, branch, and commit" : "Lets you change repository, branch, or commit",
+          onclick: () => {
+            st.sourceMode = m;
+            if (m === "backtest" && prev) {
+              st.repository = prev.repository;
+              st.sourceBranch = prev.sourceBranch;
+              st.sourceCommit = prev.sourceCommit;
+            }
+            renderSource();
+            update();
+          },
+        }, label)));
+      }
+      const locked = isBacktestLocked();
+      const dispRepo = locked ? prev.repository : st.repository;
+      const dispBranch = locked ? prev.sourceBranch : st.sourceBranch;
+      const dispCommit = locked ? prev.sourceCommit : st.sourceCommit;
+      const names = [...st.repos];
+      if (dispRepo && !names.includes(dispRepo)) names.unshift(dispRepo);
+      const stepRepo = st.devpodStep.repository && !st.devpodStep.repository.includes("{event.") ? st.devpodStep.repository : "";
+      repoSelect.replaceChildren(
+        h("option", { value: "", selected: !dispRepo }, stepRepo ? `Default (${stepRepo})` : "Workflow default"),
+        ...names.map((n) => h("option", { value: n, selected: n === dispRepo }, n)),
+      );
+      repoSelect.disabled = locked;
+      branchInput.disabled = locked;
+      commitInput.disabled = locked;
+      if (branchInput.value !== dispBranch) branchInput.value = dispBranch;
+      if (commitInput.value !== dispCommit) commitInput.value = dispCommit;
+      branchInput.placeholder = st.devpodStep.source_branch && !st.devpodStep.source_branch.includes("{event.") ? st.devpodStep.source_branch : "main";
+      commitInput.placeholder = st.devpodStep.source_commit && !st.devpodStep.source_commit.includes("{event.") ? st.devpodStep.source_commit : "HEAD";
+    };
+
+    async function loadPreviousSource(trace) {
+      if (!trace || prevSources.has(trace)) { renderSource(); return; }
+      const rec = runIndex.records?.get(trace);
+      let pod = runIndex.statuses?.get(trace)?.dev_pod || null;
+      if (!pod) {
+        try {
+          const { text: raw } = await loadBlob(`runs/${trace}/metadata.json`);
+          pod = JSON.parse(raw)?.dev_pod || null;
+        } catch { /* metadata may not exist */ }
+      }
+      const ov = rec?.dev_pod_override || null;
+      const src = {
+        repository: String(pod?.repository || ov?.repository || "").trim(),
+        sourceBranch: String(pod?.source_branch || ov?.source_branch || "").trim(),
+        sourceCommit: String(pod?.source_commit || ov?.source_commit || "").trim(),
+      };
+      prevSources.set(trace, src);
+      if (st.previous === trace && (src.repository || src.sourceBranch || src.sourceCommit)) {
+        if (st.sourceMode === "backtest" || (!st.repository && !st.sourceBranch && !st.sourceCommit)) {
+          st.sourceMode = "backtest";
+          st.repository = src.repository;
+          st.sourceBranch = src.sourceBranch;
+          st.sourceCommit = src.sourceCommit;
+        }
+        renderSource();
+        update();
+      }
+    }
+
+    async function loadWorkflowAndRepos() {
+      const wfUrl = version > 0
+        ? `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/versions/${version}`
+        : `/api/orchestrator/workflows`;
+      const [wfRes, reposRes] = await Promise.all([
+        api("GET", wfUrl).catch(() => null),
+        api("GET", "/api/connectors/repositories").catch(() => ({ repositories: [] })),
+      ]);
+      const def = version > 0 ? wfRes : (wfRes?.workflows || []).find((w) => w.name === workflow);
+      st.devpodStep = (def?.steps || []).find((s) => s.service === "devpod") || null;
+      st.repos = (reposRes?.repositories || []).map((r) => r.name).filter(Boolean);
+      renderSource();
+      if (st.mode === "previous" && st.previous) loadPreviousSource(st.previous);
+      update();
+    }
+
+    repoSelect.onchange = () => { st.repository = repoSelect.value; update(); };
+    branchInput.addEventListener("input", () => { st.sourceBranch = branchInput.value; update(); });
+    commitInput.addEventListener("input", () => { st.sourceCommit = commitInput.value; update(); });
+
     // Footer.
     const runButton = h("button", { type: "button", className: "primary" }, "Run");
     const cancel = h("button", { type: "button" }, "Cancel");
@@ -421,9 +551,18 @@ const Inputs = (() => {
       if (st.mode === "previous") return inputs.has(st.previous) ? 1 : 0;
       return st.collections?.find((c) => c.name === st.collection)?.files.length || 0;
     }
+    function sourceProblem() {
+      if (!st.devpodStep || isBacktestLocked()) return "";
+      const c = st.sourceCommit.trim();
+      if (c && !VALID_COMMIT.test(c)) return "Source commit must be HEAD or a 7–64 character hex hash";
+      const effectiveRepo = st.repository.trim() || (st.devpodStep.repository && !st.devpodStep.repository.includes("{event.") ? st.devpodStep.repository : "");
+      if ((st.sourceBranch.trim() || c) && !effectiveRepo) return "Source branch and commit require a repository";
+      return "";
+    }
     function update() {
       const n = count();
       const why = blocker()
+        || sourceProblem()
         || (n ? "" : st.mode === "text" ? "Needs an input text"
           : st.mode === "collection" ? (st.collection ? "This collection has no files" : "Needs a task collection")
             : "Needs a previous input");
@@ -434,18 +573,32 @@ const Inputs = (() => {
     const dialog = openDialog({
       title: "Select Inputs",
       width: 720,
-      body: h("div", {}, segmented, panes.text, panes.collection, panes.previous, h("div", { className: "template-section" }, templateToggle, templateBody)),
+      body: h("div", {}, segmented, panes.text, panes.collection, panes.previous, sourceSection, h("div", { className: "template-section" }, templateToggle, templateBody)),
       footer: [cancel, runButton],
       // Closed without running (Cancel, Escape, a click outside), the choice stays as a draft, so
       // typed text is never lost; it only fills the dialog the next time.
-      onClose: () => { if (!st.busy) remember(workflow, { mode: st.mode, template: st.template, text: st.text, collection: st.collection, previous: st.previous }); },
+      onClose: () => { if (!st.busy) remember(workflow, { mode: st.mode, template: st.template, text: st.text, collection: st.collection, previous: st.previous, sourceMode: st.sourceMode, repository: st.repository, sourceBranch: st.sourceBranch, sourceCommit: st.sourceCommit }); },
     });
     cancel.onclick = () => dialog.close();
     runButton.onclick = async () => {
       if (runButton.disabled) return;
       st.busy = true;
       update();
-      const choice = { mode: st.mode, template: st.template, text: st.mode === "text" ? st.text : undefined, collection: st.mode === "collection" ? st.collection : undefined, previous: st.mode === "previous" ? st.previous : undefined };
+      const locked = isBacktestLocked();
+      const prev = activePrevSource();
+      const repo = st.devpodStep ? (locked ? prev.repository : st.repository.trim()) : "";
+      const branch = st.devpodStep ? (locked ? prev.sourceBranch : st.sourceBranch.trim()) : "";
+      const commit = st.devpodStep ? (locked ? prev.sourceCommit : st.sourceCommit.trim()) : "";
+      const choice = {
+        mode: st.mode, template: st.template,
+        text: st.mode === "text" ? st.text : undefined,
+        collection: st.mode === "collection" ? st.collection : undefined,
+        previous: st.mode === "previous" ? st.previous : undefined,
+        sourceMode: st.devpodStep ? st.sourceMode : undefined,
+        repository: repo || undefined,
+        sourceBranch: branch || undefined,
+        sourceCommit: commit || undefined,
+      };
       try {
         await start(workflow, choice, templateEditor.value, version);
         dialog.close();
@@ -462,6 +615,7 @@ const Inputs = (() => {
     renderMode();
     loadCollections();
     renderPrevious();
+    loadWorkflowAndRepos();
     runIndex.refresh().then(renderPrevious, () => {});
     refreshTemplates().then(() => loadTemplate(st.template));
   }

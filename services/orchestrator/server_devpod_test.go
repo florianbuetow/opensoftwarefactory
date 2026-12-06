@@ -167,3 +167,43 @@ func TestRejectionAtAGateWithABackEdgeToAnAgentNeedsAComment(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 }
+
+func TestStartRunWithDevPodOverrides(t *testing.T) {
+	srv, runner, _, workflows := newTestServer(t)
+	if code, body := call(t, http.MethodPost, srv.URL+"/api/workflows/devrun/versions", `{
+		"steps":[
+			{"id":"pod","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/{trace_id}"},
+			{"id":"code","service":"agent","agent":"coder@v1","depends_on":["pod"]}
+		]
+	}`); code != http.StatusCreated {
+		t.Fatalf("save workflow: %d %s", code, body)
+	}
+	_ = workflows
+	// Valid override with repo, branch, and commit hash.
+	code, body := call(t, http.MethodPost, srv.URL+"/api/workflows/devrun/runs?repository=other-repo&source_branch=feat/x&source_commit=0123456", "fix bug")
+	if code != http.StatusAccepted {
+		t.Fatalf("start with override: %d %s", code, body)
+	}
+	if len(runner.started) != 1 || runner.started[0].DevPodOverride == nil ||
+		runner.started[0].DevPodOverride.Repository != "other-repo" ||
+		runner.started[0].DevPodOverride.SourceBranch != "feat/x" ||
+		runner.started[0].DevPodOverride.SourceCommit != "0123456" {
+		t.Fatalf("started override = %+v", runner.started)
+	}
+	// HEAD is accepted as source_commit.
+	code, body = call(t, http.MethodPost, srv.URL+"/api/workflows/devrun/runs?source_branch=main&source_commit=HEAD", "fix bug")
+	if code != http.StatusAccepted {
+		t.Fatalf("start with HEAD: %d %s", code, body)
+	}
+	if len(runner.started) != 2 || runner.started[1].DevPodOverride == nil || runner.started[1].DevPodOverride.SourceCommit != "HEAD" {
+		t.Fatalf("started HEAD override = %+v", runner.started)
+	}
+	// Invalid commit hash is refused with 400.
+	if code, body = call(t, http.MethodPost, srv.URL+"/api/workflows/devrun/runs?source_commit=notahash", "fix bug"); code != http.StatusBadRequest || !strings.Contains(body, "commit hash or HEAD") {
+		t.Fatalf("invalid commit: %d %s", code, body)
+	}
+	// Workflow without a devpod step refuses overrides with 400.
+	if code, body = call(t, http.MethodPost, srv.URL+"/api/workflows/sample/runs?source_branch=main", "fix bug"); code != http.StatusBadRequest || !strings.Contains(body, "no devpod step") {
+		t.Fatalf("override on non-devpod workflow: %d %s", code, body)
+	}
+}

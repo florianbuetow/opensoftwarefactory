@@ -27,7 +27,7 @@ spec:
         - name: evaluation
           image: opensoftwarefactory-evaluation:local
           imagePullPolicy: Never
-          args: ["-config", "/config/config.yaml"]
+          args: ["-config", "/config/config.yaml", "-prices", "/config/prices.json"]
           env:
             - name: EVALUATION_LOCK_PATH
               value: /state/writer.lock

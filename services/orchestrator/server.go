@@ -44,17 +44,18 @@ type RunStatus struct {
 
 // RunRecord is stored as runs/<trace>/run.json when a run starts.
 type RunRecord struct {
-	Started           time.Time  `json:"started"`
-	ScheduledDueAt    *time.Time `json:"scheduled_due_at,omitempty"`
-	TraceID           string     `json:"trace_id"`
-	ExecutionID       string     `json:"execution_id,omitempty"`
-	ParentExecutionID string     `json:"parent_execution_id,omitempty"`
-	Workflow          string     `json:"workflow"`
-	StartedBy         string     `json:"started_by"`
-	InputArtifact     string     `json:"input_artifact"`
-	Source            string     `json:"source,omitempty"`
-	TriggerKind       string     `json:"trigger_kind,omitempty"`
-	WorkflowVersion   int        `json:"workflow_version"`
+	Started           time.Time                `json:"started"`
+	ScheduledDueAt    *time.Time               `json:"scheduled_due_at,omitempty"`
+	DevPodOverride    *pipeline.DevPodOverride `json:"dev_pod_override,omitempty"`
+	TraceID           string                   `json:"trace_id"`
+	ExecutionID       string                   `json:"execution_id,omitempty"`
+	ParentExecutionID string                   `json:"parent_execution_id,omitempty"`
+	Workflow          string                   `json:"workflow"`
+	StartedBy         string                   `json:"started_by"`
+	InputArtifact     string                   `json:"input_artifact"`
+	Source            string                   `json:"source,omitempty"`
+	TriggerKind       string                   `json:"trigger_kind,omitempty"`
+	WorkflowVersion   int                      `json:"workflow_version"`
 }
 
 type runStartObligation struct {
@@ -274,6 +275,21 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, errors.New("unknown workflow"))
 		return
 	}
+	var override *pipeline.DevPodOverride
+	qRepo := strings.TrimSpace(r.URL.Query().Get("repository"))
+	qBranch := strings.TrimSpace(r.URL.Query().Get("source_branch"))
+	qCommit := strings.TrimSpace(r.URL.Query().Get("source_commit"))
+	if qRepo != "" || qBranch != "" || qCommit != "" {
+		override = &pipeline.DevPodOverride{
+			Repository:   qRepo,
+			SourceBranch: qBranch,
+			SourceCommit: qCommit,
+		}
+		if err = pipeline.ValidateDevPodOverride(&def, override); err != nil {
+			s.fail(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, err)
@@ -303,7 +319,7 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 	if startedBy == "" {
 		startedBy = "orchestrator"
 	}
-	run, err := s.launchWorkflowRun(r.Context(), c, &def, traceID, body, startedBy, r.URL.Query().Get("input"), "", nil)
+	run, err := s.launchWorkflowRun(r.Context(), c, &def, traceID, body, startedBy, r.URL.Query().Get("input"), "", nil, override)
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -332,7 +348,7 @@ func (s *server) deleteObligation(ctx context.Context, obligationID string) erro
 	return nil
 }
 
-func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.Definition, traceID string, body []byte, startedBy, source, triggerKind string, scheduledDueAt *time.Time) (RunRecord, error) {
+func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.Definition, traceID string, body []byte, startedBy, source, triggerKind string, scheduledDueAt *time.Time, devPodOverride *pipeline.DevPodOverride) (RunRecord, error) {
 	runCtx, span := startRunSpan(ctx, "orchestrator.start_run", traceID, def.Name)
 	defer span.End()
 	prefix := pipeline.RunPrefix(traceID)
@@ -343,7 +359,7 @@ func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.
 	// The run record lets the UI name runs by workflow and time instead of trace ID.
 	run := RunRecord{
 		TraceID: traceID, Workflow: def.Name, WorkflowVersion: def.Version, Started: s.currentTime(), StartedBy: startedBy,
-		InputArtifact: input, Source: source, TriggerKind: triggerKind, ScheduledDueAt: scheduledDueAt,
+		InputArtifact: input, Source: source, TriggerKind: triggerKind, ScheduledDueAt: scheduledDueAt, DevPodOverride: devPodOverride,
 	}
 	record, err := json.MarshalIndent(run, "", "  ")
 	if err != nil {
@@ -370,7 +386,7 @@ func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.
 	if err = s.blobs.Put(runCtx, obligationID, obligationData, pipeline.Meta{Creator: startedBy}); err != nil {
 		return RunRecord{}, fmt.Errorf("persisting run acceptance obligation: %w", err)
 	}
-	runInput := &pipeline.Input{TraceID: traceID, Definition: *def, Inputs: runInputs, Prefix: prefix, Limits: s.limits}
+	runInput := &pipeline.Input{TraceID: traceID, Definition: *def, Inputs: runInputs, Prefix: prefix, DevPodOverride: devPodOverride, Limits: s.limits}
 	if starter, ok := s.runner.(executionStarter); ok {
 		run.ExecutionID, err = starter.StartExecution(runCtx, runInput)
 	} else {

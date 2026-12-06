@@ -197,3 +197,36 @@ test("a previous input's menu copies the resolved original task exactly", async 
   assert.equal(loading[4], true, "Copy is unavailable until the full input has loaded");
   assert.equal(loading[3], "Input is loading");
 });
+
+test("Select Inputs forwards repository, source_branch, and source_commit (including HEAD) when set", async () => {
+  const { Inputs, calls } = setup({
+    remembered: {
+      mode: "text",
+      text: "Backtest task",
+      template: "default",
+      repository: "claims-build",
+      sourceBranch: "release/v2",
+      sourceCommit: "0123456",
+    },
+  });
+  await Inputs.runAgain("demo", 2);
+  assert.equal(
+    calls[0][1],
+    "/api/orchestrator/workflows/demo/runs?version=2&repository=claims-build&source_branch=release%2Fv2&source_commit=0123456",
+  );
+  const headRun = setup({
+    remembered: {
+      mode: "text",
+      text: "Re-run task",
+      template: "default",
+      repository: "claims-build",
+      sourceBranch: "main",
+      sourceCommit: "HEAD",
+    },
+  });
+  await headRun.Inputs.runAgain("demo");
+  assert.equal(
+    headRun.calls[0][1],
+    "/api/orchestrator/workflows/demo/runs?repository=claims-build&source_branch=main&source_commit=HEAD",
+  );
+});

@@ -679,7 +679,7 @@ func (s *schedulerService) triggerSlot(ctx context.Context, sched *Schedule, st 
 		return fmt.Errorf("claiming schedule slot: %w", err)
 	}
 
-	runRec, err := s.server.launchWorkflowRun(ctx, cfg, &def, traceID, body, scheduleCreator, sourcePrefix+sched.ID, kind, &dueAt)
+	runRec, err := s.server.launchWorkflowRun(ctx, cfg, &def, traceID, body, scheduleCreator, sourcePrefix+sched.ID, kind, &dueAt, nil)
 	if err != nil {
 		var stateErr error
 		deleteErr := s.store.Delete(ctx, claimID)
@@ -1223,7 +1223,7 @@ func (s *schedulerService) runScheduleNowHandler(w http.ResponseWriter, r *http.
 		startedBy = scheduleCreator
 	}
 	now := s.now().UTC()
-	runRec, err := s.server.launchWorkflowRun(r.Context(), cfg, &def, traceID, body, startedBy, sourcePrefix+sched.ID, triggerManual, nil)
+	runRec, err := s.server.launchWorkflowRun(r.Context(), cfg, &def, traceID, body, startedBy, sourcePrefix+sched.ID, triggerManual, nil, nil)
 	if err != nil {
 		s.server.fail(w, http.StatusBadGateway, err)
 		return

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -390,6 +391,50 @@ func expandSampleEventTemplates(v string) string {
 	).Replace(v)
 }
 
+// ValidateDevPodOverride checks run-start overrides for a workflow's devpod step.
+func ValidateDevPodOverride(def *Definition, ov *DevPodOverride) error {
+	if ov.Empty() {
+		return nil
+	}
+	var devpod *Step
+	for i := range def.Steps {
+		if def.Steps[i].Service == DevPodService {
+			devpod = &def.Steps[i]
+			break
+		}
+	}
+	if devpod == nil {
+		return fmt.Errorf("workflow %q has no devpod step to override", def.Name)
+	}
+	repo := strings.TrimSpace(ov.Repository)
+	branch := strings.TrimSpace(ov.SourceBranch)
+	commit := strings.TrimSpace(ov.SourceCommit)
+	if repo != "" && !repositoryPattern.MatchString(repo) {
+		return fmt.Errorf("repository %q must be letters, digits, dots, dashes, and underscores", repo)
+	}
+	if branch != "" && !branchPattern.MatchString(branch) {
+		return fmt.Errorf("source_branch %q is not a valid branch name", branch)
+	}
+	if commit != "" && !strings.EqualFold(commit, "HEAD") && !commitHashPattern.MatchString(commit) {
+		return fmt.Errorf("source_commit %q must be a 7-64 character hexadecimal commit hash or HEAD", commit)
+	}
+	effectiveRepo := repo
+	if effectiveRepo == "" {
+		effectiveRepo = devpod.Repository
+	}
+	if effectiveRepo == "" {
+		return errors.New("source_branch and source_commit overrides require a repository")
+	}
+	effectiveBranch := branch
+	if effectiveBranch == "" {
+		effectiveBranch = devpod.SourceBranch
+	}
+	if effectiveBranch == "" {
+		return errors.New("repository override requires a source_branch")
+	}
+	return nil
+}
+
 // validateDevPod checks a devpod step: an optional repository with its source and work branches,
 // and well-formed name, protected paths, and rules.
 func validateDevPod(workflow string, s *Step) error {
@@ -404,8 +449,8 @@ func validateDevPod(workflow string, s *Step) error {
 		if !branchPattern.MatchString(expandSampleEventTemplates(s.SourceBranch)) {
 			return fmt.Errorf("workflow %q: devpod step %q needs a source_branch such as main or {event.source_branch}", workflow, s.ID)
 		}
-		if s.SourceCommit != "" && !commitHashPattern.MatchString(expandSampleEventTemplates(s.SourceCommit)) {
-			return fmt.Errorf("workflow %q: devpod step %q: source_commit %q must be a 7-64 character hexadecimal commit hash", workflow, s.ID, s.SourceCommit)
+		if s.SourceCommit != "" && !strings.EqualFold(s.SourceCommit, "HEAD") && !commitHashPattern.MatchString(expandSampleEventTemplates(s.SourceCommit)) {
+			return fmt.Errorf("workflow %q: devpod step %q: source_commit %q must be a 7-64 character hexadecimal commit hash or HEAD", workflow, s.ID, s.SourceCommit)
 		}
 		if s.ReadOnly && s.WorkBranch == "" {
 			// Read-only pods default work_branch to source_branch when omitted.

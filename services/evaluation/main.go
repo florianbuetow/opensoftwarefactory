@@ -116,6 +116,7 @@ func main() {
 
 func run() (err error) {
 	configPath := flag.String("config", "/config/config.yaml", "service configuration file")
+	pricesSeedPath := flag.String("prices", "", "optional JSON file of default price rows to seed on startup")
 	flag.Parse()
 	config, err := loadServiceConfig(*configPath)
 	if err != nil {
@@ -174,6 +175,9 @@ func run() (err error) {
 	}
 	if migrateErr := s.migrateLegacyPrices(context.Background()); migrateErr != nil {
 		return migrateErr
+	}
+	if seedErr := s.seedPrices(context.Background(), *pricesSeedPath); seedErr != nil {
+		return seedErr
 	}
 	if migrateErr := s.migrateLegacyConversions(context.Background()); migrateErr != nil {
 		return migrateErr

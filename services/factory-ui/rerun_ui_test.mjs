@@ -43,3 +43,14 @@ test("the run detail reads the metadata only when the run has it and shows the w
  assert.equal(await broken.runMetadata("t2",{metadata:true}),null,"a run whose metadata cannot be read still shows");
  assert.match(source,/`Workflow v\$\{version\}`/);
 });
+test("backtest and re-run forward workflow, version, repository, source_branch, and source_commit",async()=>{
+ const calls=[];const ctx={api:async(...args)=>{calls.push(args);return{trace_id:"new"}},creatorHeaders:()=>({"X-Creator":"ada"}),runIndex:{refresh:async()=>{}},location:{hash:""},setSaveState(){},setStatus(){}};
+ vm.runInNewContext(code,ctx);
+ const orig={trace_id:"orig",workflow:"wf-a",workflow_version:1,input_artifact:"runs/orig/input"};
+ await ctx.rerun(orig,{workflow:"wf-b",version:3,repository:"claims-build",sourceBranch:"main",sourceCommit:"0123456789abcdef"});
+ assert.equal(calls[0][1],"/api/orchestrator/workflows/wf-b/runs?input=runs%2Forig%2Finput&version=3&repository=claims-build&source_branch=main&source_commit=0123456789abcdef");
+ await ctx.rerun(orig,{workflow:"wf-a",version:1,repository:"other",sourceBranch:"feat/x",sourceCommit:"HEAD"});
+ assert.equal(calls[1][1],"/api/orchestrator/workflows/wf-a/runs?input=runs%2Forig%2Finput&version=1&repository=other&source_branch=feat%2Fx&source_commit=HEAD");
+ assert.match(source,/\["Backtest…", \(\) => openRerunDialog\(r, "backtest"\)/);
+ assert.match(source,/\["Re-run…", \(\) => openRerunDialog\(r, "rerun"\)/);
+});

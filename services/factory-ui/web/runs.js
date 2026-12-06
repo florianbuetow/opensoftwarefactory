@@ -421,7 +421,8 @@ const RunsLogic = (() => {
         "-",
         ["Unmark all", () => { runMarks.clear(); renderTable(); }, "", "Clears the marks; Escape does too"],
       ] : [
-        ["Re-run", () => rerun(r), "", runVersion(r) ? `Starts v${runVersion(r)} of the workflow, the version this run used, with its original input` : "Starts the newest version of the workflow with this run’s original input"],
+        ["Backtest…", () => openRerunDialog(r, "backtest"), "", "Runs this run's original input on a chosen workflow with the same repository, branch, and commit"],
+        ["Re-run…", () => openRerunDialog(r, "rerun"), "", "Runs this run's original input with editable workflow, repository, branch, and commit"],
         ...teamItems(),
         ["View trace", () => { location.hash = `#artifacts?trace=${encodeURIComponent(r.trace_id)}`; }, "", "Opens the run's objects in Blobstore"],
         "-",
@@ -441,17 +442,28 @@ const RunsLogic = (() => {
   });
 
   const rerunning = new Set();
+  const VALID_COMMIT = /^(HEAD|[0-9a-f]{7,64})$/i;
   // runVersion is the workflow version a run used: from its metadata, else from run.json; 0 when unknown.
   const runVersion = (record, metadata) => Number(metadata?.workflow?.version) || Number(record?.workflow_version) || 0;
-  async function rerun(run) {
+  function rerunUrl(run, opts = {}) {
+    const workflow = opts.workflow || run.workflow;
+    const input = run.input_artifact || `runs/${run.trace_id}/input`;
+    const params = [`input=${encodeURIComponent(input)}`];
+    // A run that recorded its workflow version runs that version again; any other the newest.
+    const ver = opts.version !== undefined ? Number(opts.version) || 0 : runVersion(run);
+    if (ver > 0) params.push(`version=${ver}`);
+    if (opts.repository) params.push(`repository=${encodeURIComponent(opts.repository)}`);
+    if (opts.sourceBranch) params.push(`source_branch=${encodeURIComponent(opts.sourceBranch)}`);
+    if (opts.sourceCommit) params.push(`source_commit=${encodeURIComponent(opts.sourceCommit)}`);
+    return `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/runs?${params.join("&")}`;
+  }
+  async function rerun(run, opts = {}) {
+    const workflow = opts.workflow || run.workflow;
     if (rerunning.has(run.trace_id)) return;
-    if (!run.workflow) { setStatus("Not started: the run names no workflow", "error"); return; }
+    if (!workflow) { setStatus("Not started: the run names no workflow", "error"); return; }
     rerunning.add(run.trace_id);
     try {
-      const input = run.input_artifact || `runs/${run.trace_id}/input`;
-      // A run that recorded its workflow version runs that version again; any other the newest.
-      const version = runVersion(run) ? `&version=${runVersion(run)}` : "";
-      const next = await api("POST", `/api/orchestrator/workflows/${encodeURIComponent(run.workflow)}/runs?input=${encodeURIComponent(input)}${version}`, undefined, creatorHeaders());
+      const next = await api("POST", rerunUrl(run, opts), undefined, creatorHeaders());
       setSaveState("Started");
       runIndex.refresh().catch(() => {});
       location.hash = `#runs/${encodeURIComponent(next.trace_id)}`;
@@ -466,9 +478,7 @@ const RunsLogic = (() => {
       if (!run.workflow || rerunning.has(run.trace_id)) continue;
       rerunning.add(run.trace_id);
       try {
-        const input = run.input_artifact || `runs/${run.trace_id}/input`;
-        const version = runVersion(run) ? `&version=${runVersion(run)}` : "";
-        await api("POST", `/api/orchestrator/workflows/${encodeURIComponent(run.workflow)}/runs?input=${encodeURIComponent(input)}${version}`, undefined, creatorHeaders());
+        await api("POST", rerunUrl(run), undefined, creatorHeaders());
         started++;
       } catch (error) { setStatus(`Not started: ${titleCase(run.workflow)}: ${error.message}`, "error"); }
       finally { rerunning.delete(run.trace_id); }
@@ -502,6 +512,162 @@ const RunsLogic = (() => {
     renderFilters();
     renderTable();
     renderDetail();
+  }
+
+  // runSource reads the recorded repository, source branch, and resolved commit hash of a run.
+  async function runSource(run) {
+    const st = runIndex.statuses.get(run.trace_id) || await runIndex.status(run.trace_id).catch(() => null);
+    const pod = st?.devPod || null;
+    const ov = run?.["dev_pod_override"] || null;
+    return {
+      repository: String(pod?.repository || ov?.repository || "").trim(),
+      sourceBranch: String(pod?.sourceBranch || ov?.source_branch || "").trim(),
+      sourceCommit: String(pod?.sourceCommit || ov?.source_commit || "").trim(),
+    };
+  }
+
+  // openRerunDialog opens Backtest (locked repo/branch/commit) or Re-run (editable repo/branch/commit)
+  // for a previous run's original input on any workflow and version.
+  async function openRerunDialog(run, mode) {
+    const isBacktest = mode === "backtest";
+    const [defs, reposRes, recorded] = await Promise.all([
+      definitions(),
+      api("GET", "/api/connectors/repositories").catch(() => ({ repositories: [] })),
+      runSource(run),
+    ]);
+    const repoNames = (reposRes?.repositories || []).map((x) => x.name).filter(Boolean);
+    const wfNames = [...new Set(defs.map((w) => w.name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    if (run.workflow && !wfNames.includes(run.workflow)) wfNames.unshift(run.workflow);
+
+    const st = {
+      workflow: run.workflow || wfNames[0] || "",
+      version: runVersion(run),
+      repository: recorded.repository,
+      sourceBranch: recorded.sourceBranch,
+      sourceCommit: recorded.sourceCommit || (isBacktest ? "" : "HEAD"),
+      busy: false,
+    };
+
+    const wfSelect = h("select", { id: "rerun-workflow" });
+    const verSelect = h("select", { id: "rerun-version" });
+    const repoSelect = h("select", { id: "rerun-repository", disabled: isBacktest });
+    const branchInput = h("input", { id: "rerun-branch", value: st.sourceBranch, placeholder: isBacktest ? "Not recorded" : "main", spellcheck: false, disabled: isBacktest });
+    const commitInput = h("input", { id: "rerun-commit", value: st.sourceCommit, placeholder: isBacktest ? "Not recorded" : "HEAD", spellcheck: false, disabled: isBacktest });
+    const sourceBox = h("div", { className: "rerun-source-fields" },
+      h("div", { className: "field" }, h("label", { htmlFor: repoSelect.id }, "Repository"), repoSelect),
+      h("div", { className: "field" }, h("label", { htmlFor: branchInput.id }, "Source branch"), branchInput),
+      h("div", { className: "field" }, h("label", { htmlFor: commitInput.id }, "Source commit"), commitInput),
+    );
+    const submit = h("button", { type: "button", className: "primary" }, isBacktest ? "Backtest" : "Re-run");
+    const cancel = h("button", { type: "button" }, "Cancel");
+
+    const wfEntry = () => defs.find((w) => w.name === st.workflow);
+    const devpodStep = () => {
+      const entry = wfEntry();
+      return (entry?.steps || []).find((s) => s.service === "devpod") || null;
+    };
+
+    const renderWorkflows = () => {
+      wfSelect.replaceChildren(...wfNames.map((n) => h("option", { value: n, selected: n === st.workflow }, titleCase(n))));
+    };
+    const renderVersions = () => {
+      const entry = wfEntry();
+      const newest = WorkflowRef.newest(entry);
+      const versions = Array.isArray(entry?.versions) && entry.versions.length
+        ? [...entry.versions].sort((a, b) => b - a)
+        : (newest ? [newest] : []);
+      if (st.version && !versions.includes(st.version)) versions.unshift(st.version);
+      if (!st.version && newest) st.version = newest;
+      verSelect.replaceChildren(...versions.map((v) => h("option", { value: String(v), selected: v === st.version }, v === newest ? `v${v} (newest)` : `v${v}`)));
+    };
+    const renderRepos = () => {
+      const names = [...repoNames];
+      if (st.repository && !names.includes(st.repository)) names.unshift(st.repository);
+      repoSelect.replaceChildren(
+        h("option", { value: "", selected: !st.repository }, isBacktest ? "Not recorded" : "Workflow default"),
+        ...names.map((n) => h("option", { value: n, selected: n === st.repository }, n)),
+      );
+    };
+
+    const update = () => {
+      const pod = devpodStep();
+      const showSource = !!pod || !!(recorded.repository || recorded.sourceBranch || recorded.sourceCommit);
+      sourceBox.hidden = !showSource;
+      let why = "";
+      if (!st.workflow) why = "Needs a workflow";
+      else if (!isBacktest && pod) {
+        const c = st.sourceCommit.trim();
+        if (c && !VALID_COMMIT.test(c)) why = "Source commit must be HEAD or a 7–64 character hex hash";
+        else if ((st.sourceBranch.trim() || c) && !(st.repository || pod.repository)) why = "Source branch and commit require a repository";
+      }
+      submit.disabled = !!why || st.busy;
+      submit.title = why || (isBacktest ? "Starts a backtest run with the original run's input and source commit" : "Starts a new run with the original input and chosen settings");
+    };
+
+    wfSelect.onchange = () => {
+      st.workflow = wfSelect.value;
+      const entry = wfEntry();
+      st.version = st.workflow === run.workflow ? (runVersion(run) || WorkflowRef.newest(entry)) : WorkflowRef.newest(entry);
+      renderVersions();
+      if (!isBacktest) {
+        const pod = devpodStep();
+        if (pod && !st.repository && pod.repository && !pod.repository.includes("{event.")) st.repository = pod.repository;
+        if (pod && !st.sourceBranch && pod.source_branch && !pod.source_branch.includes("{event.")) {
+          st.sourceBranch = pod.source_branch;
+          branchInput.value = st.sourceBranch;
+        }
+        renderRepos();
+      }
+      update();
+    };
+    verSelect.onchange = () => { st.version = Number(verSelect.value) || 0; update(); };
+    repoSelect.onchange = () => { st.repository = repoSelect.value; update(); };
+    branchInput.addEventListener("input", () => { st.sourceBranch = branchInput.value; update(); });
+    commitInput.addEventListener("input", () => { st.sourceCommit = commitInput.value; update(); });
+
+    renderWorkflows();
+    renderVersions();
+    if (!isBacktest) {
+      const pod = devpodStep();
+      if (pod && !st.repository && pod.repository && !pod.repository.includes("{event.")) st.repository = pod.repository;
+      if (pod && !st.sourceBranch && pod.source_branch && !pod.source_branch.includes("{event.")) {
+        st.sourceBranch = pod.source_branch;
+        branchInput.value = st.sourceBranch;
+      }
+    }
+    renderRepos();
+    update();
+
+    const dialog = openDialog({
+      title: isBacktest ? "Backtest" : "Re-run",
+      width: 440,
+      body: h("div", { className: "rerun-dialog" },
+        h("div", { className: "field" }, h("label", { htmlFor: wfSelect.id }, "Workflow"), wfSelect),
+        h("div", { className: "field" }, h("label", { htmlFor: verSelect.id }, "Version"), verSelect),
+        sourceBox,
+      ),
+      footer: [cancel, submit],
+    });
+    cancel.onclick = () => dialog.close();
+    submit.onclick = async () => {
+      if (submit.disabled) return;
+      st.busy = true;
+      update();
+      const pod = devpodStep();
+      const opts = { workflow: st.workflow, version: st.version };
+      if (pod) {
+        if (st.repository.trim()) opts.repository = st.repository.trim();
+        if (st.sourceBranch.trim()) opts.sourceBranch = st.sourceBranch.trim();
+        if (st.sourceCommit.trim()) opts.sourceCommit = st.sourceCommit.trim();
+      }
+      try {
+        await rerun(run, opts);
+        dialog.close();
+      } finally {
+        st.busy = false;
+        update();
+      }
+    };
   }
 
   async function stopRun(trace, mode) {

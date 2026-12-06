@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -360,5 +362,67 @@ func TestPriceAndConversionCRUDAndValidation(t *testing.T) {
 	}
 	if code, _ := request(t, http.MethodPost, srv.URL+"/api/conversions", swappedConv); code != http.StatusServiceUnavailable {
 		t.Fatalf("corrupt post conv = %d", code)
+	}
+}
+
+func TestSeedPricesNeverOverwritesAndValidatesDefaultFile(t *testing.T) {
+	_, blob, orch := newFixture(t)
+	s := &service{blobs: blob.URL, orchestrator: orch.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler)}
+	srv := httptest.NewServer(s.routes())
+	defer srv.Close()
+
+	// Empty path is a no-op.
+	if err := s.seedPrices(t.Context(), ""); err != nil {
+		t.Fatalf("empty seed path = %v", err)
+	}
+
+	// Pre-populate an operator price that overlaps a seed entry.
+	operatorRow := `{"vendor":"openai","model":"gpt-6.2-sol","effort":"none","modes":{},"from":"2026-01-01T00:00:00Z","to":null,"currency":"USD","unit_tokens":1000000,"input_uncached":"99","input_cached":"9","output":"199"}`
+	if code, body := request(t, http.MethodPost, srv.URL+"/api/prices", operatorRow); code != http.StatusOK {
+		t.Fatalf("operator price = %d %s", code, body)
+	}
+
+	// Seed from the real tracked default prices.json.
+	defaultSeed := filepath.Join("..", "..", "infra", "kubernetes", "base", "evaluation", "prices.json")
+	if err := s.seedPrices(t.Context(), defaultSeed); err != nil {
+		t.Fatalf("seed default prices = %v", err)
+	}
+	prices, err := s.loadPrices(t.Context())
+	if err != nil {
+		t.Fatalf("load seeded prices = %v", err)
+	}
+	if len(prices) < 90 {
+		t.Fatalf("expected seeded default prices, got %d", len(prices))
+	}
+	var foundOperator bool
+	for _, p := range prices {
+		if p.Vendor == "openai" && p.Model == "gpt-6.2-sol" && p.Effort == "none" {
+			if p.InputUncached != "99" || p.Output != "199" {
+				t.Fatalf("operator price was overwritten: %+v", p)
+			}
+			foundOperator = true
+		}
+	}
+	if !foundOperator {
+		t.Fatal("operator price missing after seed")
+	}
+
+	// Second seed run is idempotent.
+	countBefore := len(prices)
+	if err = s.seedPrices(t.Context(), defaultSeed); err != nil {
+		t.Fatalf("second seed = %v", err)
+	}
+	pricesAfter, err := s.loadPrices(t.Context())
+	if err != nil || len(pricesAfter) != countBefore {
+		t.Fatalf("after second seed = %d (want %d), err=%v", len(pricesAfter), countBefore, err)
+	}
+
+	// Invalid seed file fails fast.
+	badSeed := filepath.Join(t.TempDir(), "bad.json")
+	if err = os.WriteFile(badSeed, []byte(`[{"vendor":"openai","model":"","effort":"none","modes":{},"from":"2026-01-01T00:00:00Z","to":null,"currency":"USD","unit_tokens":1000000,"input_uncached":"1","input_cached":"0","output":"2"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.seedPrices(t.Context(), badSeed); err == nil {
+		t.Fatal("invalid seed file was accepted")
 	}
 }

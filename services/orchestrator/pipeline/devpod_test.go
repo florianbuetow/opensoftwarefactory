@@ -28,6 +28,10 @@ const (
 const (
 	// testPod is the ID of the dev pod the fake connector service creates.
 	testPod = "pod-1"
+	// testStartCommit is the default commit hash returned by the fake connector service.
+	testStartCommit = "abc123"
+	// testSourceBranch is the default source branch used across dev pod tests.
+	testSourceBranch = "main"
 	// testUser is the person who decides gates and completes sessions.
 	testUser = "flo"
 	// buildStep is the ID of the step most tests send rejections back to.
@@ -111,7 +115,14 @@ func (f *fakeConnectors) CreatePod(_ context.Context, req *CreatePod) (CreatedPo
 		return CreatedPod{}, f.createErr
 	}
 	f.created = append(f.created, *req)
-	return CreatedPod{ID: testPod, Reused: req.Name != "", StartCommit: "abc123"}, nil
+	startCommit := ""
+	if req.Repository != "" {
+		startCommit = testStartCommit
+		if req.SourceCommit != "" {
+			startCommit = req.SourceCommit
+		}
+	}
+	return CreatedPod{ID: testPod, Reused: req.Name != "", StartCommit: startCommit}, nil
 }
 
 func (f *fakeConnectors) Hold(_ context.Context, pod, run string) error {
@@ -309,7 +320,7 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 	if err := json.Unmarshal([]byte(store.text("runs/"+podRun+"/pod")), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out != (DevPodOutput{Pod: testPod, Repository: "claims-build", SourceBranch: "main", WorkBranch: podBranch, StartCommit: "abc123"}) {
+	if out != (DevPodOutput{Pod: testPod, Repository: "claims-build", SourceBranch: testSourceBranch, SourceCommit: testStartCommit, WorkBranch: podBranch, StartCommit: testStartCommit}) {
 		t.Errorf("pod output %+v", out)
 	}
 	if !strings.Contains(store.text("runs/"+podRun+"/pod"), `"start_commit": "abc123"`) || !strings.Contains(store.text("runs/"+podRun+"/pod"), `"reused": false`) {
@@ -335,7 +346,7 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 		t.Errorf("stop output %s", store.text("runs/"+podRun+"/stop"))
 	}
 	status, _, pod := metadataOf(t, store)
-	if status != RunCompleted || pod == nil || *pod != (DevPod{ID: testPod, Repository: "claims-build", SourceBranch: "main", WorkBranch: podBranch}) {
+	if status != RunCompleted || pod == nil || *pod != (DevPod{ID: testPod, Repository: "claims-build", SourceBranch: testSourceBranch, SourceCommit: testStartCommit, WorkBranch: podBranch}) {
 		t.Errorf("metadata status %q pod %+v", status, pod)
 	}
 	var res Result
@@ -961,7 +972,7 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		"commit on command":     {def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.SourceCommit = "0123456" })), "only a devpod step"},
 		"no work branch":        {def(change(pod, func(s *Step) { s.WorkBranch = "" })), "needs a work_branch"},
 		"bad placeholder":       {def(change(pod, func(s *Step) { s.WorkBranch = "agent/{run}" })), "needs a work_branch"},
-		"work equals source":    {def(change(pod, func(s *Step) { s.WorkBranch = "main" })), "must differ from the source_branch"},
+		"work equals source":    {def(change(pod, func(s *Step) { s.WorkBranch = testSourceBranch })), "must differ from the source_branch"},
 		"bad pod name":          {def(change(pod, func(s *Step) { s.Name = "my pod" })), "name"},
 		"pod with agent":        {def(change(pod, func(s *Step) { s.Agent = "coder@v1" })), "takes only repository"},
 		"empty protected":       {def(change(pod, func(s *Step) { s.Protected = []string{" "} })), "empty protected path"},
@@ -1206,6 +1217,117 @@ func TestResolveDevPodStepEventTemplatesAndReadOnlyValidation(t *testing.T) {
 	}
 	if Validate(&bad) == nil {
 		t.Fatal("expected unknown repository template to be rejected")
+	}
+}
+
+func TestCreateDevPodHEADRecordsResolvedCommitHash(t *testing.T) {
+	store := listStore{newSyncStore()}
+	connectors := &fakeConnectors{exec: map[string]PodExecResult{}}
+	a := &Activities{Store: store, Connectors: connectors}
+	res, err := a.CreateDevPod(context.Background(), &CreateDevPodRequest{
+		TraceID:      podRun,
+		Step:         "pod",
+		Repository:   "claims-build",
+		SourceBranch: testSourceBranch,
+		SourceCommit: "HEAD",
+		WorkBranch:   podBranch,
+		Artifact:     "runs/" + podRun + "/pod",
+		Metadata:     "runs/" + podRun + "/metadata.json",
+	})
+	if err != nil {
+		t.Fatalf("CreateDevPod with HEAD failed: %v", err)
+	}
+	if len(connectors.created) != 1 || connectors.created[0].SourceCommit != "" {
+		t.Fatalf("created pod = %+v, want empty SourceCommit for HEAD", connectors.created)
+	}
+	if res.Pod.SourceCommit != testStartCommit {
+		t.Fatalf("pod metadata source_commit = %q, want resolved %s", res.Pod.SourceCommit, testStartCommit)
+	}
+	raw, err := store.Get(context.Background(), "runs/"+podRun+"/pod")
+	var out DevPodOutput
+	if err != nil || json.Unmarshal(raw, &out) != nil || out.SourceCommit != testStartCommit || out.StartCommit != testStartCommit {
+		t.Fatalf("artifact = %q (%v), want source_commit=%s start_commit=%s", string(raw), err, testStartCommit, testStartCommit)
+	}
+}
+
+func TestResolveDevPodStepOverridesAndHEAD(t *testing.T) {
+	step := Step{
+		ID:           "pod",
+		Service:      DevPodService,
+		Repository:   "claims-build",
+		SourceBranch: testSourceBranch,
+		SourceCommit: "0123456",
+		WorkBranch:   "agent/{trace_id}",
+	}
+	// Backtest / Re-run override replaces repo, branch, and commit.
+	resolved, err := resolveDevPodStep(&step, &Input{
+		TraceID: "t1",
+		DevPodOverride: &DevPodOverride{
+			Repository:   "other-repo",
+			SourceBranch: "release/v2",
+			SourceCommit: "ABCDEF1234567",
+		},
+	})
+	if err != nil {
+		t.Fatalf("override failed: %v", err)
+	}
+	if resolved.Repository != "other-repo" || resolved.SourceBranch != "release/v2" || resolved.SourceCommit != "abcdef1234567" || resolved.WorkBranch != "agent/t1" {
+		t.Fatalf("unexpected resolved override: %+v", resolved)
+	}
+	// HEAD override clears pinned source_commit so git-helper checks out branch HEAD.
+	resolvedHead, err := resolveDevPodStep(&step, &Input{
+		TraceID:        "t2",
+		DevPodOverride: &DevPodOverride{SourceCommit: "head"},
+	})
+	if err != nil {
+		t.Fatalf("HEAD override failed: %v", err)
+	}
+	if resolvedHead.Repository != "claims-build" || resolvedHead.SourceBranch != testSourceBranch || resolvedHead.SourceCommit != "" {
+		t.Fatalf("unexpected resolved HEAD: %+v", resolvedHead)
+	}
+	// Overrides can satisfy {event.*} templates without an intake event.
+	eventStep := Step{
+		ID:           "pod",
+		Service:      DevPodService,
+		Repository:   "{event.repository}",
+		SourceBranch: "{event.source_branch}",
+		SourceCommit: "{event.head_sha}",
+		WorkBranch:   "agent/{trace_id}",
+	}
+	resolvedEvent, err := resolveDevPodStep(&eventStep, &Input{
+		TraceID:        "t3",
+		DevPodOverride: &DevPodOverride{Repository: "claims", SourceBranch: testSourceBranch, SourceCommit: "0123456"},
+	})
+	if err != nil || resolvedEvent.Repository != "claims" || resolvedEvent.SourceBranch != testSourceBranch || resolvedEvent.SourceCommit != "0123456" {
+		t.Fatalf("event template override = %+v (%v)", resolvedEvent, err)
+	}
+}
+
+func TestValidateDevPodOverride(t *testing.T) {
+	withPod := &Definition{
+		Name: "w",
+		Steps: []Step{{
+			ID: "pod", Service: DevPodService, Repository: "claims", SourceBranch: testSourceBranch, WorkBranch: "agent/{trace_id}",
+		}},
+	}
+	withoutPod := &Definition{
+		Name:  "plain",
+		Steps: []Step{{ID: "a", Service: "agent", Agent: "a@v1"}},
+	}
+	if err := ValidateDevPodOverride(withPod, &DevPodOverride{Repository: "other", SourceBranch: "dev", SourceCommit: "HEAD"}); err != nil {
+		t.Fatalf("valid HEAD override rejected: %v", err)
+	}
+	if err := ValidateDevPodOverride(withPod, &DevPodOverride{SourceCommit: "0123456789abcdef"}); err != nil {
+		t.Fatalf("valid hash override rejected: %v", err)
+	}
+	if err := ValidateDevPodOverride(withoutPod, &DevPodOverride{SourceBranch: testSourceBranch}); err == nil {
+		t.Fatal("expected error overriding workflow without devpod step")
+	}
+	if err := ValidateDevPodOverride(withPod, &DevPodOverride{SourceCommit: "not-a-hash"}); err == nil {
+		t.Fatal("expected error for invalid source_commit override")
+	}
+	if err := ValidateDevPodOverride(withPod, &DevPodOverride{SourceBranch: "bad branch"}); err == nil {
+		t.Fatal("expected error for invalid source_branch override")
 	}
 }
 

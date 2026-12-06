@@ -164,6 +164,9 @@ type Input struct {
 	// DevPod is the dev pod of the run that started this one; every step of a nested run
 	// works in it. It is nil for a top-level run, whose pod a devpod step creates.
 	DevPod *DevPod `json:"dev_pod,omitempty"`
+	// DevPodOverride overrides the workflow's devpod step repository, source branch, and/or
+	// source commit for this run (for backtesting or re-running on another target).
+	DevPodOverride *DevPodOverride `json:"dev_pod_override,omitempty"`
 	// Intake is set only for automatically accepted factory events. Manual and legacy
 	// inputs leave it nil and replay the original command path.
 	Intake     *IntakeInput `json:"intake,omitempty"`
@@ -1705,6 +1708,19 @@ func inputs(s *Step, runInputs []Item, outputs map[string][]Item) []Item {
 	return list
 }
 
+// DevPodOverride overrides a workflow's devpod step target for a single run.
+// SourceCommit may be a 7-64 character hex commit hash or "HEAD" (resolved on clone).
+type DevPodOverride struct {
+	Repository   string `json:"repository,omitempty"`
+	SourceBranch string `json:"source_branch,omitempty"`
+	SourceCommit string `json:"source_commit,omitempty"`
+}
+
+// Empty reports whether no override field is set.
+func (o *DevPodOverride) Empty() bool {
+	return o == nil || (strings.TrimSpace(o.Repository) == "" && strings.TrimSpace(o.SourceBranch) == "" && strings.TrimSpace(o.SourceCommit) == "")
+}
+
 type resolvedDevPodStep struct {
 	Repository   string
 	SourceBranch string
@@ -1782,22 +1798,43 @@ func resolveDevPodStep(s *Step, in *Input) (resolvedDevPodStep, error) {
 		return val, nil
 	}
 	var err error
-	if out.Repository, err = expand(out.Repository, "repository", out.Repository != ""); err != nil {
+	ov := (*DevPodOverride)(nil)
+	if in != nil && in.DevPodOverride != nil {
+		ov = in.DevPodOverride
+	}
+	if ov != nil && strings.TrimSpace(ov.Repository) != "" {
+		out.Repository = strings.TrimSpace(ov.Repository)
+	} else if out.Repository, err = expand(out.Repository, "repository", out.Repository != ""); err != nil {
 		return out, err
 	}
-	if out.SourceBranch, err = expand(out.SourceBranch, "source_branch", s.Repository != ""); err != nil {
+	if ov != nil && strings.TrimSpace(ov.SourceBranch) != "" {
+		out.SourceBranch = strings.TrimSpace(ov.SourceBranch)
+	} else if out.SourceBranch, err = expand(out.SourceBranch, "source_branch", out.Repository != ""); err != nil {
 		return out, err
 	}
-	if out.SourceCommit, err = expand(out.SourceCommit, "source_commit", false); err != nil {
+	if ov != nil && strings.TrimSpace(ov.SourceCommit) != "" {
+		c := strings.TrimSpace(ov.SourceCommit)
+		if strings.EqualFold(c, "HEAD") {
+			out.SourceCommit = ""
+		} else {
+			out.SourceCommit = strings.ToLower(c)
+		}
+	} else if out.SourceCommit, err = expand(out.SourceCommit, "source_commit", false); err != nil {
 		return out, err
 	}
-	if out.WorkBranch, err = expand(out.WorkBranch, "work_branch", !s.ReadOnly && s.Repository != ""); err != nil {
+	if strings.EqualFold(strings.TrimSpace(out.SourceCommit), "HEAD") {
+		out.SourceCommit = ""
+	}
+	if out.WorkBranch, err = expand(out.WorkBranch, "work_branch", !s.ReadOnly && out.Repository != ""); err != nil {
 		return out, err
+	}
+	if !s.ReadOnly && out.Repository != "" && strings.TrimSpace(out.WorkBranch) == "" {
+		out.WorkBranch = WorkBranchName("agent/"+TraceIDPlaceholder, traceID)
 	}
 	if s.ReadOnly && out.Repository != "" && strings.TrimSpace(out.WorkBranch) == "" {
 		out.WorkBranch = out.SourceBranch
 	}
-	if prNum > 0 && (strings.Contains(s.SourceBranch, "{event.head_branch}") || strings.Contains(s.SourceBranch, "{event.source_branch}") || strings.Contains(s.SourceBranch, "{event.pr_number}")) {
+	if prNum > 0 && (ov == nil || strings.TrimSpace(ov.SourceBranch) == "") && (strings.Contains(s.SourceBranch, "{event.head_branch}") || strings.Contains(s.SourceBranch, "{event.source_branch}") || strings.Contains(s.SourceBranch, "{event.pr_number}")) {
 		out.PRNumber = prNum
 	}
 	return out, nil

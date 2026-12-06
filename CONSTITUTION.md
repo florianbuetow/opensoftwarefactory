@@ -20,7 +20,7 @@ Only the description can be edited on an existing version. Renaming updates the 
 
 ## Old workflows can be rerun
 
-Old workflows can be rerun with the exact versions of the agents, policies, and skills they had and with the original input.
+Old workflows can be rerun with the exact versions of the agents, policies, and skills they had and with the original input. Every run that clones a Git repository records its repository, source branch, and resolved commit hash (including when `HEAD` was requested), so any recorded input can be backtested at the exact commit across workflows or re-run against a different repository, branch, or commit.
 
 Why: without that capability the factory is not able to improve agents, skills, workflows, and itself.
 

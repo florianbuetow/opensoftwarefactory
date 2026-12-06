@@ -547,6 +547,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .pick-files { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: .75rem; }
 .inputs-text { min-height: 220px; }
 .template-section { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 8px; }
+.source-section { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 10px; }
+.source-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.rerun-dialog, .rerun-source-fields { display: grid; gap: 12px; }
 .template-toggle { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px; border: 0; background: none; font-weight: 500; }
 .template-toggle .icon { transition: transform .15s ease-out; }
 .template-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
@@ -1032,7 +1035,7 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .team-agent-definition-body .file-head { margin-top: 24px; }
 .team-agent-definition-body .file-head:first-of-type { margin-top: 0; }
 .team-response { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; max-width: 75ch; }
-.team-turn-failed { margin: -8px; padding: 8px; border-left: 3px solid var(--failed); border-radius: 4px; background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }
+.team-turn-failed { margin: -8px; padding: 8px; border: 1px solid var(--failed); border-radius: 6px; background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }
 .teamview-member-workflow { border: 1px dotted var(--line); }
 .teamview-member-workflow[aria-selected="true"] { border-color: var(--accent); }
 .teamview-member-failed { background: color-mix(in srgb, var(--failed) 8%, var(--panel)); }

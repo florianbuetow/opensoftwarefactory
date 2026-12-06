@@ -352,7 +352,12 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 			fmt.Sprintf("the work branch %q must differ from the source branch", req.WorkBranch), "InvalidWorkBranch", nil,
 		)
 	}
-	sourceCommit := strings.ToLower(strings.TrimSpace(req.SourceCommit))
+	sourceCommit := strings.TrimSpace(req.SourceCommit)
+	if strings.EqualFold(sourceCommit, "HEAD") {
+		sourceCommit = ""
+	} else {
+		sourceCommit = strings.ToLower(sourceCommit)
+	}
 	created, err := c.CreatePod(ctx, &CreatePod{
 		Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch, Name: req.Name,
 		Run: req.TraceID, Protected: req.Protected, Rules: req.Rules, TimeoutSeconds: req.TimeoutSeconds, TimeoutMode: req.TimeoutMode,
@@ -373,10 +378,17 @@ func (a *Activities) CreateDevPod(ctx context.Context, req *CreateDevPodRequest)
 			created.StartCommit = strings.TrimSpace(head.Stdout)
 		}
 	}
-	pod := DevPod{ID: created.ID, Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: sourceCommit, WorkBranch: req.WorkBranch, PRNumber: req.PRNumber, ReadOnly: req.ReadOnly}
+	recordedCommit := ""
+	if req.Repository != "" {
+		recordedCommit = sourceCommit
+		if created.StartCommit != "" {
+			recordedCommit = created.StartCommit
+		}
+	}
+	pod := DevPod{ID: created.ID, Repository: req.Repository, SourceBranch: req.SourceBranch, SourceCommit: recordedCommit, WorkBranch: req.WorkBranch, PRNumber: req.PRNumber, ReadOnly: req.ReadOnly}
 	meta := Meta{Creator: sessionCreator, TraceID: req.TraceID}
 	out := DevPodOutput{
-		Pod: pod.ID, Repository: pod.Repository, SourceBranch: pod.SourceBranch, SourceCommit: pod.SourceCommit,
+		Pod: pod.ID, Repository: pod.Repository, SourceBranch: pod.SourceBranch, SourceCommit: recordedCommit,
 		WorkBranch: pod.WorkBranch, StartCommit: created.StartCommit, PRNumber: req.PRNumber, Reused: created.Reused, ReadOnly: req.ReadOnly,
 	}
 	err = a.putJSON(ctx, req.Artifact, out, meta)
