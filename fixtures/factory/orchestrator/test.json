@@ -68,6 +68,23 @@
       ]
     },
     {
+      "name": "test/foreman-dispatch",
+      "version": 2,
+      "description": "Check that a foreman dispatches an input marker, a subagent writes it to result.txt, and the foreman collects the result.",
+      "steps": [
+        {
+          "id": "dispatch",
+          "service": "team",
+          "agent": "test/foreman@v2",
+          "agents": ["test/subagent@v2"],
+          "channels": [["foreman", "subagent"]],
+          "max_turns": 8,
+          "timeout": "5m",
+          "position": { "x": 0, "y": 40 }
+        }
+      ]
+    },
+    {
       "name": "test/github-issue-to-pr",
       "version": 1,
       "description": "Test workflow: clone the triggering GitHub repository on a trace work branch, run an agent step, and inspect changes.",

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "test/subagent",
+  "description": "Writes the dispatched marker to the team workspace and reports it to the foreman.",
+  "unpack_inputs": true,
+  "models": [
+    "qwen3-0.6b-mlx"
+  ],
+  "effort": "none",
+  "tools": [
+    "factory/write_session_file",
+    "factory/send_message"
+  ],
+  "max_turns": 4,
+  "timeout_seconds": 600
+}

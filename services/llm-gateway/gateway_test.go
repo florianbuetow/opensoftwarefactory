@@ -510,3 +510,50 @@ func TestChatLogsTheSamplingSettingsItPassesOn(t *testing.T) {
 		t.Errorf("the routed line shows %v", routed)
 	}
 }
+
+func TestUpstreamErrorBodyIsLoggedAcrossErrorShapes(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want string
+	}{
+		"openai_object": {`{"error":{"message":"bad model"}}`, "bad model"},
+		"plain_string":  {`{"error":"The oMLX adapter does not support assistant response prefill."}`, "The oMLX adapter does not support assistant response prefill."},
+		"plain_text":    {"upstream refused\n", "upstream refused"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				if _, err := io.WriteString(w, tc.body); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer upstream.Close()
+			var logs bytes.Buffer
+			g, err := newGateway(&Config{Transport: testTransportConfig(), UsageReplayLimit: new(100), Providers: []Provider{{
+				Name: "test", BaseURL: upstream.URL, Auth: Auth{Type: "none"}, Streaming: true,
+				Models: map[string]string{"public-model": "upstream/model"},
+			}}}, slog.New(slog.NewJSONHandler(&logs, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(g.transport.CloseIdleConnections)
+			rec := httptest.NewRecorder()
+			g.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"public-model","messages":[]}`)))
+			if rec.Code != http.StatusBadRequest || rec.Body.String() != tc.body {
+				t.Fatalf("response = %d %q, want %d %q", rec.Code, rec.Body.String(), http.StatusBadRequest, tc.body)
+			}
+			var completion map[string]any
+			for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+				var entry map[string]any
+				if json.Unmarshal(line, &entry) == nil && entry["msg"] == "request completed" {
+					completion = entry
+				}
+			}
+			if completion["level"] != "WARN" || completion["status"] != float64(http.StatusBadRequest) || completion["error"] != tc.want {
+				t.Fatalf("completion log = %v, want error=%q", completion, tc.want)
+			}
+		})
+	}
+}

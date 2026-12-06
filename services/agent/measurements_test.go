@@ -364,18 +364,18 @@ func TestTeamTurnFailedModelCallIsRecorded(t *testing.T) {
 	}
 }
 
-func TestEffortNoneEndsTheRequestWithAnEmptyThinkingBlock(t *testing.T) {
+func TestEffortIsSentAsReasoningEffortWithoutAssistantPrefill(t *testing.T) {
 	messages := []any{map[string]string{"role": roleUser, "content": "hi"}}
 	none := (&Definition{Models: []string{"m1"}, Effort: "none"}).chatRequest(messages, nil, testAgentSettings().MaxAnswerTokens)
-	last, ok := none.Messages[len(none.Messages)-1].(map[string]string)
-	if len(none.Messages) != 2 || !ok || last["role"] != roleAssistant || last["content"] != noThinking || none.ReasoningEffort != "" {
+	if len(none.Messages) != 1 || none.ReasoningEffort != "none" {
 		t.Fatalf("effort none: %+v", none)
-	}
-	if len(messages) != 1 {
-		t.Fatal("the conversation itself must not grow")
 	}
 	low := (&Definition{Models: []string{"m1"}, Effort: "low"}).chatRequest(messages, nil, testAgentSettings().MaxAnswerTokens)
 	if len(low.Messages) != 1 || low.ReasoningEffort != "low" {
 		t.Fatalf("effort low: %+v", low)
+	}
+	unset := (&Definition{Models: []string{"m1"}}).chatRequest(messages, nil, testAgentSettings().MaxAnswerTokens)
+	if len(unset.Messages) != 1 || unset.ReasoningEffort != "" {
+		t.Fatalf("effort unset: %+v", unset)
 	}
 }

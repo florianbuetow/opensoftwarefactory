@@ -519,3 +519,61 @@ func TestEvidenceFiltersTargetExecutionSubtreeAndExcludesSibling(t *testing.T) {
 		t.Fatalf("evidence status=%d %+v", resp.StatusCode, result)
 	}
 }
+
+func TestProjectorInt64Helpers(t *testing.T) {
+	for _, tc := range []struct {
+		input  any
+		want   int64
+		wantOK bool
+	}{
+		{input: float64(7), want: 7, wantOK: true},
+		{input: 1.5, want: 0, wantOK: false},
+		{input: json.Number("42"), want: 42, wantOK: true},
+		{input: json.Number("bad"), want: 0, wantOK: false},
+		{input: int64(9), want: 9, wantOK: true},
+		{input: int(11), want: 11, wantOK: true},
+		{input: "not-a-num", want: 0, wantOK: false},
+	} {
+		got, ok := requiredInt64Value(tc.input)
+		if got != tc.want || ok != tc.wantOK {
+			t.Fatalf("requiredInt64Value(%T %v) = (%d, %v), want (%d, %v)", tc.input, tc.input, got, ok, tc.want, tc.wantOK)
+		}
+	}
+	for _, tc := range []struct {
+		input any
+		want  int64
+	}{
+		{input: float64(12), want: 12},
+		{input: json.Number("19"), want: 19},
+		{input: json.Number("bad"), want: 0},
+		{input: "23", want: 23},
+		{input: "bad", want: 0},
+		{input: false, want: 0},
+	} {
+		if got := int64Value(tc.input); got != tc.want {
+			t.Fatalf("int64Value(%T %v) = %d, want %d", tc.input, tc.input, got, tc.want)
+		}
+	}
+	var seen int
+	sqlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sqlSrv.Close()
+	s := &service{sqldb: sqlSrv.URL, http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler)}
+	s.syncMeasurementToSQLDB(t.Context(), []byte(`{"id":"m-1"}`))
+	s.syncMeasurementToSQLDB(t.Context(), []byte(`{bad`))
+	s.syncCostToSQLDB(t.Context(), &CurrentCost{UsageID: "u-1"})
+	s.syncCostToSQLDB(t.Context(), nil)
+	s.syncConversionToSQLDB(t.Context(), &Conversion{FromCurrency: "EUR", ToCurrency: "USD"})
+	s.syncConversionToSQLDB(t.Context(), nil)
+	s.deleteConversionFromSQLDB(t.Context(), ConversionKey{FromCurrency: "EUR", ToCurrency: "USD"})
+	s.sendSQLDB(t.Context(), http.MethodGet, "/api/ping", map[string][]string{"k": {"v"}}, nil, "ping")
+	badReqSrv := &service{sqldb: "://bad", http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler)}
+	badReqSrv.sendSQLDB(t.Context(), http.MethodGet, "/api/ping", nil, nil, "bad-req")
+	downSrv := &service{sqldb: "http://127.0.0.1:1", http: sqlSrv.Client(), log: slog.New(slog.DiscardHandler)}
+	downSrv.sendSQLDB(t.Context(), http.MethodGet, "/api/ping", nil, nil, "down")
+	if seen != 5 {
+		t.Fatalf("expected 5 SQLDB sync calls, got %d", seen)
+	}
+}

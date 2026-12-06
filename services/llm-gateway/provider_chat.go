@@ -230,18 +230,36 @@ func (g *Gateway) handleProviderChat(w http.ResponseWriter, r *http.Request, p *
 	return g.bufferedProviderChat(w, r, resp.Body, started)
 }
 
+func extractUpstreamError(raw []byte) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return ""
+	}
+	var parsed struct {
+		Error any `json:"error"`
+	}
+	if json.Unmarshal(raw, &parsed) == nil {
+		switch v := parsed.Error.(type) {
+		case string:
+			if msg := strings.TrimSpace(v); msg != "" {
+				return msg
+			}
+		case map[string]any:
+			if msg, ok := v["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg)
+			}
+		}
+	}
+	return trimmed
+}
+
 func upstreamErrorSummary(body io.Reader, statusCode int) string {
 	raw, err := io.ReadAll(io.LimitReader(body, 64<<10))
 	if err != nil {
 		return fmt.Sprintf("upstream HTTP %d", statusCode)
 	}
-	var parsed struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(raw, &parsed) == nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return fmt.Sprintf("upstream HTTP %d: %s", statusCode, strings.TrimSpace(parsed.Error.Message))
+	if msg := extractUpstreamError(raw); msg != "" {
+		return fmt.Sprintf("upstream HTTP %d: %s", statusCode, msg)
 	}
 	return fmt.Sprintf("upstream HTTP %d", statusCode)
 }

@@ -102,6 +102,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	provider := ""
 	operation := "unknown"
 	requestError := ""
+	responseError := ""
 	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 	ctx, span := otel.Tracer("llm-gateway").Start(ctx, "llm-gateway", trace.WithSpanKind(trace.SpanKindServer))
 	defer span.End()
@@ -115,7 +116,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		span.SetAttributes(attribute.Int("http.response.status_code", status), attribute.String("provider", provider))
 		if status >= 400 {
-			span.SetStatus(codes.Error, http.StatusText(status))
+			desc := http.StatusText(status)
+			if responseError != "" {
+				desc = responseError
+			}
+			span.SetStatus(codes.Error, desc)
 		}
 		level := slog.LevelInfo
 		if status >= 500 {
@@ -127,11 +132,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if requestError != "" {
 			level = slog.LevelError
 			attrs = append(attrs, "outcome", "failed", "error", requestError)
+		} else if responseError != "" {
+			attrs = append(attrs, "error", responseError)
 		}
 		requestLog.Log(ctx, level, "request completed", attrs...)
 	}()
 	fail := func(s int, msg, kind string) {
 		status = s
+		responseError = msg
 		if writeErr := apiError(w, s, msg, kind); writeErr != nil {
 			requestLog.ErrorContext(ctx, "error response write failed", "error", writeErr)
 		}
@@ -383,7 +391,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	observer := newUsageObserver(streaming)
-	if _, err = io.Copy(dst, io.TeeReader(response.Body, observer)); err != nil {
+	var errBuf boundedErrorBuffer
+	tee := io.TeeReader(response.Body, observer)
+	if status >= 400 {
+		tee = io.TeeReader(tee, &errBuf)
+	}
+	if _, err = io.Copy(dst, tee); err != nil {
+		if status >= 400 {
+			responseError = extractUpstreamError(errBuf.Bytes())
+		}
 		if attemptID != "" {
 			g.completeUsage(ctx, &usageCtx, observer.Usage(), false)
 		}
@@ -392,9 +408,27 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestLog.WarnContext(ctx, "response interrupted", "provider", provider)
 		panic(http.ErrAbortHandler)
 	}
+	if status >= 400 {
+		responseError = extractUpstreamError(errBuf.Bytes())
+	}
 	if attemptID != "" {
 		g.completeUsage(ctx, &usageCtx, observer.Usage(), true)
 	}
+}
+
+type boundedErrorBuffer struct {
+	buf bytes.Buffer
+}
+
+func (b *boundedErrorBuffer) Write(p []byte) (int, error) {
+	if remaining := (4 << 10) - b.buf.Len(); remaining > 0 {
+		b.buf.Write(p[:min(len(p), remaining)])
+	}
+	return len(p), nil
+}
+
+func (b *boundedErrorBuffer) Bytes() []byte {
+	return b.buf.Bytes()
 }
 
 // authorize sets the provider's credentials; authentication comes exclusively from the

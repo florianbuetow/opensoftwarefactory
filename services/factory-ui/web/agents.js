@@ -207,7 +207,7 @@ function agentFields(area, areas = {}) {
     modelState.replaceChildren(...(current ? [statusChip(word[0], word[1])] : []));
   };
   const renderEffort = (current) => {
-    const values = ["", "none", "low", "medium", "high"]; // none: the model answers without thinking first
+    const values = ["", "none", "low", "medium", "high"]; // sent as reasoning_effort when set
     if (current && !values.includes(current)) values.push(current);
     effort.replaceChildren(...values.map((v) => h("option", { value: v, selected: v === (current || "") }, v || "Not set")));
   };
@@ -459,7 +459,7 @@ function agentFields(area, areas = {}) {
   box.append(
     group("Model",
       modelField,
-      field("Effort", effort, "How much the model thinks before it answers. None skips the thinking; the others are sent to the model as reasoning_effort", "effort"),
+      field("Effort", effort, "How much the model thinks before it answers; sent to the model as reasoning_effort when set", "effort"),
       field("Temperature", temperature, "Sent to the model as temperature, from 0 to 2; the model's default when empty", "temperature"),
       field("Max turns", turns, "How many model calls one attempt may make; each round of tool calls needs one, and the answer one more", "turns")),
     group("Tools and context",

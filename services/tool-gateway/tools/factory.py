@@ -582,7 +582,8 @@ def _team(team: str) -> dict[str, Any]:
 
 def _team_member(info: dict[str, Any], member: str) -> None:
     raw_members = info.get("members")
-    names = [entry["name"] for entry in raw_members] if isinstance(raw_members, list) else []
+    entries = cast(list[dict[str, Any]], raw_members) if isinstance(raw_members, list) else []
+    names = [str(entry["name"]) for entry in entries]
     if member not in names:
         raise ValueError(f"{member!r} is not a member of this team: pass your own member name as member. Members: {names}")
 

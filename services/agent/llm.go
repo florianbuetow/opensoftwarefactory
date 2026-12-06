@@ -114,15 +114,27 @@ func chat(ctx context.Context, client *http.Client, baseURL string, req *chatReq
 		return completion{}, fmt.Errorf("llm gateway: %w", err)
 	}
 	if resp.StatusCode/100 != 2 {
+		// Providers answer with an error object, a plain string, or a body that is not JSON.
+		reason := strings.TrimSpace(string(body))
 		var e struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
+			Error any `json:"error"`
 		}
-		if json.Unmarshal(body, &e) == nil && e.Error.Message != "" {
-			return completion{}, categorizedError{"llm_gateway", fmt.Sprintf("llm gateway: %s: %s", resp.Status, e.Error.Message)}
+		if json.Unmarshal(body, &e) == nil {
+			switch v := e.Error.(type) {
+			case string:
+				if msg := strings.TrimSpace(v); msg != "" {
+					reason = msg
+				}
+			case map[string]any:
+				if message, ok := v["message"].(string); ok && strings.TrimSpace(message) != "" {
+					reason = strings.TrimSpace(message)
+				}
+			}
 		}
-		return completion{}, categorizedError{"llm_gateway", fmt.Sprintf("llm gateway: %s", resp.Status)}
+		if reason == "" {
+			return completion{}, categorizedError{"llm_gateway", fmt.Sprintf("llm gateway: %s", resp.Status)}
+		}
+		return completion{}, categorizedError{"llm_gateway", fmt.Sprintf("llm gateway: %s: %s", resp.Status, reason)}
 	}
 	var out struct {
 		Usage   *usage `json:"usage"`

@@ -521,9 +521,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* Dialog */
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 12vh 16px 16px; /* anchored at the top: a dialog that changes height grows downwards instead of jumping */ background: rgb(10 14 20 / .45); }
 .dialog { display: flex; flex-direction: column; max-height: calc(88vh - 16px); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); animation: reveal .18s ease-out; outline: none; }
+.dialog.confirm-dialog { width: fit-content; min-width: min(440px, calc(100vw - 32px)); max-width: min(680px, calc(100vw - 32px)); }
 .dialog-head { display: flex; align-items: center; gap: 8px; padding: 24px 24px 16px; }
-.dialog-title { font-size: 1.5rem; font-weight: 600; line-height: 1.25; }
-.dialog-body { padding: 0 24px; overflow: auto; min-height: 0; }
+.dialog-title { font-size: 1.5rem; font-weight: 600; line-height: 1.25; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.dialog-body { padding: 0 24px; overflow: auto; min-height: 0; overflow-wrap: anywhere; }
+.confirm-notes { display: grid; gap: 6px; font-size: .875rem; line-height: 1.45; }
+.confirm-notes p { margin: 0; }
+.confirm-warning { color: var(--warning-text); }
 .dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 16px 24px 24px; }
 
 /* Select Inputs */

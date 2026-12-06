@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "test/foreman",
+  "description": "Dispatches one task and collects the subagent’s result.",
+  "unpack_inputs": true,
+  "models": [
+    "qwen3-0.6b-mlx"
+  ],
+  "effort": "none",
+  "tools": [
+    "factory/send_message",
+    "factory/finish_team"
+  ],
+  "max_turns": 4,
+  "timeout_seconds": 600
+}

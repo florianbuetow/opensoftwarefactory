@@ -243,7 +243,7 @@ def _rg_text(data: JsonObject, field: str) -> str:
     section = data.get(field)
     if not isinstance(section, dict):
         return ""
-    value = section.get("text")
+    value = cast(JsonObject, section).get("text")
     return value if isinstance(value, str) else ""
 
 
@@ -515,7 +515,7 @@ def handle_op(body: JsonObject) -> JsonObject:
     """Run the op that the body names with its args."""
     name = body.get("op")
     raw_args = body.get("args")
-    args = raw_args if raw_args is not None else {}
+    args: object = raw_args if raw_args is not None else {}
     if name not in OPS:
         raise RefusalError("Unknown op {!r}. The ops are: {}.".format(name, ", ".join(sorted(OPS))))
     if not isinstance(args, dict):

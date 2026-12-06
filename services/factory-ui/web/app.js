@@ -983,7 +983,14 @@ const groupIds = (name, prefix) => String(name).split("/").slice(0, -1).map((_, 
 // Every small dialog (one field, one choice, or one question) is 440 px wide.
 function openDialog({ title, body, footer, width = 440, className = "", onClose, beforeClose, labelledBy }) {
   const titleId = `dialog-title-${Date.now()}`;
-  const box = h("div", { className: ["dialog", className].filter(Boolean).join(" "), tabIndex: -1, role: "dialog", "aria-modal": "true", "aria-labelledby": labelledBy || titleId, style: `width: min(${width}px, calc(100vw - 32px))` },
+  const box = h("div", {
+    className: ["dialog", className].filter(Boolean).join(" "),
+    tabIndex: -1,
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-labelledby": labelledBy || titleId,
+    style: width && width !== "auto" ? `width: min(${width}px, calc(100vw - 32px))` : undefined,
+  },
     h("div", { className: "dialog-head" }, h("h2", { id: titleId, className: "dialog-title" }, title)),
     h("div", { className: "dialog-body" }, body),
     footer ? h("div", { className: "dialog-foot" }, footer) : null);
@@ -1020,18 +1027,25 @@ function openDialog({ title, body, footer, width = 440, className = "", onClose,
   return { close, attemptClose, box };
 }
 
-// confirmAction asks before a destructive step in the app's own dialog: the question is
-// the title, then Cancel and the action. It resolves true when the action is chosen.
+// confirmAction asks before a destructive step in the app's own dialog: the first line is
+// the title, any following lines sit in the body, then Cancel and the action. It resolves
+// true when the action is chosen.
 function confirmAction(question, action) {
   return new Promise((resolve) => {
     let answered = false;
     const answer = (ok) => { if (!answered) { answered = true; resolve(ok); } };
     const go = h("button", { type: "button", className: "danger", onclick: () => { answer(true); dlg.close(); } }, action);
     const cancel = h("button", { type: "button", onclick: () => dlg.close() }, "Cancel");
+    const [title, ...notes] = String(question || "").split("\n").filter((line, i) => i === 0 || line.length > 0);
+    const body = notes.length
+      ? h("div", { className: "confirm-notes" }, ...notes.map((line) => h("p", { className: line.startsWith("Warning:") ? "confirm-warning" : undefined }, line)))
+      : h("div");
     const dlg = openDialog({
-      title: question,
-      body: h("div"),
+      title,
+      body,
       footer: [cancel, go],
+      width: "auto",
+      className: "confirm-dialog",
       onClose: () => answer(false),
     });
     // The safe choice has the focus, so Enter never deletes or discards by accident.

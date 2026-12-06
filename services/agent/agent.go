@@ -110,17 +110,10 @@ const (
 	roleTool      = "tool"
 )
 
-// noThinking is the assistant turn that tells a thinking model its thinking is already over.
-// The local models take no setting for this, so the request ends with this empty thinking block
-// and the model continues with its answer.
-const noThinking = "<think>\n\n</think>\n\n"
-
 // jsonTypeObject is the JSON schema type of the one object an agent with an output contract answers with.
 const jsonTypeObject = "object"
 
-// chatRequest builds the model request of this agent for the given conversation. With the
-// effort "none" the model is asked not to think first: no reasoning_effort is sent and the
-// conversation ends with an empty thinking block.
+// chatRequest builds the model request of this agent for the given conversation.
 func (d *Definition) chatRequest(messages, tools []any, maxAnswerTokens int) chatRequest {
 	// An agent with an output contract answers with one JSON object. It asks for it with a JSON
 	// schema that accepts any object: the OpenAI API and compatible servers take it, while LM
@@ -132,10 +125,6 @@ func (d *Definition) chatRequest(messages, tools []any, maxAnswerTokens int) cha
 			"type":        "json_schema",
 			"json_schema": map[string]any{"name": "output", "schema": map[string]any{"type": jsonTypeObject}},
 		}
-	}
-	if d.Effort == "none" {
-		ended := append(append(make([]any, 0, len(messages)+1), messages...), map[string]string{"role": roleAssistant, "content": noThinking})
-		return chatRequest{Model: d.Models[0], Messages: ended, Tools: tools, Temperature: d.Temperature, ResponseFormat: responseFormat, MaxTokens: maxAnswerTokens}
 	}
 	return chatRequest{Model: d.Models[0], Messages: messages, Tools: tools, ReasoningEffort: d.Effort, Temperature: d.Temperature, ResponseFormat: responseFormat, MaxTokens: maxAnswerTokens}
 }
