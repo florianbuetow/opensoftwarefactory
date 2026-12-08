@@ -82,6 +82,8 @@ cluster-create:
     export DOCKER_CONFIG=$(mktemp -d)
     trap 'rm -rf "$DOCKER_CONFIG"' EXIT
     kind create cluster --name {{cluster}} --config infra/kind/cluster.local.yaml --wait 120s
+    # KIND restarts its node whenever Docker starts; only just start should.
+    docker update --restart=no {{cluster}}-control-plane >/dev/null
     docker exec {{cluster}}-control-plane install -d -o 1000 -g 1000 /var/lib/opensoftwarefactory/temporal
     printf "\033[0;32m✓ Project cluster created; deploy services with just deploy\033[0m\n"
     echo ""
@@ -295,6 +297,7 @@ help:
     @printf "  %-38s %s\n" "just update-ui" "Build and deploy only the factory UI"
     @printf "  %-38s %s\n" "just status" "Show project pods and services"
     @printf "  %-38s %s\n" "just info" "Show each service's URLs and whether it is up"
+    @printf "  %-38s %s\n" "just mem" "Show real memory consumption of the running factory"
     @echo ""
     @printf "\033[0;33mAccess & Configuration:\033[0m\n"
     @printf "  %-38s %s\n" "just ui" "Open the factory UI at localhost:8082"
@@ -874,6 +877,39 @@ status:
     printf "\033[0;32m✓ Status retrieved\033[0m\n"
     echo ""
 
+# Show real memory consumption of the running factory and all its services.
+mem:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo ""
+    trap 'printf "\033[0;31m✗ mem failed\033[0m\n" >&2' ERR
+    printf "\033[0;34m=== Factory memory consumption ===\033[0m\n"
+    if ! docker info >/dev/null 2>&1; then
+        trap - ERR
+        printf "\033[0;31m✗ Container runtime is unavailable; run just start\033[0m\n" >&2
+        exit 1
+    fi
+    nodes=$(docker ps -aq --filter label=io.x-k8s.kind.cluster={{cluster}})
+    if [ -z "$nodes" ]; then
+        trap - ERR
+        printf "\033[0;31m✗ Cluster {{cluster}} has not been created; run just cluster-create first\033[0m\n" >&2
+        exit 1
+    fi
+    running=$(docker ps -q --filter label=io.x-k8s.kind.cluster={{cluster}})
+    if [ -z "$running" ]; then
+        trap - ERR
+        printf "\033[0;31m✗ Cluster {{cluster}} is stopped; run just start\033[0m\n" >&2
+        exit 1
+    fi
+    if ! kubectl --context {{context}} --request-timeout=5s get nodes >/dev/null 2>&1; then
+        trap - ERR
+        printf "\033[0;31m✗ Cluster {{cluster}} node is running but the Kubernetes API is unreachable; run just stop, then just start\033[0m\n" >&2
+        exit 1
+    fi
+    echo ""
+    node scripts/mem.js {{context}} {{namespace}} {{namespace}}-devpods
+    echo ""
+
 # Print the OpenObserve login that just init generated, if there is one.
 _openobserve-login:
     #!/usr/bin/env bash
@@ -1128,8 +1164,10 @@ test:
     node --check scripts/migrate-unpack-inputs.test.js
     node --check scripts/migrate-agent-timeout.js
     node --check scripts/migrate-agent-timeout.test.js
+    node --check scripts/mem.js
+    node --check scripts/mem.test.js
     for script in services/factory-ui/web/*.js; do node --check "$script"; done
-    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/measurements-stream.test.js scripts/log-collector.test.js
+    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/measurements-stream.test.js scripts/log-collector.test.js scripts/mem.test.js
     # Every UI test file, found by name: a new *_test.mjs runs here without being listed.
     node --test --test-reporter=dot services/factory-ui/*_test.mjs
     kubectl kustomize infra/kubernetes/overlays/local >/dev/null
