@@ -1025,6 +1025,7 @@ const ConnectorsLogic = (() => {
     try {
       await api("DELETE", `${API}/devpods/${enc(pod.id)}`);
       setSaveState("Destroyed");
+      if (typeof refreshDevPods === "function") refreshDevPods();
     } catch (e) { setStatus(`Not destroyed: ${e.message}`, "error"); }
     await loadPods();
     render(true);
@@ -1201,6 +1202,7 @@ const ConnectorsLogic = (() => {
     try {
       await api("DELETE", `${API}/${enc(pod.id)}`);
       setSaveState("Destroyed");
+      if (typeof refreshDevPods === "function") refreshDevPods();
     } catch (e) { setStatus(`Not destroyed: ${e.message}`, "error"); return; }
     // From the pod's own view the list opens; the list itself is read again.
     if (state.id) location.hash = "#devpods";

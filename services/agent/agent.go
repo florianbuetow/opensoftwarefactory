@@ -131,32 +131,31 @@ func (d *Definition) chatRequest(messages, tools []any) chatRequest {
 
 // RunRecord is stored next to the output artifact as <artifact>.run.json.
 type RunRecord struct {
-	Agent                 string            `json:"agent"`
-	Model                 string            `json:"model"`
-	Effort                string            `json:"effort,omitempty"`
-	Temperature           *float64          `json:"temperature,omitempty"`
-	Started               time.Time         `json:"started"`
-	Finished              time.Time         `json:"finished"`
-	Messages              []any             `json:"messages"`
-	Usage                 *usage            `json:"usage,omitempty"`
-	EstimatedInputTokens  *int64            `json:"estimated_input_tokens,omitempty"`
-	EstimatedOutputTokens *int64            `json:"estimated_output_tokens,omitempty"`
-	ProcessingTimeMS      *int64            `json:"processing_time_ms,omitempty"`
-	EstimationMethod      string            `json:"estimation_method,omitempty"`
-	Status                string            `json:"status,omitempty"`
-	Error                 string            `json:"error,omitempty"`
-	TraceID               string            `json:"trace_id,omitempty"`
-	SpanID                string            `json:"span_id,omitempty"`
-	ExecutionID           string            `json:"execution_id,omitempty"`
-	ParentExecutionID     string            `json:"parent_execution_id,omitempty"`
-	ActivityID            string            `json:"activity_id,omitempty"`
-	PromptEvidence        *PromptEvidence   `json:"prompt_evidence,omitempty"`
-	OutputValidation      string            `json:"output_validation,omitempty"`
-	ExtractionObligation  *extractionIntent `json:"extraction_obligation,omitempty"`
-	Events                []RunEvent        `json:"events,omitempty"`
-	ModelCalls            int               `json:"model_calls"`
-	Attempt               int32             `json:"attempt,omitempty"`
-	ActivityAttempt       int32             `json:"activity_attempt,omitempty"`
+	Agent                 string          `json:"agent"`
+	Model                 string          `json:"model"`
+	Effort                string          `json:"effort,omitempty"`
+	Temperature           *float64        `json:"temperature,omitempty"`
+	Started               time.Time       `json:"started"`
+	Finished              time.Time       `json:"finished"`
+	Messages              []any           `json:"messages"`
+	Usage                 *usage          `json:"usage,omitempty"`
+	EstimatedInputTokens  *int64          `json:"estimated_input_tokens,omitempty"`
+	EstimatedOutputTokens *int64          `json:"estimated_output_tokens,omitempty"`
+	ProcessingTimeMS      *int64          `json:"processing_time_ms,omitempty"`
+	EstimationMethod      string          `json:"estimation_method,omitempty"`
+	Status                string          `json:"status,omitempty"`
+	Error                 string          `json:"error,omitempty"`
+	TraceID               string          `json:"trace_id,omitempty"`
+	SpanID                string          `json:"span_id,omitempty"`
+	ExecutionID           string          `json:"execution_id,omitempty"`
+	ParentExecutionID     string          `json:"parent_execution_id,omitempty"`
+	ActivityID            string          `json:"activity_id,omitempty"`
+	PromptEvidence        *PromptEvidence `json:"prompt_evidence,omitempty"`
+	OutputValidation      string          `json:"output_validation,omitempty"`
+	Events                []RunEvent      `json:"events,omitempty"`
+	ModelCalls            int             `json:"model_calls"`
+	Attempt               int32           `json:"attempt,omitempty"`
+	ActivityAttempt       int32           `json:"activity_attempt,omitempty"`
 }
 
 // The statuses of a run record and of the events in it.
@@ -488,20 +487,17 @@ func finalModelInputEstimate(events []RunEvent) *int64 {
 
 // Service runs pinned agent definitions as Temporal step activities.
 type Service struct {
-	Store                 Store
-	RegistryURL           string
-	PolicyRegistryURL     string
-	SkillRegistryURL      string
-	LLMURL                string
-	EvaluationURL         string
-	ToolGatewayURL        string
-	MCPGatewayURL         string
-	HTTP                  *http.Client
-	Logger                *slog.Logger
-	reconcileDirs         []string
-	Settings              agentSettings
-	reconcileMu           sync.Mutex
-	intentReconcileOffset int
+	Store             Store
+	RegistryURL       string
+	PolicyRegistryURL string
+	SkillRegistryURL  string
+	LLMURL            string
+	EvaluationURL     string
+	ToolGatewayURL    string
+	MCPGatewayURL     string
+	HTTP              *http.Client
+	Logger            *slog.Logger
+	Settings          agentSettings
 }
 
 var refPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -627,9 +623,6 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	meta := Meta{Creator: "agent:" + req.Agent, TraceID: req.TraceID}
 	log := s.Logger.With("trace_id", record.TraceID, "step", req.StepID, "agent", req.Agent,
 		"attempt", attempt, "span_id", record.SpanID)
-	if previous, ok := s.resumeCompletedExtraction(ctx, req, log); ok {
-		return previous, nil
-	}
 	if err := s.persistRunRecord(&record, req.OutputArtifact, meta); err != nil {
 		return StepResult{}, fmt.Errorf("persisting agent start checkpoint: %w", err)
 	}
@@ -953,47 +946,20 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	}
 	if def.OutputContract != nil {
 		record.OutputValidation = validateOutput(answer, *def.OutputContract)
-		intent, err := makeExtractionIntent(req, ref, *def.OutputContract, record.OutputValidation)
-		if err != nil {
-			return StepResult{}, err
-		}
-		record.ExtractionObligation = intent
-		if record.ExtractionObligation == nil {
+		payload := makeExtractionRequest(req, ref, *def.OutputContract)
+		if payload == nil {
 			log.Warn("judge extraction not submitted", "reason", "target identity missing")
 		} else {
-			if err := s.persistRunRecord(&record, req.OutputArtifact, meta); err != nil {
-				log.Error("persisting extraction obligation in run record failed", "error", err)
+			if err := s.submitExtraction(ctx, payload); err != nil {
+				return StepResult{}, fmt.Errorf("submitting judge extraction: %w", err)
 			}
-			s.deliverExtraction(ctx, record.ExtractionObligation, req.TraceID, log)
+			log.Info("judge extraction submitted", "artifact", payload.ArtifactID, "target_trace_id", payload.TargetTraceID, "validation", record.OutputValidation)
 		}
 	}
 	log.Info("agent finished", "model_calls", calls, "artifact", req.OutputArtifact,
 		"estimated_input_tokens", meta.EstimatedInputTokens, "estimated_output_tokens", meta.EstimatedOutputTokens,
 		"estimation_method", meta.EstimationMethod, "processing_time_ms", meta.ProcessingTimeMS)
 	return StepResult{Artifact: req.OutputArtifact, Blocked: blocked}, nil
-}
-
-func (s *Service) resumeCompletedExtraction(ctx context.Context, req *StepRequest, log *slog.Logger) (StepResult, bool) {
-	data, err := s.Store.Get(ctx, req.OutputArtifact+".run.json")
-	if err != nil {
-		return StepResult{}, false
-	}
-	var previous RunRecord
-	if json.Unmarshal(data, &previous) != nil || previous.Status != statusCompleted || previous.ExtractionObligation == nil {
-		return StepResult{}, false
-	}
-	if _, err := s.Store.Get(ctx, req.OutputArtifact); err != nil {
-		return StepResult{}, false
-	}
-	if previous.ExtractionObligation.Status == intentDelivered {
-		return StepResult{Artifact: req.OutputArtifact}, true
-	}
-	log.Info("resuming durable extraction without rerunning agent", "artifact", req.OutputArtifact)
-	s.deliverExtraction(ctx, previous.ExtractionObligation, req.TraceID, log)
-	if err := s.persistRunRecord(&previous, req.OutputArtifact, Meta{Creator: "agent:" + previous.Agent, TraceID: req.TraceID}); err != nil {
-		log.Error("persisting resumed extraction obligation in run record failed", "error", err)
-	}
-	return StepResult{Artifact: req.OutputArtifact}, true
 }
 
 // checkpointRunRecord makes an in-flight operation and the conversation leading to it durable.

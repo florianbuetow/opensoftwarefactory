@@ -84,20 +84,6 @@ func run() error {
 		HTTP:              tracedHTTP,
 		Logger:            logger,
 	}
-	serviceCtx, serviceCancel := context.WithCancel(context.Background())
-	defer serviceCancel()
-	replayCtx, replayCancel := context.WithTimeout(serviceCtx, settings.ExtractionReplayTimeout)
-	if reconcileErr := svc.reconcileExtractionIntents(replayCtx, 100); reconcileErr != nil {
-		logger.Warn("judge extraction reconciliation incomplete", "error", reconcileErr)
-	}
-	if reconcileErr := svc.reconcileCompletedRunObligations(replayCtx, 100); reconcileErr != nil {
-		logger.Warn("completed judge extraction reconciliation incomplete", "error", reconcileErr)
-	}
-	if replayErr := svc.replayExtractionIntents(replayCtx); replayErr != nil {
-		logger.Warn("judge extraction replay incomplete", "error", replayErr)
-	}
-	replayCancel()
-	go svc.replayExtractionLoop(serviceCtx)
 	// The chat API serves interactive sessions next to the worker and stops with it.
 	chatServer := &http.Server{Addr: chatAddr, Handler: otelhttp.NewHandler(svc.routes(), "agent.http"), ReadHeaderTimeout: settings.HTTPReadHeaderTimeout, IdleTimeout: settings.HTTPIdleTimeout}
 	stop := make(chan interface{}, 2)

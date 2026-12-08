@@ -8,9 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
-
-	"github.com/google/uuid"
 )
 
 // The types a mapping can read from a judge artifact.
@@ -121,11 +118,6 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 			parseErr = errors.New("artifact contains multiple JSON values")
 		}
 	}
-	generation, err := s.allocateGeneration(r.Context())
-	if err != nil {
-		s.dependencyFailure(w, err)
-		return
-	}
 	now := artifact.Created.UTC()
 	if now.IsZero() {
 		s.fail(w, http.StatusServiceUnavailable, errors.New("artifact source timestamp is unavailable"))
@@ -167,14 +159,7 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 			s.dependencyFailure(w, marshalErr)
 			return
 		}
-		op := mutationOperation{SchemaVersion: 1, ID: uuid.NewString(), ObjectID: measurementObject(kindJudge, m.ID), MeasurementID: m.ID, Replacement: data, AffectedHour: now.Truncate(time.Hour), Generation: generation, Phase: opIntent, CreatedAt: now, UpdatedAt: now}
-		opRevision, opErr := s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, "*")
-		err = opErr
-		if err != nil {
-			s.dependencyFailure(w, err)
-			return
-		}
-		revision, err := s.writeObject(r.Context(), op.ObjectID, m, "*")
+		revision, err := s.writeObject(r.Context(), measurementObject(kindJudge, m.ID), m, "*")
 		switch {
 		case errors.Is(err, errPrecondition):
 			existing, e := s.loadMeasurement(r.Context(), kindJudge, m.ID)
@@ -190,35 +175,17 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !bytes.Equal(b, data) {
-				op.Phase, op.UpdatedAt = opCancelled, time.Now().UTC()
-				if finishErr := s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); finishErr != nil {
-					s.dependencyFailure(w, finishErr)
-					return
-				}
 				s.fail(w, http.StatusPreconditionFailed, errors.New("stable extraction identity already contains different content"))
 				return
 			}
 			m.Revision = existingRevision
-			op.Phase = opCancelled
 		case err != nil:
 			s.dependencyFailure(w, err)
 			return
 		default:
 			m.Revision = revision
 			created++
-		}
-		if op.Phase != opCancelled {
-			op.Phase = opProjectionPending
-		}
-		op.UpdatedAt = time.Now().UTC()
-		if op.Phase == opCancelled {
-			if err = s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); err != nil {
-				s.dependencyFailure(w, err)
-				return
-			}
-		} else if _, err = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision); err != nil {
-			s.dependencyFailure(w, err)
-			return
+			s.syncMeasurementToSQLDB(r.Context(), data)
 		}
 		records = append(records, m)
 	}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -15,25 +14,6 @@ import (
 type limitConfig struct {
 	Default *int `yaml:"default_limit"`
 	Maximum *int `yaml:"max_limit"`
-}
-
-type artifactPreviewConfig struct {
-	MaxBytes *int64 `yaml:"max_bytes"`
-}
-
-type evidenceConfig struct {
-	Default              *int `yaml:"default_limit"`
-	Maximum              *int `yaml:"max_limit"`
-	WindowPaddingSeconds *int `yaml:"window_padding_seconds"`
-}
-
-type seriesConfig struct {
-	MaxHourBuckets *int `yaml:"max_hour_buckets"`
-}
-
-type projectionConfig struct {
-	SnapshotChunkSize   *int `yaml:"snapshot_chunk_size"`
-	PollIntervalSeconds *int `yaml:"poll_interval_seconds"`
 }
 
 type httpConfig struct {
@@ -47,19 +27,14 @@ type httpConfig struct {
 	MaxRequestBodyBytes             *int64 `yaml:"max_request_body_bytes"`
 	MaxBlobBytes                    *int64 `yaml:"max_blob_bytes"`
 	MaxJSONResponseBytes            *int64 `yaml:"max_json_response_bytes"`
-	MaxOpenObserveResponseBytes     *int64 `yaml:"max_openobserve_response_bytes"`
 	MaxOrchestratorResponseBytes    *int64 `yaml:"max_orchestrator_response_bytes"`
 	MaxErrorBodyBytes               *int64 `yaml:"max_error_body_bytes"`
 }
 
 type serviceConfig struct {
-	Runs            limitConfig           `yaml:"runs"`
-	Measurements    limitConfig           `yaml:"measurements"`
-	ArtifactPreview artifactPreviewConfig `yaml:"artifact_preview"`
-	Evidence        evidenceConfig        `yaml:"evidence"`
-	Series          seriesConfig          `yaml:"series"`
-	Projection      projectionConfig      `yaml:"projection"`
-	HTTP            httpConfig            `yaml:"http"`
+	Runs         limitConfig `yaml:"runs"`
+	Measurements limitConfig `yaml:"measurements"`
+	HTTP         httpConfig  `yaml:"http"`
 }
 
 type serviceSettings struct {
@@ -67,13 +42,6 @@ type serviceSettings struct {
 	RunMaxLimit                  int
 	MeasurementDefaultLimit      int
 	MeasurementMaxLimit          int
-	ArtifactPreviewMaxBytes      int64
-	EvidenceDefaultLimit         int
-	EvidenceMaxLimit             int
-	EvidenceWindowPadding        time.Duration
-	SeriesMaxHourBuckets         int
-	SnapshotChunkSize            int
-	ProjectionPollInterval       time.Duration
 	HTTPReadHeaderTimeout        time.Duration
 	HTTPIdleTimeout              time.Duration
 	HTTPShutdownTimeout          time.Duration
@@ -84,7 +52,6 @@ type serviceSettings struct {
 	MaxRequestBodyBytes          int64
 	MaxBlobBytes                 int64
 	MaxJSONResponseBytes         int64
-	MaxOpenObserveResponseBytes  int64
 	MaxOrchestratorResponseBytes int64
 	MaxErrorBodyBytes            int64
 }
@@ -145,41 +112,6 @@ func (c *serviceConfig) measurementMaxLimit() (int, error) {
 	return requiredPositive("measurements.max_limit", c.Measurements.Maximum)
 }
 
-func (c *serviceConfig) artifactPreviewMaxBytes() (int64, error) {
-	value, err := requiredPositive("artifact_preview.max_bytes", c.ArtifactPreview.MaxBytes)
-	if err != nil {
-		return 0, err
-	}
-	if value == math.MaxInt64 {
-		return 0, errors.New("artifact_preview.max_bytes must leave room for overflow detection")
-	}
-	return value, nil
-}
-
-func (c *serviceConfig) evidenceDefaultLimit() (int, error) {
-	return requiredPositive("evidence.default_limit", c.Evidence.Default)
-}
-
-func (c *serviceConfig) evidenceMaxLimit() (int, error) {
-	return requiredPositive("evidence.max_limit", c.Evidence.Maximum)
-}
-
-func (c *serviceConfig) evidenceWindowPadding() (time.Duration, error) {
-	return requiredPositiveSeconds("evidence.window_padding_seconds", c.Evidence.WindowPaddingSeconds)
-}
-
-func (c *serviceConfig) seriesMaxHourBuckets() (int, error) {
-	return requiredPositive("series.max_hour_buckets", c.Series.MaxHourBuckets)
-}
-
-func (c *serviceConfig) snapshotChunkSize() (int, error) {
-	return requiredPositive("projection.snapshot_chunk_size", c.Projection.SnapshotChunkSize)
-}
-
-func (c *serviceConfig) projectionPollInterval() (time.Duration, error) {
-	return requiredPositiveSeconds("projection.poll_interval_seconds", c.Projection.PollIntervalSeconds)
-}
-
 func (c *serviceConfig) httpReadHeaderTimeout() (time.Duration, error) {
 	return requiredPositiveSeconds("http.read_header_timeout_seconds", c.HTTP.ReadHeaderTimeoutSeconds)
 }
@@ -220,10 +152,6 @@ func (c *serviceConfig) maxJSONResponseBytes() (int64, error) {
 	return requiredPositive("http.max_json_response_bytes", c.HTTP.MaxJSONResponseBytes)
 }
 
-func (c *serviceConfig) maxOpenObserveResponseBytes() (int64, error) {
-	return requiredPositive("http.max_openobserve_response_bytes", c.HTTP.MaxOpenObserveResponseBytes)
-}
-
 func (c *serviceConfig) maxOrchestratorResponseBytes() (int64, error) {
 	return requiredPositive("http.max_orchestrator_response_bytes", c.HTTP.MaxOrchestratorResponseBytes)
 }
@@ -245,27 +173,6 @@ func (c *serviceConfig) settings() (serviceSettings, error) {
 		return serviceSettings{}, err
 	}
 	if settings.MeasurementMaxLimit, err = c.measurementMaxLimit(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.ArtifactPreviewMaxBytes, err = c.artifactPreviewMaxBytes(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.EvidenceDefaultLimit, err = c.evidenceDefaultLimit(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.EvidenceMaxLimit, err = c.evidenceMaxLimit(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.EvidenceWindowPadding, err = c.evidenceWindowPadding(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.SeriesMaxHourBuckets, err = c.seriesMaxHourBuckets(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.SnapshotChunkSize, err = c.snapshotChunkSize(); err != nil {
-		return serviceSettings{}, err
-	}
-	if settings.ProjectionPollInterval, err = c.projectionPollInterval(); err != nil {
 		return serviceSettings{}, err
 	}
 	if settings.HTTPReadHeaderTimeout, err = c.httpReadHeaderTimeout(); err != nil {
@@ -298,9 +205,6 @@ func (c *serviceConfig) settings() (serviceSettings, error) {
 	if settings.MaxJSONResponseBytes, err = c.maxJSONResponseBytes(); err != nil {
 		return serviceSettings{}, err
 	}
-	if settings.MaxOpenObserveResponseBytes, err = c.maxOpenObserveResponseBytes(); err != nil {
-		return serviceSettings{}, err
-	}
 	if settings.MaxOrchestratorResponseBytes, err = c.maxOrchestratorResponseBytes(); err != nil {
 		return serviceSettings{}, err
 	}
@@ -312,9 +216,6 @@ func (c *serviceConfig) settings() (serviceSettings, error) {
 	}
 	if settings.MeasurementDefaultLimit > settings.MeasurementMaxLimit {
 		return serviceSettings{}, errors.New("measurements.default_limit must not exceed measurements.max_limit")
-	}
-	if settings.EvidenceDefaultLimit > settings.EvidenceMaxLimit {
-		return serviceSettings{}, errors.New("evidence.default_limit must not exceed evidence.max_limit")
 	}
 	return settings, nil
 }

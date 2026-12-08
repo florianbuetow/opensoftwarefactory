@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -26,7 +24,6 @@ const (
 	pricePrefix      = "measurement-config/prices"
 	conversionPrefix = "measurement-config/conversions"
 	costPrefix       = "measurement-costs"
-	operationPrefix  = "measurement-operations"
 	jobPrefix        = "measurement-jobs"
 )
 
@@ -56,19 +53,6 @@ const (
 const (
 	currencyEUR = "EUR"
 	currencyUSD = "USD"
-)
-
-// The phases of a mutation operation, in the order it passes through them.
-// A usage measurement goes through the two cost phases; the other kinds go
-// from intent straight to projection_pending.
-const (
-	opIntent             = "intent"
-	opCalculationPending = "calculation_pending"
-	opCostIntent         = "cost_intent"
-	opProjectionPending  = "projection_pending"
-	opComplete           = "complete"
-	opCancelled          = "cancelled"
-	opConflict           = "conflict"
 )
 
 // Measurement is one usage, execution or judge record. What a source did not
@@ -159,23 +143,6 @@ type CurrentCost struct {
 	Generation           int64          `json:"generation"`
 }
 
-type mutationOperation struct {
-	ID                   string          `json:"id"`
-	ObjectID             string          `json:"object_id"`
-	MeasurementID        string          `json:"measurement_id"`
-	ExpectedRevision     string          `json:"expected_revision,omitempty"`
-	CostReplacement      *CurrentCost    `json:"cost_replacement,omitempty"`
-	CostExpectedRevision string          `json:"cost_expected_revision,omitempty"`
-	AffectedHour         time.Time       `json:"affected_hour"`
-	Phase                string          `json:"phase"`
-	Error                string          `json:"error,omitempty"`
-	CreatedAt            time.Time       `json:"created_at"`
-	UpdatedAt            time.Time       `json:"updated_at"`
-	Replacement          json.RawMessage `json:"replacement"`
-	SchemaVersion        int             `json:"schema_version"`
-	Generation           int64           `json:"generation"`
-}
-
 func (s *service) measurementRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/measurements/{id}", s.putMeasurement)
 	mux.HandleFunc("GET /api/measurements/{id}", s.getMeasurement)
@@ -193,9 +160,6 @@ func (s *service) measurementRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/recalculations/{id}/batch", s.recalculationBatch)
 	mux.HandleFunc("POST /api/extractions", s.extractMetrics)
 	mux.HandleFunc("GET /api/series", s.getSeries)
-	mux.HandleFunc("GET /api/evidence", s.getEvidence)
-	mux.HandleFunc("GET /api/evidence/artifact", s.getEvidenceArtifact)
-	mux.HandleFunc("GET /api/evidence/traces", s.listWorkflowTraces)
 	s.backfillRoutes(mux)
 }
 
@@ -316,24 +280,8 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		s.dependencyFailure(w, err)
 		return
 	}
-	generation, err := s.allocateGeneration(r.Context())
-	if err != nil {
-		s.dependencyFailure(w, err)
-		return
-	}
-	op := mutationOperation{SchemaVersion: 1, ID: uuid.NewString(), ObjectID: measurementObject(m.Kind, m.ID), MeasurementID: m.ID, ExpectedRevision: condition, Replacement: data, AffectedHour: m.OccurredAt.UTC().Truncate(time.Hour), Generation: generation, Phase: opIntent, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	opRevision, err := s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, "*")
-	if err != nil {
-		s.dependencyFailure(w, err)
-		return
-	}
-	revision, err := s.writeObject(r.Context(), op.ObjectID, m, condition)
+	revision, err := s.writeObject(r.Context(), measurementObject(m.Kind, m.ID), m, condition)
 	if errors.Is(err, errPrecondition) {
-		op.Phase, op.UpdatedAt = opCancelled, time.Now().UTC()
-		if finishErr := s.finishOperation(r.Context(), operationPrefix+"/"+op.ID+".json", opRevision, &op); finishErr != nil {
-			s.dependencyFailure(w, finishErr)
-			return
-		}
 		s.fail(w, 412, err)
 		return
 	}
@@ -341,19 +289,34 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		s.dependencyFailure(w, err)
 		return
 	}
+	s.syncMeasurementToSQLDB(r.Context(), data)
 	if m.Kind == kindUsage {
-		op.Phase = opCalculationPending
-	} else {
-		op.Phase = opProjectionPending
-	}
-	op.UpdatedAt = time.Now().UTC()
-	if _, err = s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, opRevision); err != nil {
-		s.dependencyFailure(w, err)
-		return
+		if costErr := s.computeAndPersistCost(r.Context(), &m, 1); costErr != nil {
+			s.dependencyFailure(w, costErr)
+			return
+		}
 	}
 	m.Revision = revision
 	w.Header().Set("ETag", quoteETag(revision))
 	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *service) computeAndPersistCost(ctx context.Context, m *Measurement, generation int64) error {
+	cost, err := s.calculateCost(ctx, m, "", generation)
+	if err != nil {
+		return err
+	}
+	condition := "*"
+	if current, readErr := s.readObject(ctx, costPrefix+"/"+m.ID+".json"); readErr == nil {
+		condition = current.Revision
+	} else if !errors.Is(readErr, errNotFound) {
+		return readErr
+	}
+	if _, err := s.writeObject(ctx, costPrefix+"/"+m.ID+".json", cost, condition); err != nil {
+		return err
+	}
+	s.syncCostToSQLDB(ctx, &cost)
+	return nil
 }
 
 func requestCondition(r *http.Request) (string, error) {

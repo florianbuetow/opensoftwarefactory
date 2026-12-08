@@ -98,7 +98,7 @@ test("the services are read from the cluster's deployments and polled with the g
     { name: "blobstore", ready: 1, desired: 1, state: "ready" },
     { name: "tool-gateway", ready: 0, desired: 1, state: "down" },
   ]);
-  assert.match(app, /refreshDecisions\(\); refreshSessions\(\); refreshClusterHealth\(\);/);
+  assert.match(app, /pollers = \[refreshDecisions, refreshSessions, refreshClusterHealth,/);
   // Each service reads as a dot and a word, never colour alone.
   assert.match(overview, /s\.state === "ready" \? "Ready" : s\.state === "starting" \? "Starting" : "Not ready"/);
   assert.match(style, /\.ov-needs \{ display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/);

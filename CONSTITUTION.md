@@ -83,6 +83,12 @@ Only the UI may cache data to optimize responsiveness. Backend services do not c
 
 All operations executed during a workflow run by the services of the factory must be key-based lookups to avoid scanning and searching. The only exception is an explicit search service. This is achieved by giving every asset a unique ID and using a key-value or blob store to store artifacts and configurations.
 
+## Never crawl or scan the blobstore
+
+No service or background loop may recursively crawl or periodically scan `blobstore` directories (for reconciliation, polling, or as a file-based work queue).
+
+Why: crawling and listing growing `blobstore` directories over a host-mapped filesystem is a performance antipattern that generates thousands of filesystem calls, saturates `blobstore`, and stalls the entire factory. Use key-based lookups or `sqldb` for queries and indexing instead.
+
 ## Never write partial data
 
 Never persist partial or in-progress data to storage. Write a record or artifact only once it is complete. For example, while a model response is being generated or streamed, do not write incremental updates to storage as tokens arrive; write the response only after generation finishes (or fails).
@@ -156,6 +162,7 @@ Why: keeping one canonical internal unit (seconds) avoids unit mismatches across
 - Services are thread safe. See "Services are thread safe".
 - Only the UI caches data. See "Only the UI caches data".
 - Workflow run operations use key-based lookups. See "Workflow run operations use key-based lookups".
+- Never crawl or scan the blobstore. See "Never crawl or scan the blobstore".
 - Never write partial data. See "Never write partial data".
 - Configuration is never hardcoded. See "Configuration is never hardcoded".
 - All timeouts are config-driven. See "All timeouts are config-driven".

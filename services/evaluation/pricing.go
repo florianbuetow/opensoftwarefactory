@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -206,6 +207,27 @@ func (s *service) listPrices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"prices": p})
 }
 
+func (s *service) loadPrice(ctx context.Context, id string) (Price, error) {
+	o, err := s.readObject(ctx, id)
+	if err != nil {
+		return Price{}, err
+	}
+	var p Price
+	decoder := json.NewDecoder(bytes.NewReader(o.Data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&p) != nil {
+		return Price{}, errors.New("stored price configuration is malformed: " + id)
+	}
+	if err := validatePrice(&p); err != nil {
+		return Price{}, fmt.Errorf("stored price configuration %s is invalid: %w", id, err)
+	}
+	if p.Key().objectID() != id {
+		return Price{}, fmt.Errorf("stored price configuration %s is not stored under its key", id)
+	}
+	p.Revision = o.Revision
+	return p, nil
+}
+
 // loadPrices reads every row. A row that is malformed, carries an unknown
 // field such as a legacy id, or is not stored under its key's name is an error.
 func (s *service) loadPrices(ctx context.Context) ([]Price, error) {
@@ -213,26 +235,41 @@ func (s *service) loadPrices(ctx context.Context) ([]Price, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Price, 0, len(ids))
-	for _, id := range ids {
-		o, e := s.readObject(ctx, id)
-		if e != nil {
-			return nil, e
-		}
-		var p Price
-		decoder := json.NewDecoder(bytes.NewReader(o.Data))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&p) != nil {
-			return nil, errors.New("stored price configuration is malformed: " + id)
-		}
-		if err := validatePrice(&p); err != nil {
-			return nil, fmt.Errorf("stored price configuration %s is invalid: %w", id, err)
-		}
-		if p.Key().objectID() != id {
-			return nil, fmt.Errorf("stored price configuration %s is not stored under its key", id)
-		}
-		p.Revision = o.Revision
-		out = append(out, p)
+	if len(ids) == 0 {
+		return []Price{}, nil
+	}
+	out := make([]Price, len(ids))
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int, len(ids))
+	for i := range ids {
+		jobs <- i
+	}
+	close(jobs)
+	var firstErr error
+	var errOnce sync.Once
+	var wg sync.WaitGroup
+	workers := min(16, len(ids))
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if workCtx.Err() != nil {
+					break
+				}
+				p, loadErr := s.loadPrice(workCtx, ids[i])
+				if loadErr != nil {
+					errOnce.Do(func() { firstErr = loadErr; cancel() })
+					break
+				}
+				out[i] = p
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].From.Before(out[j].From) })
 	return out, nil

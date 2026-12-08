@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,30 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type transactionState struct {
-	err error
-	mu  sync.RWMutex
+	err  atomic.Pointer[error]
+	keys [64]sync.RWMutex
+}
+
+func (t *transactionState) fatalErr() error {
+	if p := t.err.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (t *transactionState) setFatalErr(err error) {
+	if err != nil {
+		t.err.Store(&err)
+	}
+}
+
+func (t *transactionState) keyLock(id string) *sync.RWMutex {
+	sum := sha256.Sum256([]byte(id))
+	return &t.keys[int(sum[0])%len(t.keys)]
 }
 
 type putCondition struct {
@@ -83,31 +103,11 @@ func newRevision() (string, error) {
 }
 
 func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCondition) (revision string, status int, err error) {
-	s.tx.mu.Lock()
-	defer s.tx.mu.Unlock()
-	if s.tx.err != nil {
-		return "", 0, s.tx.err
-	}
-	object, _, _ := s.paths(id)
-	info, statErr := os.Stat(object)
-	exists := statErr == nil && !info.IsDir()
-	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-		return "", 0, statErr
-	}
-	current := Meta{}
-	if exists {
-		current = s.readMeta(id, info)
-	}
-	if condition.kind == conditionCreate && exists {
-		return "", http.StatusPreconditionFailed, nil
-	}
-	if condition.kind == conditionMatch && (!exists || current.Revision == "" || current.Revision != condition.revision) {
-		return "", http.StatusPreconditionFailed, nil
-	}
-	err = ensureDirDurable(filepath.Dir(object), s.objects)
-	if err != nil {
+	if err = s.tx.fatalErr(); err != nil {
 		return "", 0, err
 	}
+	// Stage and sync the incoming body before acquiring the key's write lock so
+	// network I/O and body fsync never block concurrent readers or other keys.
 	stage, err := os.CreateTemp(s.transactions, ".upload-*")
 	if err != nil {
 		return "", 0, err
@@ -134,7 +134,29 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 	if copyErr != nil {
 		return "", 0, copyErr
 	}
-	err = syncDir(filepath.Dir(object))
+	kl := s.tx.keyLock(id)
+	kl.Lock()
+	defer kl.Unlock()
+	if err = s.tx.fatalErr(); err != nil {
+		return "", 0, err
+	}
+	object, _, _ := s.paths(id)
+	info, statErr := os.Stat(object)
+	exists := statErr == nil && !info.IsDir()
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return "", 0, statErr
+	}
+	current := Meta{}
+	if exists {
+		current = s.readMeta(id, info)
+	}
+	if condition.kind == conditionCreate && exists {
+		return "", http.StatusPreconditionFailed, nil
+	}
+	if condition.kind == conditionMatch && (!exists || current.Revision == "" || current.Revision != condition.revision) {
+		return "", http.StatusPreconditionFailed, nil
+	}
+	err = ensureDirDurable(filepath.Dir(object), s.objects)
 	if err != nil {
 		return "", 0, err
 	}
@@ -146,13 +168,14 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 	m.Size, m.Revision = size, revision
 	j := transactionJournal{Operation: "put", ID: id, Stage: stagePath, Meta: m, PreviousTrace: current.TraceID}
 	journalPath := filepath.Join(s.transactions, revision+".json")
-	if err = writeJSONAtomic(journalPath, &j); err == nil {
-		err = s.replayTransaction(journalPath, &j)
+	if err = writeJSONAtomic(journalPath, &j); err != nil {
+		return "", 0, err
 	}
-	if err != nil {
-		if recoveryErr := s.recoverTransactionsLocked(); recoveryErr != nil {
-			s.tx.err = fmt.Errorf("transaction failed: %v; recovery failed: %w", err, recoveryErr)
-			return "", 0, s.tx.err
+	if err = s.replayTransaction(journalPath, &j); err != nil {
+		if recoveryErr := s.replayTransaction(journalPath, &j); recoveryErr != nil {
+			fatal := fmt.Errorf("transaction failed: %v; recovery failed: %w", err, recoveryErr)
+			s.tx.setFatalErr(fatal)
+			return "", 0, fatal
 		}
 		return "", 0, err
 	}
@@ -180,10 +203,11 @@ func copyObject(dst io.Writer, src io.Reader, limit int64) (int64, error) {
 }
 
 func (s *store) commitDelete(id string) (status int, err error) {
-	s.tx.mu.Lock()
-	defer s.tx.mu.Unlock()
-	if s.tx.err != nil {
-		return 0, s.tx.err
+	kl := s.tx.keyLock(id)
+	kl.Lock()
+	defer kl.Unlock()
+	if err = s.tx.fatalErr(); err != nil {
+		return 0, err
 	}
 	object, _, _ := s.paths(id)
 	info, err := os.Stat(object)
@@ -200,13 +224,14 @@ func (s *store) commitDelete(id string) (status int, err error) {
 	}
 	j := transactionJournal{Operation: "delete", ID: id, PreviousTrace: current.TraceID}
 	journalPath := filepath.Join(s.transactions, txnID+".json")
-	if err = writeJSONAtomic(journalPath, &j); err == nil {
-		err = s.replayTransaction(journalPath, &j)
+	if err = writeJSONAtomic(journalPath, &j); err != nil {
+		return 0, err
 	}
-	if err != nil {
-		if recoveryErr := s.recoverTransactionsLocked(); recoveryErr != nil {
-			s.tx.err = fmt.Errorf("delete failed: %v; recovery failed: %w", err, recoveryErr)
-			return 0, s.tx.err
+	if err = s.replayTransaction(journalPath, &j); err != nil {
+		if recoveryErr := s.replayTransaction(journalPath, &j); recoveryErr != nil {
+			fatal := fmt.Errorf("delete failed: %v; recovery failed: %w", err, recoveryErr)
+			s.tx.setFatalErr(fatal)
+			return 0, fatal
 		}
 		return 0, err
 	}
@@ -214,8 +239,6 @@ func (s *store) commitDelete(id string) (status int, err error) {
 }
 
 func (s *store) recoverTransactions() error {
-	s.tx.mu.Lock()
-	defer s.tx.mu.Unlock()
 	return s.recoverTransactionsLocked()
 }
 
@@ -242,52 +265,6 @@ func (s *store) recoverTransactionsLocked() error {
 		}
 	}
 	return nil
-}
-
-// ensureLegacyRevisions upgrades objects created before revisions existed without
-// changing their bytes or established metadata. Each upgrade uses the same journal
-// as a PUT, so an interrupted startup is completed by the next startup replay.
-func (s *store) ensureLegacyRevisions() error {
-	s.tx.mu.Lock()
-	defer s.tx.mu.Unlock()
-	return filepath.WalkDir(s.objects, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(s.objects, path)
-		if err != nil {
-			return err
-		}
-		id := filepath.ToSlash(rel)
-		if !validID(id) {
-			return nil
-		}
-		if s.isUnpublishedStage(id, entry) {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		m := s.readMeta(id, info)
-		if m.Revision != "" {
-			return nil
-		}
-		revision, err := newRevision()
-		if err != nil {
-			return err
-		}
-		m.Revision = revision
-		j := transactionJournal{Operation: "put", ID: id, Meta: m, PreviousTrace: m.TraceID}
-		journalPath := filepath.Join(s.transactions, revision+".json")
-		if err := writeJSONAtomic(journalPath, &j); err != nil {
-			return err
-		}
-		return s.replayTransaction(journalPath, &j)
-	})
 }
 
 func (s *store) replayTransaction(journalPath string, j *transactionJournal) error {

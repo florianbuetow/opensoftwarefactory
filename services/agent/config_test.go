@@ -23,8 +23,6 @@ policy_fetch_timeout: 5s
 max_policy_response_bytes: 16777216
 extraction_delivery_timeout: 10s
 max_extraction_response_bytes: 65536
-extraction_replay_interval: 30s
-extraction_replay_timeout: 20s
 http_read_header_timeout: 10s
 http_idle_timeout: 60s
 http_shutdown_timeout: 20s
@@ -53,8 +51,7 @@ func TestAgentConfigRequiresEveryKeyAndReturnsTypedSettings(t *testing.T) {
 		settings.HeartbeatInterval != 5*time.Second || settings.MaxToolGatewayErrorBytes != 512 ||
 		settings.MaxBlobListBytes != 4<<20 || settings.PolicyFetchTimeout != 5*time.Second ||
 		settings.MaxPolicyResponseBytes != 16<<20 || settings.ExtractionDeliveryTimeout != 10*time.Second ||
-		settings.MaxExtractionResponseBytes != 64<<10 || settings.ExtractionReplayInterval != 30*time.Second ||
-		settings.ExtractionReplayTimeout != 20*time.Second || settings.HTTPReadHeaderTimeout != 10*time.Second ||
+		settings.MaxExtractionResponseBytes != 64<<10 || settings.HTTPReadHeaderTimeout != 10*time.Second ||
 		settings.HTTPIdleTimeout != 60*time.Second || settings.HTTPShutdownTimeout != 20*time.Second ||
 		settings.TelemetryShutdownTimeout != 5*time.Second || settings.TemporalDialTimeout != 2*time.Minute ||
 		settings.TemporalDialRetryInterval != 2*time.Second {

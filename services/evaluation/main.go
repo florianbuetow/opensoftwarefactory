@@ -99,10 +99,6 @@ type service struct {
 	log                  *slog.Logger
 	blobs, orchestrator  string
 	sqldb                string
-	openobserve          string
-	openobserveUser      string
-	openobservePassword  string
-	projectionStream     string
 	settings             serviceSettings
 	setMu, measurementMu sync.Mutex
 }
@@ -139,25 +135,14 @@ func run() (err error) {
 		}
 	}()
 	client := &http.Client{Timeout: settings.HTTPClientTimeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	var openObserveConfig, lockPath, projectionStreamName, blobstoreURL, orchestratorURL, openObserveURL, listenAddr string
+	var lockPath, blobstoreURL, orchestratorURL, listenAddr string
 	if loadErr := loadRequiredEnv([]envBinding{
-		{&openObserveConfig, "OPENOBSERVE_CONFIG"},
 		{&lockPath, "EVALUATION_LOCK_PATH"},
-		{&projectionStreamName, "EVALUATION_PROJECTION_STREAM"},
 		{&blobstoreURL, "BLOBSTORE_URL"},
 		{&orchestratorURL, "ORCHESTRATOR_URL"},
-		{&openObserveURL, "OPENOBSERVE_URL"},
 		{&listenAddr, "EVALUATION_ADDR"},
 	}); loadErr != nil {
 		return loadErr
-	}
-	if !validProjectionStream(projectionStreamName) {
-		return fmt.Errorf("EVALUATION_PROJECTION_STREAM must match ^[a-z][a-z0-9_]{0,95}$")
-	}
-	openObserveUser, openObservePassword, err := openObserveCredentials(openObserveConfig)
-	if err != nil {
-		log.Warn("OpenObserve projection and evidence are unavailable", "error", err)
-		openObserveUser, openObservePassword = "", ""
 	}
 	lock, err := acquireWriterLock(lockPath)
 	if err != nil {
@@ -165,13 +150,10 @@ func run() (err error) {
 	}
 	defer func() { err = closeAfter(err, lock) }()
 	s := &service{
-		blobs:           strings.TrimRight(blobstoreURL, "/"),
-		orchestrator:    strings.TrimRight(orchestratorURL, "/"),
-		sqldb:           strings.TrimRight(strings.TrimSpace(os.Getenv("SQLDB_URL")), "/"),
-		openobserve:     strings.TrimRight(openObserveURL, "/"),
-		openobserveUser: openObserveUser, openobservePassword: openObservePassword,
-		projectionStream: projectionStreamName,
-		http:             client, log: log, settings: settings,
+		blobs:        strings.TrimRight(blobstoreURL, "/"),
+		orchestrator: strings.TrimRight(orchestratorURL, "/"),
+		sqldb:        strings.TrimRight(strings.TrimSpace(os.Getenv("SQLDB_URL")), "/"),
+		http:         client, log: log, settings: settings,
 	}
 	if migrateErr := s.migrateLegacyPrices(context.Background()); migrateErr != nil {
 		return migrateErr
@@ -185,7 +167,6 @@ func run() (err error) {
 	server := &http.Server{Addr: listenAddr, Handler: otelhttp.NewHandler(s.routes(), "evaluation"), ReadHeaderTimeout: settings.HTTPReadHeaderTimeout, IdleTimeout: settings.HTTPIdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go s.projectorLoop(ctx)
 	done := make(chan error, 1)
 	go func() { log.Info("evaluation listening", "address", server.Addr); done <- server.ListenAndServe() }()
 	select {

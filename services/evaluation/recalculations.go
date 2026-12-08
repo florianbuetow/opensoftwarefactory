@@ -296,11 +296,6 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 			failures++
 			continue
 		}
-		raw, marshalErr := json.Marshal(cost)
-		if marshalErr != nil {
-			failures++
-			continue
-		}
 		condition := "*"
 		if current, readErr := s.readObject(r.Context(), costPrefix+"/"+id+".json"); readErr == nil {
 			var old CurrentCost
@@ -312,12 +307,11 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 			failures++
 			continue
 		}
-		op := mutationOperation{SchemaVersion: 1, ID: uuid.NewString(), ObjectID: costPrefix + "/" + id + ".json", MeasurementID: id, ExpectedRevision: condition, Replacement: raw, AffectedHour: m.OccurredAt.UTC().Truncate(time.Hour), Generation: job.Generation, Phase: opIntent, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-		_, opErr := s.writeObject(r.Context(), operationPrefix+"/"+op.ID+".json", op, "*")
-		if opErr != nil {
+		if _, writeErr := s.writeObject(r.Context(), costPrefix+"/"+id+".json", cost, condition); writeErr != nil {
 			failures++
 			continue
 		}
+		s.syncCostToSQLDB(r.Context(), &cost)
 	}
 	batchProcessed := end - offset - failures
 	if failures == 0 {
@@ -328,29 +322,11 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 		job.Next = offset
 		job.Pending = len(ids) - offset
 	}
-	projectionsComplete := false
-	hours := map[time.Time]bool{}
-	for _, id := range ids {
-		if m, e := s.loadMeasurement(r.Context(), kindUsage, id); e == nil {
-			hours[m.OccurredAt.UTC().Truncate(time.Hour)] = true
-		}
-	}
-	if failures == 0 && end == len(ids) {
-		var compErr error
-		projectionsComplete, compErr = s.recalculationProjectionComplete(r.Context(), hours, job.Generation)
-		if compErr != nil {
-			s.dependencyFailure(w, compErr)
-			return
-		}
-	}
 	switch {
 	case failures > 0:
 		job.Status = jobRunningWithErrors
 		job.Error = strconv.Itoa(failures) + " records failed in last batch"
-	case end == len(ids) && !projectionsComplete:
-		job.Status = jobProjectionPending
-		job.Error = ""
-	case end == len(ids) && projectionsComplete:
+	case end == len(ids):
 		job.Status = jobComplete
 		job.Error = ""
 	default:
@@ -359,11 +335,11 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	job.UpdatedAt = time.Now().UTC()
 	next := ""
-	done := failures == 0 && end == len(ids) && projectionsComplete
+	done := failures == 0 && end == len(ids)
 	if !done {
 		next = strconv.Itoa(job.Next)
 	}
-	result := recalculationBatchResult{Processed: batchProcessed, Pending: job.Pending, NextCursor: next, Done: done, ProjectionPending: job.Status == jobProjectionPending, Status: job.Status, Error: job.Error}
+	result := recalculationBatchResult{Processed: batchProcessed, Pending: job.Pending, NextCursor: next, Done: done, Status: job.Status, Error: job.Error}
 	if job.BatchResults == nil {
 		job.BatchResults = map[string]recalculationBatchResult{}
 	}
@@ -381,44 +357,6 @@ func (s *service) recalculationBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	job.Revision = rev
 	writeJSON(w, 200, result)
-}
-
-func (s *service) recalculationProjectionComplete(ctx context.Context, hours map[time.Time]bool, generation int64) (bool, error) {
-	for hour := range hours {
-		object, err := s.readObject(ctx, s.projectionObject(hour))
-		if errors.Is(err, errNotFound) {
-			return false, nil // the hour has not been projected yet
-		}
-		if err != nil {
-			return false, err
-		}
-		var manifest projectionManifest
-		err = json.Unmarshal(object.Data, &manifest)
-		if err != nil {
-			return false, fmt.Errorf("projection manifest of %s is malformed: %w", hour.Format(time.RFC3339), err)
-		}
-		if manifest.Phase != phaseComplete || manifest.Generation < generation {
-			return false, nil
-		}
-	}
-	ids, err := s.listObjects(ctx, operationPrefix)
-	if err != nil {
-		return false, err
-	}
-	for _, id := range ids {
-		object, e := s.readObject(ctx, id)
-		if errors.Is(e, errNotFound) {
-			continue
-		}
-		if e != nil {
-			return false, e
-		}
-		var op mutationOperation
-		if json.Unmarshal(object.Data, &op) == nil && op.Generation == generation && !closedOperationPhase(op.Phase) {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 func sameStrings(a, b []string) bool {

@@ -94,7 +94,9 @@ _ensure-colima:
     set -euo pipefail
     if ! docker info >/dev/null 2>&1 || ! colima ssh -- true >/dev/null 2>&1; then
         printf "\033[0;33mColima VM is stopped or unresponsive; restarting Colima...\033[0m\n"
-        colima stop --force >/dev/null 2>&1 || true
+        if ! colima stop --force >/dev/null 2>&1; then
+            printf "\033[0;33mcolima stop --force returned non-zero (VM already stopped); starting Colima...\033[0m\n"
+        fi
         colima start
     fi
 
@@ -155,7 +157,6 @@ cluster-clear:
         "temporal blobstore orchestrator agent-registry policy-registry skill-registry openobserve sqldb jetstream evaluation telemetry-collector llm-gateway connectors mcp-gateway" \
         "$paths" \
         "/var/lib/opensoftwarefactory/temporal /var/lib/opensoftwarefactory/jetstream /var/lib/opensoftwarefactory/sqldb /var/lib/opensoftwarefactory/evaluation /var/lib/opensoftwarefactory/log-collector /var/lib/opensoftwarefactory/trace-collector"
-    node scripts/create-measurements-stream.js
     printf "\033[0;32m✓ Run data cleared; configuration kept and backed up\033[0m\n"
     echo ""
 
@@ -168,7 +169,6 @@ reset-observe:
     printf "\033[0;34m=== Resetting OpenObserve data ===\033[0m\n"
     printf "\033[0;33mThis deletes all stored logs, metrics, traces, and dashboards on this host.\033[0m\n"
     just _reset-data "openobserve" "services/openobserve/data" ""
-    node scripts/create-measurements-stream.js
     printf "\033[0;32m✓ OpenObserve data reset\033[0m\n"
     echo ""
 
@@ -470,7 +470,6 @@ deploy:
         fi
     done
     just _wait
-    node scripts/create-measurements-stream.js
     printf "\033[0;32m✓ Existing images deployed\033[0m\n"
     echo ""
 
@@ -1152,7 +1151,6 @@ test:
     node --check scripts/sync-seeds.js
     node --check scripts/e2e-ui.js
     node --check scripts/init-jetstream.js
-    node --check scripts/create-measurements-stream.js
     node --check scripts/verify-factory-measurements.js
     node --check scripts/verify-workflow-events.js
     node --check scripts/verify-scheduler.js
@@ -1167,7 +1165,7 @@ test:
     node --check scripts/mem.js
     node --check scripts/mem.test.js
     for script in services/factory-ui/web/*.js; do node --check "$script"; done
-    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/measurements-stream.test.js scripts/log-collector.test.js scripts/mem.test.js
+    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/log-collector.test.js scripts/mem.test.js
     # Every UI test file, found by name: a new *_test.mjs runs here without being listed.
     node --test --test-reporter=dot services/factory-ui/*_test.mjs
     kubectl kustomize infra/kubernetes/overlays/local >/dev/null

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -196,41 +197,6 @@ func TestStartupRecoversInterruptedDelete(t *testing.T) {
 	waitForTraceIndex(t, root)
 }
 
-func TestStartupAssignsRevisionToLegacyObject(t *testing.T) {
-	root := t.TempDir()
-	object := filepath.Join(root, "objects", "runs", "legacy", "output")
-	metaPath := filepath.Join(root, "meta", "runs", "legacy", "output.json")
-	if err := os.MkdirAll(filepath.Dir(object), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(object, []byte("legacy bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacy := Meta{ID: "runs/legacy/output", Size: int64(len("legacy bytes")), Created: time.Now().UTC(), Creator: "legacy-agent", TraceID: "legacy-trace"}
-	if err := writeJSONAtomic(metaPath, legacy); err != nil {
-		t.Fatal(err)
-	}
-	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	defer srv.Close()
-	get := do(t, http.MethodGet, srv.URL+"/blobs/"+legacy.ID, "", nil)
-	if get.StatusCode != http.StatusOK || string(get.Body) != "legacy bytes" || get.Header.Get("ETag") == "" || get.Header.Get(headerCreator) != legacy.Creator {
-		t.Fatalf("legacy GET: %d body %q ETag %q creator %q", get.StatusCode, get.Body, get.Header.Get("ETag"), get.Header.Get(headerCreator))
-	}
-	metaResp := do(t, http.MethodGet, srv.URL+"/meta/"+legacy.ID, "", nil)
-	var upgraded Meta
-	if err := json.Unmarshal(metaResp.Body, &upgraded); err != nil {
-		t.Fatal(err)
-	}
-	if upgraded.Revision == "" || upgraded.Creator != legacy.Creator || upgraded.TraceID != legacy.TraceID || !upgraded.Created.Equal(legacy.Created) {
-		t.Fatalf("upgraded metadata %+v", upgraded)
-	}
-	waitForTraceIndex(t, root)
-}
-
 func assertObjectAndMetaRevision(t *testing.T, base, id, wantBody, wantETag string) {
 	t.Helper()
 	get := do(t, http.MethodGet, base+"/blobs/"+id, "", nil)
@@ -292,5 +258,55 @@ func TestSlowDownloadDoesNotBlockMutation(t *testing.T) {
 	prefix := make([]byte, 8)
 	if _, err = io.ReadFull(download.Body, prefix); err != nil || string(prefix) != "aaaaaaaa" {
 		t.Fatalf("download lost its original snapshot: %q, %v", prefix, err)
+	}
+}
+
+func TestSlowUploadDoesNotBlockOtherKeys(t *testing.T) {
+	srv, _ := newTestServer(t)
+	pr, pw := io.Pipe()
+	uploadDone := make(chan error, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/blobs/slow/a", pr)
+		if err != nil {
+			uploadDone <- err
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			uploadDone <- err
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			uploadDone <- fmt.Errorf("unexpected status %s", resp.Status)
+			return
+		}
+		uploadDone <- nil
+	}()
+	// Write one chunk so the server has started reading the slow PUT body.
+	if _, err := pw.Write([]byte("part1-")); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	otherReq, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/blobs/fast/b", strings.NewReader("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherResp, err := client.Do(otherReq)
+	if err != nil {
+		t.Fatalf("slow upload blocked unrelated PUT: %v", err)
+	}
+	_ = otherResp.Body.Close()
+	if otherResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("unrelated PUT status = %s", otherResp.Status)
+	}
+	if _, err := pw.Write([]byte("part2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-uploadDone; err != nil {
+		t.Fatalf("slow upload failed: %v", err)
 	}
 }

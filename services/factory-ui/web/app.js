@@ -1480,6 +1480,46 @@ function showChatsBadge() {
   document.dispatchEvent(new Event("chatschange"));
 }
 
+// Active runs, polled with the gates for the Factory menu badge.
+const runsState = { active: 0, loaded: false };
+
+async function refreshRunsBadge() {
+  try {
+    await runIndex.refresh();
+    const candidates = [...runIndex.records.values()].filter((r) => (runIndex.statuses.get(r.trace_id)?.status || r.status) === "Running");
+    await pool(candidates, 6, (r) => runIndex.status(r.trace_id, 3000, ""));
+    runsState.active = [...runIndex.records.values()].filter((r) => (runIndex.statuses.get(r.trace_id)?.status || r.status) === "Running").length;
+    runsState.loaded = true;
+  } catch { /* Runs shows errors; the badge keeps its last value */ }
+  showRunsBadge();
+}
+
+function showRunsBadge() {
+  updateNavCounts();
+  const badge = $("runs-badge");
+  if (badge) setNavCount(badge, "runs");
+  fitMenu();
+}
+
+// Active dev pods, polled with the gates for the Factory menu badge.
+const devPodsState = { pods: [], loaded: false };
+
+async function refreshDevPods() {
+  try {
+    const answer = await api("GET", "/api/connectors/devpods");
+    devPodsState.pods = (Array.isArray(answer) ? answer : Array.isArray(answer?.devpods) ? answer.devpods : []).filter((p) => p?.id && p.phase !== "Missing");
+    devPodsState.loaded = true;
+  } catch { /* Dev Pods shows errors; the badge keeps its last value */ }
+  showDevPodsBadge();
+}
+
+function showDevPodsBadge() {
+  updateNavCounts();
+  const badge = $("devpods-badge");
+  if (badge) setNavCount(badge, "devpods");
+  fitMenu();
+}
+
 // The factory's services (the cluster's deployments), polled every 10 s with the gates: Overview
 // shows them, and the top bar marks a service that is not ready.
 const clusterHealth = { services: [], loaded: false, error: "" };
@@ -1845,25 +1885,27 @@ function setPageActions(...nodes) {
 const pageHrefs = new Map();
 let navPopover = null, navTrigger = null;
 
-// The pages of the Human menu that count what waits for a person. The menu item carries the
-// counts, and so does each page's row in the open menu, so it is clear where work waits.
+// Menu items that carry live counts on their top-level group button and on each page's row
+// in the open menu, so active or waiting work is visible at a glance.
 const NAV_COUNTS = {
-  decisions: { count: () => decisionsState.pending.length, noun: "gate" },
-  sessions: { count: () => sessionsState.pending.length, noun: "session" },
-  chats: { count: () => chatsState.unreadTotal, noun: "unread chat" },
+  runs: { count: () => runsState.active, noun: "run", verb: "running", className: "badge badge-runs" },
+  devpods: { count: () => devPodsState.pods.length, noun: "dev pod", verb: "active", className: "badge badge-devpods" },
+  decisions: { count: () => decisionsState.pending.length, noun: "gate", verb: "waiting", className: "badge" },
+  sessions: { count: () => sessionsState.pending.length, noun: "session", verb: "waiting", className: "badge" },
+  chats: { count: () => chatsState.unreadTotal, noun: "unread chat", verb: "waiting", className: "badge badge-chats" },
 };
 function setNavCount(badge, name) {
-  const n = NAV_COUNTS[name].count();
+  const item = NAV_COUNTS[name], n = item.count();
   badge.textContent = n ? String(n) : "";
   badge.hidden = !n;
-  badge.title = `${n} ${NAV_COUNTS[name].noun}${n === 1 ? "" : "s"} waiting`;
+  badge.title = `${n} ${item.noun}${n === 1 ? "" : "s"} ${item.verb}`;
   return badge;
 }
 // navCountBadge is the count on a page's row in the open menu, or null for a page that counts nothing.
-const navCountBadge = (name) => (NAV_COUNTS[name] ? setNavCount(h("span", { className: name === "chats" ? "badge badge-chats" : "badge", dataset: { count: name } }), name) : null);
+const navCountBadge = (name) => (NAV_COUNTS[name] ? setNavCount(h("span", { className: NAV_COUNTS[name].className, dataset: { count: name } }), name) : null);
 // updateNavCounts keeps the counts of an open menu in step with the menu item's.
 function updateNavCounts() {
-  for (const link of navPopover?.children || []) for (const badge of link.children || []) if (badge.dataset?.count) setNavCount(badge, badge.dataset.count);
+  for (const link of navPopover?.children || []) for (const badge of link.children || []) if (badge?.dataset?.count) setNavCount(badge, badge.dataset.count);
 }
 
 function closeNavPopover(returnFocus = false) {
@@ -1937,6 +1979,10 @@ function buildRail() {
     const button = h("button", { type: "button", className: "nav-trigger", dataset: { group: group.name },
       "aria-haspopup": "menu", "aria-expanded": "false", onclick: (event) => openNavPopover(button, group, event?.detail === 0) },
       icon(group.icon), h("span", { className: "rail-label" }, group.name), icon("down", 12));
+    if (group.name === "Factory") button.append(
+      h("span", { id: "runs-badge", className: "badge badge-runs", hidden: true }),
+      h("span", { id: "devpods-badge", className: "badge badge-devpods", hidden: true }),
+    );
     if (group.name === "Human") button.append(
       h("span", { id: "decisions-badge", className: "badge", hidden: true }),
       h("span", { id: "sessions-badge", className: "badge", hidden: true }),
@@ -2017,11 +2063,15 @@ function startApp() {
     route();
   });
   route();
-  refreshDecisions();
-  refreshSessions();
-  refreshClusterHealth();
-  refreshChats();
-  setInterval(() => { if (!document.hidden) { refreshDecisions(); refreshSessions(); refreshClusterHealth(); refreshChats(); } }, 10000);
+  const pollers = [refreshDecisions, refreshSessions, refreshClusterHealth, refreshChats, refreshRunsBadge, refreshDevPods];
+  const inFlight = new Set();
+  const runPoller = (fn) => {
+    if (inFlight.has(fn)) return;
+    inFlight.add(fn);
+    Promise.resolve(fn()).finally(() => inFlight.delete(fn));
+  };
+  for (const fn of pollers) runPoller(fn);
+  setInterval(() => { if (!document.hidden) for (const fn of pollers) runPoller(fn); }, 10000);
 }
 
 window.addEventListener("DOMContentLoaded", startApp);

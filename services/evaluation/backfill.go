@@ -159,19 +159,9 @@ func (s *service) backfillBatch(w http.ResponseWriter, r *http.Request) {
 	job.Processed = end
 	job.Created += created
 	job.Error = ""
-	done := false
-	if end == len(job.RunIDs) {
-		var compErr error
-		done, compErr = s.backfillGenerationComplete(r.Context(), job.Generation)
-		if compErr != nil {
-			s.dependencyFailure(w, compErr)
-			return
-		}
-		if done {
-			job.Status = jobComplete
-		} else {
-			job.Status = jobProjectionPending
-		}
+	done := end == len(job.RunIDs)
+	if done {
+		job.Status = jobComplete
 	} else {
 		job.Status = jobRunning
 	}
@@ -377,95 +367,14 @@ func (s *service) enqueueBackfillMeasurement(ctx context.Context, m *Measurement
 	} else if !errors.Is(readErr, errNotFound) {
 		return 0, readErr
 	}
-	op := mutationOperation{SchemaVersion: 1, ID: uuid.NewString(), ObjectID: objectID, MeasurementID: m.ID, ExpectedRevision: "*", Replacement: raw, AffectedHour: m.OccurredAt.UTC().Truncate(time.Hour), Generation: generation, Phase: opIntent, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	if _, err := s.writeObject(ctx, operationPrefix+"/"+op.ID+".json", op, "*"); err != nil {
+	if _, err := s.writeObject(ctx, objectID, m, "*"); err != nil {
 		return 0, err
 	}
+	s.syncMeasurementToSQLDB(ctx, raw)
+	if m.Kind == kindUsage {
+		if err := s.computeAndPersistCost(ctx, m, generation); err != nil {
+			return 0, err
+		}
+	}
 	return 1, nil
-}
-
-func (s *service) backfillGenerationComplete(ctx context.Context, generation int64) (bool, error) {
-	ids, err := s.listObjects(ctx, operationPrefix)
-	if err != nil {
-		return false, err
-	}
-	for _, id := range ids {
-		object, e := s.readObject(ctx, id)
-		if errors.Is(e, errNotFound) {
-			continue
-		}
-		if e != nil {
-			return false, e
-		}
-		var op mutationOperation
-		if json.Unmarshal(object.Data, &op) == nil && op.Generation == generation && !closedOperationPhase(op.Phase) {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// resumeBackfills advances one bounded durable batch. API-created imports are
-// therefore recoverable across client disconnects and process restarts.
-func (s *service) resumeBackfills(ctx context.Context) error {
-	ids, err := s.listObjects(ctx, backfillPrefix)
-	if err != nil {
-		return err
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		object, e := s.readObject(ctx, id)
-		if e != nil {
-			return e
-		}
-		var job backfillJob
-		if json.Unmarshal(object.Data, &job) != nil || job.Status == jobComplete || job.Status == jobFailed || job.Status == jobCancelled {
-			continue
-		}
-		start := job.Cursor
-		end := start + 10
-		if end > len(job.RunIDs) {
-			end = len(job.RunIDs)
-		}
-		created := 0
-		for _, runID := range job.RunIDs[start:end] {
-			n, runErr := s.backfillRun(ctx, runID, job.Generation)
-			if runErr != nil {
-				var gap legacyGapError
-				if errors.As(runErr, &gap) {
-					job.Status = jobFailed
-				} else {
-					job.Status = jobRetrying
-				}
-				job.Error = runErr.Error()
-				job.UpdatedAt = time.Now().UTC()
-				if _, writeErr := s.writeObject(ctx, id, job, object.Revision); writeErr != nil {
-					return errors.Join(runErr, writeErr)
-				}
-				return nil
-			}
-			created += n
-		}
-		job.Cursor = end
-		job.Processed = end
-		job.Created += created
-		job.Error = ""
-		if end < len(job.RunIDs) {
-			job.Status = jobRunning
-		} else {
-			complete, compErr := s.backfillGenerationComplete(ctx, job.Generation)
-			if compErr != nil {
-				return compErr
-			}
-			if complete {
-				job.Status = jobComplete
-			} else {
-				job.Status = jobProjectionPending
-			}
-		}
-		job.UpdatedAt = time.Now().UTC()
-		_, e = s.writeObject(ctx, id, job, object.Revision)
-		return e
-	}
-	return nil
 }

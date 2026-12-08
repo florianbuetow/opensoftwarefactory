@@ -90,6 +90,8 @@ time { white-space: nowrap; }
   background: var(--waiting); color: #fff; font-size: .75rem; font-weight: 600; line-height: 20px; text-align: center;
 }
 .menu .badge.badge-chats, .nav-popover .badge.badge-chats, .rows .badge.badge-chats { background: #e06c1f; color: #fff; }
+.menu .badge.badge-runs, .nav-popover .badge.badge-runs { background: var(--running); color: #fff; }
+.menu .badge.badge-devpods, .nav-popover .badge.badge-devpods { background: var(--done); color: #fff; }
 .teamview-composer { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel); align-items: flex-end; }
 .teamview-composer textarea { flex: 1; min-height: 36px; max-height: 140px; resize: vertical; }
 .teamview-controls { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); }

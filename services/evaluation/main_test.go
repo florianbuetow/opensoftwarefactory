@@ -3,7 +3,6 @@ package main
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,13 +30,6 @@ func testServiceSettings() serviceSettings {
 		RunMaxLimit:                  200,
 		MeasurementDefaultLimit:      100,
 		MeasurementMaxLimit:          1000,
-		ArtifactPreviewMaxBytes:      1 << 20,
-		EvidenceDefaultLimit:         100,
-		EvidenceMaxLimit:             1000,
-		EvidenceWindowPadding:        5 * time.Minute,
-		SeriesMaxHourBuckets:         10000,
-		SnapshotChunkSize:            500,
-		ProjectionPollInterval:       2 * time.Second,
 		HTTPReadHeaderTimeout:        10 * time.Second,
 		HTTPIdleTimeout:              60 * time.Second,
 		HTTPShutdownTimeout:          10 * time.Second,
@@ -48,7 +40,6 @@ func testServiceSettings() serviceSettings {
 		MaxRequestBodyBytes:          8 << 20,
 		MaxBlobBytes:                 64 << 20,
 		MaxJSONResponseBytes:         16 << 20,
-		MaxOpenObserveResponseBytes:  8 << 20,
 		MaxOrchestratorResponseBytes: 1 << 20,
 		MaxErrorBodyBytes:            4096,
 	}
@@ -201,9 +192,6 @@ func testEvaluation(t *testing.T, blob, orch string) *httptest.Server {
 func testEvaluationWithSettings(t *testing.T, blob, orch string, settings *serviceSettings) *httptest.Server {
 	t.Helper()
 	s := &service{blobs: blob, orchestrator: orch, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: *settings}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go s.projectorLoop(ctx)
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv

@@ -146,9 +146,6 @@ func newHandler(root string, logger *slog.Logger, limits blobLimits) (http.Handl
 	if err := s.recoverTransactions(); err != nil {
 		return nil, fmt.Errorf("recovering blob transactions: %w", err)
 	}
-	if err := s.ensureLegacyRevisions(); err != nil {
-		return nil, fmt.Errorf("assigning revisions to existing blobs: %w", err)
-	}
 	// Objects stored before the trace index existed are indexed once, in the background;
 	// until then a trace lookup scans all metadata as it always did. An empty store has
 	// nothing to scan and is marked at once.
@@ -288,15 +285,8 @@ func (s *store) optionalNonnegativeInt64Header(r *http.Request, name string) (*i
 }
 
 func (s *store) get(w http.ResponseWriter, r *http.Request) {
-	s.tx.mu.RLock()
-	locked := true
-	defer func() {
-		if locked {
-			s.tx.mu.RUnlock()
-		}
-	}()
-	if s.tx.err != nil {
-		s.fail(w, s.tx.err)
+	if err := s.tx.fatalErr(); err != nil {
+		s.fail(w, err)
 		return
 	}
 	id := r.PathValue("id")
@@ -305,6 +295,14 @@ func (s *store) get(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid object id", http.StatusBadRequest)
 		return
 	}
+	kl := s.tx.keyLock(id)
+	kl.RLock()
+	locked := true
+	defer func() {
+		if locked {
+			kl.RUnlock()
+		}
+	}()
 	f, err := os.Open(filepath.Clean(object))
 	if errors.Is(err, fs.ErrNotExist) {
 		http.Error(w, "object not found", http.StatusNotFound)
@@ -327,7 +325,7 @@ func (s *store) get(w http.ResponseWriter, r *http.Request) {
 	m := s.readMeta(id, info)
 	// The open file descriptor and copied metadata form one committed snapshot.
 	// Renames/unlinks cannot change these bytes; a slow download need not block writes.
-	s.tx.mu.RUnlock()
+	kl.RUnlock()
 	locked = false
 	if m.Revision != "" {
 		w.Header().Set("ETag", quoteETag(m.Revision))
@@ -390,10 +388,8 @@ func pruneEmpty(dir, root string) error {
 }
 
 func (s *store) getMeta(w http.ResponseWriter, r *http.Request) {
-	s.tx.mu.RLock()
-	defer s.tx.mu.RUnlock()
-	if s.tx.err != nil {
-		s.fail(w, s.tx.err)
+	if err := s.tx.fatalErr(); err != nil {
+		s.fail(w, err)
 		return
 	}
 	id := r.PathValue("id")
@@ -402,6 +398,9 @@ func (s *store) getMeta(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid object id", http.StatusBadRequest)
 		return
 	}
+	kl := s.tx.keyLock(id)
+	kl.RLock()
+	defer kl.RUnlock()
 	info, err := os.Stat(object)
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.IsDir()) {
 		http.Error(w, "object not found", http.StatusNotFound)
@@ -434,10 +433,8 @@ func (s *store) readMeta(id string, info fs.FileInfo) Meta {
 
 // list returns the immediate children of a prefix: directories and objects.
 func (s *store) list(w http.ResponseWriter, r *http.Request) {
-	s.tx.mu.RLock()
-	defer s.tx.mu.RUnlock()
-	if s.tx.err != nil {
-		s.fail(w, s.tx.err)
+	if err := s.tx.fatalErr(); err != nil {
+		s.fail(w, err)
 		return
 	}
 	prefix := strings.TrimSuffix(r.PathValue("prefix"), "/")
@@ -457,6 +454,9 @@ func (s *store) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := Listing{Prefix: prefix, Directories: []string{}, Objects: []Meta{}}
 	for _, e := range entries {
+		if r.Context().Err() != nil {
+			return
+		}
 		name := e.Name()
 		if strings.HasPrefix(name, ".") && prefix != "skills" && !strings.HasPrefix(prefix, "skills/") {
 			continue
@@ -472,11 +472,18 @@ func (s *store) list(w http.ResponseWriter, r *http.Request) {
 			out.Directories = append(out.Directories, name)
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
+		kl := s.tx.keyLock(id)
+		kl.RLock()
+		info, infoErr := e.Info()
+		var meta Meta
+		if infoErr == nil {
+			meta = s.readMeta(id, info)
+		}
+		kl.RUnlock()
+		if infoErr != nil {
 			continue
 		}
-		out.Objects = append(out.Objects, s.readMeta(id, info))
+		out.Objects = append(out.Objects, meta)
 	}
 	sort.Strings(out.Directories)
 	sort.Slice(out.Objects, func(i, j int) bool { return out.Objects[i].ID < out.Objects[j].ID })
@@ -500,10 +507,8 @@ func (s *store) isUnpublishedStage(id string, entry fs.DirEntry) bool {
 
 // trace returns every object whose metadata carries the trace ID, oldest first.
 func (s *store) trace(w http.ResponseWriter, r *http.Request) {
-	s.tx.mu.RLock()
-	defer s.tx.mu.RUnlock()
-	if s.tx.err != nil {
-		s.fail(w, s.tx.err)
+	if err := s.tx.fatalErr(); err != nil {
+		s.fail(w, err)
 		return
 	}
 	trace := r.PathValue("trace")
@@ -552,15 +557,18 @@ func (s *store) indexedTrace(trace string) ([]Meta, error) {
 		if json.Unmarshal(data, &id) != nil {
 			continue
 		}
+		kl := s.tx.keyLock(id)
+		kl.RLock()
 		m, found, stale := s.tracedMeta(trace, id)
 		if stale {
-			// Check again under the lock: a PUT may have written the record in between.
+			// Check again under s.mu while holding the key read lock (keyLock -> s.mu order).
 			s.mu.Lock()
 			if m, found, stale = s.tracedMeta(trace, id); stale {
 				s.dropTraceEntry(trace, id)
 			}
 			s.mu.Unlock()
 		}
+		kl.RUnlock()
 		if found {
 			objects = append(objects, m)
 		}
@@ -601,9 +609,10 @@ func (s *store) scanTrace(trace string) (objects []Meta, err error) {
 		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
 			return walkErr
 		}
-		// The caller holds the transaction read lock, so no record is removed during the
-		// scan: a record that cannot be read is a storage fault, not a deleted object.
 		data, readErr := root.ReadFile(rel)
+		if errors.Is(readErr, fs.ErrNotExist) {
+			return nil
+		}
 		if readErr != nil {
 			return readErr
 		}

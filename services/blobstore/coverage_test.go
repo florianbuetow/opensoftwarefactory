@@ -49,7 +49,7 @@ func newTestStore(t *testing.T) *store {
 
 func TestHandlersFailWhenTransactionStateIsBroken(t *testing.T) {
 	s := newTestStore(t)
-	s.tx.err = errors.New("corrupt transaction state")
+	s.tx.setFatalErr(errors.New("corrupt transaction state"))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /blobs/{id...}", s.put)

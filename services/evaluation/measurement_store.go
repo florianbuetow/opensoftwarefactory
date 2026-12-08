@@ -154,24 +154,6 @@ func (s *service) writeObject(ctx context.Context, id string, value any, conditi
 	return trimETag(resp.Header.Get("ETag")), nil
 }
 
-func closedOperationPhase(phase string) bool {
-	return phase == opComplete || phase == opCancelled
-}
-
-func (s *service) finishOperation(ctx context.Context, activeID, revision string, operation *mutationOperation) error {
-	if !closedOperationPhase(operation.Phase) {
-		return fmt.Errorf("operation %s is not complete or cancelled", operation.ID)
-	}
-	if _, err := s.writeObject(ctx, activeID, operation, revision); err != nil {
-		return err
-	}
-	err := s.deleteObject(ctx, activeID)
-	if errors.Is(err, errNotFound) {
-		return nil
-	}
-	return err
-}
-
 func (s *service) deleteObject(ctx context.Context, id string) (err error) {
 	req, err := s.newRequest(ctx, s.blobs, http.MethodDelete, "/blobs/"+id, http.NoBody)
 	if err != nil {

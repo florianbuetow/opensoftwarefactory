@@ -27,8 +27,6 @@ type rawAgentConfig struct {
 	MaxPolicyResponseBytes     *int64  `yaml:"max_policy_response_bytes"`
 	ExtractionDeliveryTimeout  *string `yaml:"extraction_delivery_timeout"`
 	MaxExtractionResponseBytes *int64  `yaml:"max_extraction_response_bytes"`
-	ExtractionReplayInterval   *string `yaml:"extraction_replay_interval"`
-	ExtractionReplayTimeout    *string `yaml:"extraction_replay_timeout"`
 	HTTPReadHeaderTimeout      *string `yaml:"http_read_header_timeout"`
 	HTTPIdleTimeout            *string `yaml:"http_idle_timeout"`
 	HTTPShutdownTimeout        *string `yaml:"http_shutdown_timeout"`
@@ -53,8 +51,6 @@ type agentSettings struct {
 	MaxPolicyResponseBytes     int64
 	ExtractionDeliveryTimeout  time.Duration
 	MaxExtractionResponseBytes int64
-	ExtractionReplayInterval   time.Duration
-	ExtractionReplayTimeout    time.Duration
 	HTTPReadHeaderTimeout      time.Duration
 	HTTPIdleTimeout            time.Duration
 	HTTPShutdownTimeout        time.Duration
@@ -163,14 +159,6 @@ func (c *rawAgentConfig) GetMaxExtractionResponseBytes() (int64, error) {
 	return requiredPositive("max_extraction_response_bytes", c.MaxExtractionResponseBytes)
 }
 
-func (c *rawAgentConfig) GetExtractionReplayInterval() (time.Duration, error) {
-	return requiredDuration("extraction_replay_interval", c.ExtractionReplayInterval)
-}
-
-func (c *rawAgentConfig) GetExtractionReplayTimeout() (time.Duration, error) {
-	return requiredDuration("extraction_replay_timeout", c.ExtractionReplayTimeout)
-}
-
 func (c *rawAgentConfig) GetHTTPReadHeaderTimeout() (time.Duration, error) {
 	return requiredDuration("http_read_header_timeout", c.HTTPReadHeaderTimeout)
 }
@@ -241,12 +229,6 @@ func (c *rawAgentConfig) settings() (agentSettings, error) {
 		return agentSettings{}, err
 	}
 	if settings.MaxExtractionResponseBytes, err = c.GetMaxExtractionResponseBytes(); err != nil {
-		return agentSettings{}, err
-	}
-	if settings.ExtractionReplayInterval, err = c.GetExtractionReplayInterval(); err != nil {
-		return agentSettings{}, err
-	}
-	if settings.ExtractionReplayTimeout, err = c.GetExtractionReplayTimeout(); err != nil {
 		return agentSettings{}, err
 	}
 	if settings.HTTPReadHeaderTimeout, err = c.GetHTTPReadHeaderTimeout(); err != nil {

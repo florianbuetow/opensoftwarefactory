@@ -13,8 +13,6 @@ policy_fetch_timeout: 5s
 max_policy_response_bytes: 16777216
 extraction_delivery_timeout: 10s
 max_extraction_response_bytes: 65536
-extraction_replay_interval: 30s
-extraction_replay_timeout: 20s
 http_read_header_timeout: 10s
 http_idle_timeout: 60s
 http_shutdown_timeout: 20s

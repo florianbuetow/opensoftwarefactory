@@ -32,7 +32,6 @@ func testAgentSettings() agentSettings {
 		HeartbeatInterval: 5 * time.Second, MaxToolGatewayErrorBytes: 512, MaxBlobListBytes: 4 << 20,
 		PolicyFetchTimeout: 5 * time.Second, MaxPolicyResponseBytes: 16 << 20,
 		ExtractionDeliveryTimeout: 10 * time.Second, MaxExtractionResponseBytes: 64 << 10,
-		ExtractionReplayInterval: 30 * time.Second, ExtractionReplayTimeout: 20 * time.Second,
 		HTTPReadHeaderTimeout: 10 * time.Second, HTTPIdleTimeout: 60 * time.Second,
 		HTTPShutdownTimeout: 20 * time.Second, TelemetryShutdownTimeout: 5 * time.Second,
 		TemporalDialTimeout: 2 * time.Minute, TemporalDialRetryInterval: 2 * time.Second,

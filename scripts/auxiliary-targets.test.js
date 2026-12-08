@@ -238,8 +238,6 @@ test("reset-observe clears hidden data while preserving credentials", async () =
     await assert.rejects(readFile(visible), { code: "ENOENT" });
     await assert.rejects(readFile(hidden), { code: "ENOENT" });
     assert.equal(await readFile(config, "utf8"), "credential=keep");
-    // The deleted data held the measurements stream, so it is created again.
-    assert.match(await f.calls(), /node scripts\/create-measurements-stream\.js/);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 

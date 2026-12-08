@@ -40,7 +40,7 @@ function setup() {
   document.body = new Element("body");
   const context = { document, window: { innerWidth: 1200, addEventListener() {} }, activeTab: "metrics",
     h: (tag, props, ...children) => new Element(tag, props, children), icon: () => new Element("span"), $: () => rail,
-    Map, location: { hash: "#metrics" }, decisionsState: { pending: [{}, {}] }, sessionsState: { pending: [] }, chatsState: { unreadTotal: 3 } };
+    Map, location: { hash: "#metrics" }, runsState: { active: 2 }, devPodsState: { pods: [{}] }, decisionsState: { pending: [{}, {}] }, sessionsState: { pending: [] }, chatsState: { unreadTotal: 3 } };
   vm.createContext(context);
   vm.runInContext(`${definitions}\n${navigation}\nglobalThis.nav = { buildRail, openNavPopover, closeNavPopover, updateNavCounts, groups: NAV_GROUPS, pages: PAGES, getPopover: () => navPopover };`, context);
   context.nav.buildRail();
@@ -60,6 +60,17 @@ test("each page has one navigation group and groups open by click", () => {
   rail.children[1].onclick();
   assert.deepEqual(popover.children.map((item) => item.dataset.page), ["intake", "schedules", "events"]);
   assert.deepEqual(popover.children.map((item) => item.children[1].children[0]), ["Triggers", "Schedules", "Eventlog"]);
+
+  const factory = rail.children[2];
+  assert.deepEqual(factory.children.filter((c) => c.className.includes("badge")).map((b) => b.className), ["badge badge-runs", "badge badge-devpods"]);
+  factory.onclick();
+  assert.deepEqual(popover.children.map((link) => link.dataset.page), ["workflows", "agents", "runs", "devpods", "evaluations"]);
+  const factoryCounts = () => popover.children.map((link) => link.children.find((c) => c?.dataset?.count)).filter(Boolean).map((b) => [b.dataset.count, b.textContent, b.hidden, b.title]);
+  assert.deepEqual(factoryCounts(), [["runs", "2", false, "2 runs running"], ["devpods", "1", false, "1 dev pod active"]]);
+  context.runsState.active = 0;
+  context.devPodsState.pods = [{}, {}];
+  context.nav.updateNavCounts();
+  assert.deepEqual(factoryCounts(), [["runs", "", true, "0 runs running"], ["devpods", "2", false, "2 dev pods active"]]);
 
   const human = rail.children[3];
   human.onclick();

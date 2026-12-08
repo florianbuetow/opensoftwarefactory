@@ -44,20 +44,12 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	waitHTTP(t, "http://"+blobAddr+"/healthz")
 	orchestrator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
 	defer orchestrator.Close()
-	openobserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "projection intentionally unavailable in this canonical-write journey", http.StatusServiceUnavailable)
-	}))
-	defer openobserve.Close()
-	config := filepath.Join(tmp, "openobserve.env")
-	if writeErr := os.WriteFile(config, []byte("ZO_ROOT_USER_EMAIL=test@example.com\nZO_ROOT_USER_PASSWORD=secret\n"), 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
 	evaluationConfig, err := filepath.Abs("../../infra/kubernetes/base/evaluation/config.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	evaluation := exec.Command(evaluationBin, "-config", evaluationConfig)
-	evaluation.Env = append(os.Environ(), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+otelEndpoint, "EVALUATION_ADDR="+evaluationAddr, "BLOBSTORE_URL=http://"+blobAddr, "ORCHESTRATOR_URL="+orchestrator.URL, "OPENOBSERVE_URL="+openobserve.URL, "OPENOBSERVE_CONFIG="+config, "EVALUATION_LOCK_PATH="+filepath.Join(tmp, "writer.lock"), "EVALUATION_PROJECTION_STREAM=factory_measurements_test_binary")
+	evaluation.Env = append(os.Environ(), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+otelEndpoint, "EVALUATION_ADDR="+evaluationAddr, "BLOBSTORE_URL=http://"+blobAddr, "ORCHESTRATOR_URL="+orchestrator.URL, "EVALUATION_LOCK_PATH="+filepath.Join(tmp, "writer.lock"))
 	if startErr := evaluation.Start(); startErr != nil {
 		t.Fatal(startErr)
 	}

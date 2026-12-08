@@ -32,7 +32,6 @@ func TestLegacyBackfillIsResumableAndKeepsZeroAmbiguous(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("batch %d %s", code, data)
 	}
-	_ = s.projectPending(t.Context())
 	code, _ = request(t, http.MethodPost, srv.URL+"/api/backfills/"+job.ID+"/batch", `{"cursor":0,"limit":1}`)
 	if code != 412 {
 		t.Fatalf("stale cursor %d", code)
@@ -150,74 +149,6 @@ func TestBackfillGetValidationAndResume(t *testing.T) {
 	delete(f.objects, backfillPrefix+"/corrupt.json")
 	delete(f.objects, backfillPrefix+"/"+discovered.ID+".json")
 	f.mu.Unlock()
-
-	// Test resumeBackfills: complete job is skipped, pending job advances to projection_pending then complete.
-	doneJob := backfillJob{ID: "0-done", Status: jobComplete, RunIDs: []string{}}
-	activeJob := backfillJob{ID: "1-active", Status: jobPending, RunIDs: []string{runA, runB}, Generation: 10}
-	f.mu.Lock()
-	f.objects[backfillPrefix+"/0-done.json"], _ = json.Marshal(doneJob)
-	f.objects[backfillPrefix+"/1-active.json"], _ = json.Marshal(activeJob)
-	f.mu.Unlock()
-
-	if err := s.resumeBackfills(t.Context()); err != nil {
-		t.Fatalf("resume active: %v", err)
-	}
-	code, data = request(t, http.MethodGet, srv.URL+"/api/backfills/1-active", "")
-	if code != http.StatusOK {
-		t.Fatalf("get resumed = %d", code)
-	}
-	var resumed backfillJob
-	_ = json.Unmarshal(data, &resumed)
-	if resumed.Status != jobProjectionPending || resumed.Cursor != 2 || resumed.Created == 0 {
-		t.Fatalf("resumed = %+v", resumed)
-	}
-
-	// Mark all operations complete and resume again -> jobComplete.
-	f.mu.Lock()
-	for id, raw := range f.objects {
-		if strings.HasPrefix(id, operationPrefix+"/") {
-			var op mutationOperation
-			if json.Unmarshal(raw, &op) == nil {
-				op.Phase = opComplete
-				f.objects[id], _ = json.Marshal(op)
-			}
-		}
-	}
-	f.mu.Unlock()
-	if err := s.resumeBackfills(t.Context()); err != nil {
-		t.Fatalf("resume complete: %v", err)
-	}
-	code, data = request(t, http.MethodGet, srv.URL+"/api/backfills/1-active", "")
-	_ = json.Unmarshal(data, &resumed)
-	if code != http.StatusOK || resumed.Status != jobComplete {
-		t.Fatalf("completed = %d %+v", code, resumed)
-	}
-
-	// Resume a job with a legacy gap marks it failed; transient error marks retrying.
-	f.mu.Lock()
-	f.objects["runs/"+runC+"/step.run.json"] = []byte(`{bad`)
-	f.objects[backfillPrefix+"/2-gap.json"], _ = json.Marshal(backfillJob{ID: "2-gap", Status: jobPending, RunIDs: []string{runC}, Generation: 11})
-	f.mu.Unlock()
-	if err := s.resumeBackfills(t.Context()); err != nil {
-		t.Fatalf("resume gap: %v", err)
-	}
-	code, data = request(t, http.MethodGet, srv.URL+"/api/backfills/2-gap", "")
-	_ = json.Unmarshal(data, &resumed)
-	if code != http.StatusOK || resumed.Status != jobFailed {
-		t.Fatalf("gap job = %d %+v", code, resumed)
-	}
-
-	f.mu.Lock()
-	f.objects[backfillPrefix+"/3-missing.json"], _ = json.Marshal(backfillJob{ID: "3-missing", Status: jobPending, RunIDs: []string{"nonexistent-run"}, Generation: 12})
-	f.mu.Unlock()
-	if err := s.resumeBackfills(t.Context()); err != nil {
-		t.Fatalf("resume retrying: %v", err)
-	}
-	code, data = request(t, http.MethodGet, srv.URL+"/api/backfills/3-missing", "")
-	_ = json.Unmarshal(data, &resumed)
-	if code != http.StatusOK || resumed.Status != jobRetrying {
-		t.Fatalf("retrying job = %d %+v", code, resumed)
-	}
 
 	// applyLegacyUsage edge cases: empty raw usage and malformed raw usage.
 	var emptyUsage Measurement
