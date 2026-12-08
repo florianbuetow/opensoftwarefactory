@@ -76,6 +76,9 @@ export function summarizeMemory(summaries, namespaces, podLabels = new Map()) {
     (a, b) => b.workingSet - a.workingSet || a.service.localeCompare(b.service),
   );
 
+  const runtimeWorkingSet = Math.max(0, nodeWorkingSet - factoryWorkingSet - otherWorkingSet);
+  const runtimeRss = Math.max(0, nodeRss - factoryRss - otherRss);
+
   return {
     services,
     factory: { pods: factoryPods, workingSet: factoryWorkingSet, rss: factoryRss, usage: factoryUsage },
@@ -89,10 +92,65 @@ export function summarizeMemory(summaries, namespaces, podLabels = new Map()) {
     },
     // Kubelet, container runtime, and other node processes outside any pod.
     runtime: {
-      workingSet: Math.max(0, nodeWorkingSet - factoryWorkingSet - otherWorkingSet),
-      rss: Math.max(0, nodeRss - factoryRss - otherRss),
+      workingSet: runtimeWorkingSet,
+      rss: runtimeRss,
+    },
+    // Combined KIND cluster overhead (Kubernetes system pods + node runtime).
+    kind: {
+      pods: otherPods,
+      workingSet: otherWorkingSet + runtimeWorkingSet,
+      rss: otherRss + runtimeRss,
     },
   };
+}
+
+const DOCKER_UNITS = {
+  B: 1,
+  kB: 1_000,
+  KB: 1_000,
+  KiB: 1024,
+  MB: 1_000 ** 2,
+  MiB: 1024 ** 2,
+  GB: 1_000 ** 3,
+  GiB: 1024 ** 3,
+  TB: 1_000 ** 4,
+  TiB: 1024 ** 4,
+};
+
+export function parseDockerBytes(text) {
+  const match = String(text ?? "").trim().match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)$/);
+  if (!match) return 0;
+  const multiplier = DOCKER_UNITS[match[2]];
+  return multiplier ? Math.round(Number(match[1]) * multiplier) : 0;
+}
+
+// Parse `docker stats --no-stream --format "{{.Name}}\t{{.MemUsage}}"` and return
+// containers that do not belong to this factory cluster.
+export function parseOtherContainers(statsOutput, clusterNodes = []) {
+  const excluded = new Set(clusterNodes);
+  const containers = [];
+  for (const line of statsOutput.split("\n")) {
+    const [name, usage] = line.split("\t");
+    if (!name || !usage || excluded.has(name.trim())) continue;
+    const used = usage.split("/")[0];
+    containers.push({ name: name.trim(), bytes: parseDockerBytes(used) });
+  }
+  return containers.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
+}
+
+// Parse Linux /proc/meminfo (in kB) and return total, available, and active bytes.
+export function parseProcMeminfo(output) {
+  let totalKb = 0;
+  let availableKb = 0;
+  for (const line of output.split("\n")) {
+    const match = line.match(/^(MemTotal|MemAvailable):\s+(\d+)\s+kB$/);
+    if (!match) continue;
+    if (match[1] === "MemTotal") totalKb = Number(match[2]);
+    if (match[1] === "MemAvailable") availableKb = Number(match[2]);
+  }
+  const total = totalKb * 1024;
+  const available = availableKb * 1024;
+  return { total, available, active: Math.max(0, total - available) };
 }
 
 // Sum the resident memory of the virtual machines that macOS Virtualization.framework
@@ -106,9 +164,15 @@ export function vmResidentBytes(psOutput) {
   return kilobytes * 1024;
 }
 
-export function formatReport(report, vmBytes = 0) {
+function plural(count, singular, pluralForm = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+export function formatReport(report, vmBytes = 0, otherContainers = [], vmActiveBytes = 0) {
+  const servicesLabel = `Services (${plural(report.factory.pods, "pod")})`;
   const nameWidth = Math.max(
     "SERVICE".length,
+    servicesLabel.length,
     ...report.services.map((entry) => (entry.pods > 1 ? `${entry.service} (${entry.pods})` : entry.service).length),
   );
   const colWidth = 12;
@@ -124,25 +188,65 @@ export function formatReport(report, vmBytes = 0) {
     );
   }
   lines.push(divider);
-  const totalLabel = `Total (${report.factory.pods} pods)`;
   lines.push(
-    `  ${totalLabel.padEnd(nameWidth)}  ${formatBytes(report.factory.workingSet).padStart(colWidth)}  ${formatBytes(report.factory.rss).padStart(colWidth)}  ${formatBytes(report.factory.usage).padStart(colWidth)}`,
+    `  ${servicesLabel.padEnd(nameWidth)}  ${formatBytes(report.factory.workingSet).padStart(colWidth)}  ${formatBytes(report.factory.rss).padStart(colWidth)}  ${formatBytes(report.factory.usage).padStart(colWidth)}`,
   );
+
+  const kindWorkingSet = report.kind?.workingSet ?? report.other.workingSet + report.runtime.workingSet;
+  const labelWidth = 28;
+  const memWidth = 10;
+  const row = (label, bytes, details) =>
+    `  ${label.padEnd(labelWidth)}  ${formatBytes(bytes).padStart(memWidth)}  ${details}`;
+  const breakdownDivider = `  ${"-".repeat(labelWidth + memWidth + 40)}`;
+
   lines.push("");
+  lines.push(`  ${"BREAKDOWN".padEnd(labelWidth)}  ${"MEMORY".padStart(memWidth)}  DETAILS`);
+  lines.push(breakdownDivider);
   lines.push(
-    `  Cluster system pods (${report.other.pods} pods): ${formatBytes(report.other.workingSet)} working set, ${formatBytes(report.other.rss)} RSS`,
+    row("Factory services", report.factory.workingSet, `${plural(report.factory.pods, "pod")} (${formatBytes(report.factory.rss)} RSS)`),
   );
   lines.push(
-    `  Cluster node runtime (kubelet, containerd): ${formatBytes(report.runtime.workingSet)} working set, ${formatBytes(report.runtime.rss)} RSS`,
+    row(
+      "KIND cluster overhead",
+      kindWorkingSet,
+      `${plural(report.other.pods, "system pod")} (${formatBytes(report.other.workingSet)}) + node runtime (${formatBytes(report.runtime.workingSet)})`,
+    ),
   );
-  lines.push(
-    `  Cluster node total (${report.node.count} ${report.node.count === 1 ? "node" : "nodes"}): ${formatBytes(report.node.workingSet)} working set, ${formatBytes(report.node.rss)} RSS, ${formatBytes(report.node.available)} available`,
-  );
+  lines.push(breakdownDivider);
+
+  const nodeDetails = `${formatBytes(report.node.rss)} RSS, ${formatBytes(report.node.available)} available`;
   if (vmBytes > 0) {
-    lines.push(`  Colima VM on this Mac, shared by all its containers: ${formatBytes(vmBytes)} resident`);
+    const otherBytes = otherContainers.reduce((sum, entry) => sum + entry.bytes, 0);
+    const activeBase = vmActiveBytes > 0 ? vmActiveBytes : vmBytes;
+    const colimaOverhead = Math.max(0, activeBase - report.node.workingSet - otherBytes);
+    const factoryTotal = report.node.workingSet + colimaOverhead;
+    lines.push(row(`Factory + KIND (${plural(report.node.count, "node")})`, report.node.workingSet, nodeDetails));
+    lines.push(
+      row(
+        "Colima VM overhead",
+        colimaOverhead,
+        vmActiveBytes > 0 ? "Linux kernel, dockerd (active)" : "Linux kernel, dockerd, guest page cache",
+      ),
+    );
+    lines.push(breakdownDivider);
+    lines.push(
+      `\x1b[1m${row("Total memory consumption", factoryTotal, vmActiveBytes > 0 ? "Factory + KIND + Colima VM (active)" : "Factory + KIND + Colima VM")}\x1b[0m`,
+    );
+    if (vmActiveBytes > 0) {
+      lines.push(row("Colima VM on macOS", vmBytes, "resident, incl. reclaimable cache"));
+    }
+    if (otherContainers.length > 0) {
+      lines.push(
+        row(
+          "Other Colima containers",
+          otherBytes,
+          `${plural(otherContainers.length, "container")}, excluded`,
+        ),
+      );
+    }
+  } else {
+    lines.push(`\x1b[1m${row("Total memory consumption", report.node.workingSet, `Factory + KIND (${plural(report.node.count, "node")})`)}\x1b[0m`);
   }
-  lines.push("");
-  lines.push(`\x1b[1mTotal memory consumption: ${formatBytes(report.node.workingSet)}\x1b[0m`);
   return lines.join("\n");
 }
 
@@ -189,7 +293,20 @@ function main() {
 
   const report = summarizeMemory(summaries, namespaces, podLabels);
   const vmBytes = vmResidentBytes(execFileSync("ps", ["-axo", "rss=,command="], { encoding: "utf8" }));
-  process.stdout.write(`${formatReport(report, vmBytes)}\n`);
+  const vmActiveBytes =
+    vmBytes > 0
+      ? parseProcMeminfo(execFileSync("colima", ["ssh", "--", "cat", "/proc/meminfo"], { encoding: "utf8" })).active
+      : 0;
+  const otherContainers =
+    vmBytes > 0
+      ? parseOtherContainers(
+          execFileSync("docker", ["stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"], {
+            encoding: "utf8",
+          }),
+          nodeNames,
+        )
+      : [];
+  process.stdout.write(`${formatReport(report, vmBytes, otherContainers, vmActiveBytes)}\n`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

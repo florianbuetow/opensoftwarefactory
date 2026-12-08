@@ -4,7 +4,15 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { formatBytes, formatReport, summarizeMemory, vmResidentBytes } from "./mem.js";
+import {
+  formatBytes,
+  formatReport,
+  parseDockerBytes,
+  parseOtherContainers,
+  parseProcMeminfo,
+  summarizeMemory,
+  vmResidentBytes,
+} from "./mem.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -87,6 +95,7 @@ test("summarizeMemory aggregates services, system pods, and node totals", () => 
     usage: 672_000_000,
   });
   assert.deepEqual(report.runtime, { workingSet: 1_790_000_000, rss: 1_397_000_000 });
+  assert.deepEqual(report.kind, { pods: 1, workingSet: 1_840_000_000, rss: 1_442_000_000 });
   assert.deepEqual(report.other, {
     pods: 1,
     workingSet: 50_000_000,
@@ -95,18 +104,83 @@ test("summarizeMemory aggregates services, system pods, and node totals", () => 
   assert.equal(report.node.count, 1);
   assert.equal(report.node.workingSet, 2_400_000_000);
 
-  const output = formatReport(report, 4_948_400 * 1024);
+  const vmBytes = 4_948_400 * 1024;
+  const vmActiveBytes = 2_650_000_000;
+  const output = formatReport(report, vmBytes, [], vmActiveBytes);
   assert.match(output, /openobserve\s+400\.0 MB\s+300\.0 MB\s+500\.0 MB/);
   assert.match(output, /log-collector\s+100\.0 MB\s+10\.0 MB\s+105\.0 MB/);
   assert.match(output, /agent \(2\)\s+50\.0 MB\s+40\.0 MB\s+55\.0 MB/);
   assert.match(output, /devpod\s+10\.0 MB\s+8\.0 MB\s+12\.0 MB/);
-  assert.match(output, /Total \(5 pods\)\s+560\.0 MB\s+358\.0 MB\s+672\.0 MB/);
-  assert.match(output, /Cluster system pods \(1 pods\): 50\.0 MB working set, 45\.0 MB RSS/);
-  assert.match(output, /Cluster node runtime \(kubelet, containerd\): 1\.79 GB working set, 1\.40 GB RSS/);
-  assert.match(output, /Cluster node total \(1 node\): 2\.40 GB working set, 1\.80 GB RSS, 10\.00 GB available/);
-  assert.match(output, /Colima VM on this Mac, shared by all its containers: 5\.07 GB resident/);
-  assert.match(output, /\n\x1b\[1mTotal memory consumption: 2\.40 GB\x1b\[0m$/);
-  assert.doesNotMatch(formatReport(report), /Colima VM/);
+  assert.match(output, /Services \(5 pods\)\s+560\.0 MB\s+358\.0 MB\s+672\.0 MB/);
+  assert.match(output, /Factory services\s+560\.0 MB\s+5 pods \(358\.0 MB RSS\)/);
+  assert.match(
+    output,
+    /KIND cluster overhead\s+1\.84 GB\s+1 system pod \(50\.0 MB\) \+ node runtime \(1\.79 GB\)/,
+  );
+  assert.match(output, /Factory \+ KIND \(1 node\)\s+2\.40 GB\s+1\.80 GB RSS, 10\.00 GB available/);
+  assert.match(output, /Colima VM overhead\s+250\.0 MB\s+Linux kernel, dockerd \(active\)/);
+  assert.match(output, /\x1b\[1m  Total memory consumption\s+2\.65 GB\s+Factory \+ KIND \+ Colima VM \(active\)\x1b\[0m\n/);
+  assert.match(output, /Colima VM on macOS\s+5\.07 GB\s+resident, incl\. reclaimable cache$/);
+
+  const withOthers = formatReport(
+    report,
+    vmBytes,
+    [
+      { name: "local-lab-control-plane", bytes: 800_000_000 },
+      { name: "registry", bytes: 10_000_000 },
+    ],
+    3_460_000_000,
+  );
+  assert.match(withOthers, /Colima VM overhead\s+250\.0 MB\s+Linux kernel, dockerd \(active\)/);
+  assert.match(
+    withOthers,
+    /\x1b\[1m  Total memory consumption\s+2\.65 GB\s+Factory \+ KIND \+ Colima VM \(active\)\x1b\[0m\n/,
+  );
+  assert.match(withOthers, /Other Colima containers\s+810\.0 MB\s+2 containers, excluded$/);
+  assert.doesNotMatch(withOthers, /local-lab-control-plane/);
+
+  const noVm = formatReport(report);
+  assert.doesNotMatch(noVm, /Colima VM/);
+  assert.match(
+    noVm,
+    /\x1b\[1m  Total memory consumption\s+2\.40 GB\s+Factory \+ KIND \(1 node\)\x1b\[0m$/,
+  );
+});
+
+test("parseProcMeminfo extracts total, available, and active bytes", () => {
+  const meminfo = [
+    "MemTotal:       12220516 kB",
+    "MemFree:         1142232 kB",
+    "MemAvailable:    9602600 kB",
+    "Buffers:         1361564 kB",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseProcMeminfo(meminfo), {
+    total: 12_220_516 * 1024,
+    available: 9_602_600 * 1024,
+    active: (12_220_516 - 9_602_600) * 1024,
+  });
+});
+
+test("parseDockerBytes and parseOtherContainers parse docker stats output", () => {
+  assert.equal(parseDockerBytes("0B"), 0);
+  assert.equal(parseDockerBytes("5.914MiB"), Math.round(5.914 * 1024 ** 2));
+  assert.equal(parseDockerBytes("2.265GiB"), Math.round(2.265 * 1024 ** 3));
+  assert.equal(parseDockerBytes("100MB"), 100_000_000);
+  assert.equal(parseDockerBytes("invalid"), 0);
+
+  const stats = [
+    "opensoftwarefactory-control-plane\t2.265GiB / 11.65GiB",
+    "local-lab-control-plane\t788.1MiB / 11.65GiB",
+    "registry\t5.914MiB / 11.65GiB",
+    "local-lab-worker\t167.1MiB / 11.65GiB",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseOtherContainers(stats, ["opensoftwarefactory-control-plane"]), [
+    { name: "local-lab-control-plane", bytes: Math.round(788.1 * 1024 ** 2) },
+    { name: "local-lab-worker", bytes: Math.round(167.1 * 1024 ** 2) },
+    { name: "registry", bytes: Math.round(5.914 * 1024 ** 2) },
+  ]);
 });
 
 test("vmResidentBytes sums only Virtualization.framework virtual machines", () => {
