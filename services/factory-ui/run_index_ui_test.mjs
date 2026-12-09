@@ -45,6 +45,24 @@ test("refresh loads runs and terminal statuses from sqldb in a single request", 
   assert.equal(index.statuses.has("live-1"), false, "running runs keep live status polling");
 });
 
+test("the Runs badge excludes a missing execution even while SQL lists it as Running", async () => {
+  const badge = app.slice(app.indexOf("const runsState ="), app.indexOf("function showRunsBadge"));
+  const context = {
+    showRunsBadge() {},
+    api: async (_method, path) => {
+      if (path === "/api/sqldb/runs") return { runs: [{ trace_id: "missing", status: "Running" }] };
+      assert.equal(path, "/api/orchestrator/runs/missing");
+      throw new Error("run not found");
+    },
+  };
+  vm.runInNewContext(`${helpers}\n${badge}\nglobalThis.state = runsState;`, context);
+  for (let poll = 0; poll < 2; poll++) {
+    await context.refreshRunsBadge();
+    assert.equal(context.state.loaded, true);
+    assert.equal(context.state.active, 0);
+  }
+});
+
 test("a stale runs response overlapping removal is listed again", async () => {
   const first = deferred();
   let listings = 0;

@@ -1494,9 +1494,10 @@ const runsState = { active: 0, loaded: false };
 async function refreshRunsBadge() {
   try {
     await runIndex.refresh();
-    const candidates = [...runIndex.records.values()].filter((r) => (runIndex.statuses.get(r.trace_id)?.status || r.status) === "Running");
+    const isRunning = (r) => (runIndex.statuses.get(r.trace_id)?.status ?? r.status) === "Running";
+    const candidates = [...runIndex.records.values()].filter(isRunning);
     await pool(candidates, 6, (r) => runIndex.status(r.trace_id, 3000, ""));
-    runsState.active = [...runIndex.records.values()].filter((r) => (runIndex.statuses.get(r.trace_id)?.status || r.status) === "Running").length;
+    runsState.active = [...runIndex.records.values()].filter(isRunning).length;
     runsState.loaded = true;
   } catch { /* Runs shows errors; the badge keeps its last value */ }
   showRunsBadge();
