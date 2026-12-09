@@ -351,10 +351,13 @@ start:
         just cluster-create
         nodes=$(docker ps -aq --filter label=io.x-k8s.kind.cluster={{cluster}})
     fi
-    running=$(docker ps -q --filter label=io.x-k8s.kind.cluster={{cluster}})
     for node in $nodes; do
-        if ! printf '%s\n' "$running" | grep -Fxq "$node"; then docker start "$node" >/dev/null; fi
+        if [ "$(docker inspect -f '{{{{.State.Running}}' "$node")" != "true" ]; then
+            printf "Starting KIND node %s...\n" "$node"
+            docker start "$node" >/dev/null
+        fi
     done
+    printf "Waiting for cluster {{cluster}} to become ready...\n"
     for attempt in $(seq 1 60); do
         if kubectl --context {{context}} --request-timeout=5s get nodes >/dev/null 2>&1; then break; fi
         if [ "$attempt" -eq 60 ]; then
