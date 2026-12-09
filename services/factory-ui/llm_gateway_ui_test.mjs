@@ -364,6 +364,35 @@ test("clicking column headers sorts models accurately with missing values last",
   assert.equal(orderedNames()[0], "Alpha 253B");
 });
 
+const providerError = { message: "upstream HTTP 429: Rate limit exceeded", type: "api_error" };
+for (const [label, response, expected] of [
+  ["HTTP", () => Response.json({ error: providerError }, { status: 429 }), providerError.message],
+  ["stream", () => new Response(`data: ${JSON.stringify({ error: providerError })}\n\n`, {
+    headers: { "Content-Type": "text/event-stream" },
+  }), providerError.message],
+  ["stream without details", () => new Response('data: {"error":{}}\n\n', {
+    headers: { "Content-Type": "text/event-stream" },
+  }), "The provider stopped the reply without giving a reason."],
+]) {
+  test(`model chat explains failure (${label}) and restores the draft`, async () => {
+    const { context, getDialog } = setup();
+    const app = read("app.js");
+    vm.runInNewContext(app.slice(app.indexOf("// Factory services return"), app.indexOf("// loadBlob")), context);
+    context.__test.state.selected = "openrouter";
+    context.__test.openModelChat({ id: "test-model" });
+    context.fetch = async () => response();
+    const body = getDialog().body;
+    const input = body.querySelector(".chat-input");
+    input.value = "hi";
+    const send = findAll(body, (n) => n.tag === "button" && n.children.includes("Send"))[0];
+    await send.props.onclick();
+    const alert = body.querySelector(".chat-error");
+    assert.equal(alert.textContent, `Chat failed: ${expected}`);
+    assert.equal(alert.hidden, false);
+    assert.equal(input.value, "hi");
+  });
+}
+
 test("right-clicking a model opens ephemeral Markdown chat with tok/s, copy, download, and close confirmation", async () => {
   const { context, elements, copied, downloads, getMenu, getDialog } = setup();
   context.api = async (_m, path) => {

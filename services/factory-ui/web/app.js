@@ -179,13 +179,21 @@ async function api(method, path, body, headers = {}) {
   return text ? JSON.parse(text) : {};
 }
 
-// errorMessage extracts {"error": "..."} from a response body, or falls back to its text.
+// Factory services return either a plain error string or a gateway error with a message.
+function errorDetail(error) {
+  if (typeof error === "string") return error.trim();
+  if (typeof error?.message === "string" && error.message.trim()) return error.message.trim();
+  if (typeof error?.code === "string" || typeof error?.code === "number") return `Error code ${error.code}`;
+  return "";
+}
+
 function errorMessage(text, res) {
+  const status = `HTTP ${res.status} ${res.statusText || ""}`.trim();
   try {
     const data = JSON.parse(text);
-    if (data && data.error) return data.error;
+    if (data?.error != null) return errorDetail(data.error) || status;
   } catch { /* not JSON */ }
-  return text.trim() || `${res.status} ${res.statusText}`;
+  return text.trim() || status;
 }
 
 // loadBlob fetches a blobstore object with the metadata the blobstore returns in headers.

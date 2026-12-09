@@ -686,7 +686,7 @@ const LLMGatewayLogic = (() => {
           let terminalError = "";
           const handleEvent = (ev) => {
             if (ev.error) {
-              terminalError = ev.error;
+              terminalError = errorDetail(ev.error) || "The provider stopped the reply without giving a reason.";
               return;
             }
             if (ev.delta) assistantMsg.content += ev.delta;
