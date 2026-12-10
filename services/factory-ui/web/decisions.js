@@ -649,8 +649,6 @@ const DecisionsLogic = {
   }
 
   document.addEventListener("creatorchange", () => { if (state.renderButtons) state.renderButtons(); else { state.shown = ""; renderDetail(); } });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && activeTab === "decisions") refresh(); });
-  window.addEventListener("pageshow", (ev) => { if (ev.persisted && activeTab === "decisions") refresh(); });
 
   tabs.decisions = {
     show(rest) {

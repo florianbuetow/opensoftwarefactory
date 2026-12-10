@@ -612,9 +612,8 @@ test("Approve and Reject stay disabled, with the reason, until the gate's docume
   assert.match(decisions, /loadBlob\(file\.artifact\)\.then\([\s\S]*?\)\.catch\(/);
   // Changing the acting name updates the buttons in place instead of tearing down the detail and re-fetching documents.
   assert.match(decisions, /document\.addEventListener\("creatorchange", \(\) => \{ if \(state\.renderButtons\) state\.renderButtons\(\);/);
-  // Opening or returning to the Decisions tab always checks live state instead of staying sticky.
-  assert.match(decisions, /document\.addEventListener\("visibilitychange", \(\) => \{ if \(!document\.hidden && activeTab === "decisions"\) refresh\(\); \}\);/);
-  assert.match(decisions, /window\.addEventListener\("pageshow", \(ev\) => \{ if \(ev\.persisted && activeTab === "decisions"\) refresh\(\); \}\);/);
+  // Opening the Decisions tab always checks live state instead of staying sticky when the poll timer is already running.
+  assert.match(decisions, /refresh\(\);\s+if \(state\.timer\) return;/);
 });
 
 test("trace listings go through the shared queue on every page, and rows never ask for them", () => {

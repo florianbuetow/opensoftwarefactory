@@ -319,7 +319,7 @@ func newProxy(prefix, target, replace string, logger *slog.Logger) (http.Handler
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if strings.HasPrefix(prefix, "/api/") {
-				resp.Header.Set("Cache-Control", "no-store")
+				resp.Header.Del("Cache-Control")
 			}
 			return nil
 		},

@@ -495,7 +495,7 @@ func pushAllowed(repo *repository) error {
 
 // push makes git-helper push the work branch.
 func (s *service) push(ctx context.Context, p *devPod, repo *repository) (any, error) {
-	req := map[string]any{"branch": p.WorkBranch}
+	req := map[string]any{"branch": p.WorkBranch, "url": repo.URL}
 	var opToken string
 	if repo.GitHubInstallationID != nil {
 		var tokErr error

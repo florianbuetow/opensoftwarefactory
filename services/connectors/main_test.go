@@ -867,6 +867,9 @@ func TestPlainRepositoryPushAndPullRequestRecord(t *testing.T) {
 	if !ok || as[map[string]any](t, result)["pushed"] != true || w.pod.count("push:agent/payment-date") != 1 {
 		t.Fatalf("ok %v: %v %s", ok, result, msg)
 	}
+	if gotURL := w.pod.bodies["/push"]["url"]; gotURL != "http://git-host:8080/claims-build.git" {
+		t.Fatalf("push url = %v, want %q", gotURL, "http://git-host:8080/claims-build.git")
+	}
 	mustContain(t, w.blobs.get("runs/run-1/pull-request.json"), `"pushed": true`)
 
 	if ok, _, msg = git("create_pull_request", map[string]any{"title": "Again", "body": ""}); ok || !strings.Contains(msg, "already has a pull request") {
