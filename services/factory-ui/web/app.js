@@ -1494,12 +1494,21 @@ const runsState = { active: 0, loaded: false };
 async function refreshRunsBadge() {
   try {
     await runIndex.refresh();
-    const isRunning = (r) => (runIndex.statuses.get(r.trace_id)?.status ?? r.status) === "Running";
-    const candidates = [...runIndex.records.values()].filter(isRunning);
-    await pool(candidates, 6, (r) => runIndex.status(r.trace_id, 3000, ""));
-    runsState.active = [...runIndex.records.values()].filter(isRunning).length;
-    runsState.loaded = true;
-  } catch { /* Runs shows errors; the badge keeps its last value */ }
+    const candidates = [...runIndex.records.values()].filter((r) => r.status === "Running");
+    const statuses = await pool(candidates, 6, async ({ trace_id }) => {
+      try {
+        const run = await api("GET", `/api/orchestrator/runs/${trace_id}`);
+        return run.status;
+      } catch (error) {
+        return error.status === 404 ? "Gone" : null;
+      }
+    });
+    runsState.loaded = statuses.every(Boolean);
+    runsState.active = runsState.loaded ? statuses.filter((status) => status === "Running").length : 0;
+  } catch {
+    runsState.loaded = false;
+    runsState.active = 0;
+  }
   showRunsBadge();
 }
 

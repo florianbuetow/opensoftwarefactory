@@ -157,6 +157,8 @@ cluster-clear:
         "temporal blobstore orchestrator agent-registry policy-registry skill-registry openobserve sqldb jetstream evaluation telemetry-collector llm-gateway connectors mcp-gateway" \
         "$paths" \
         "/var/lib/opensoftwarefactory/temporal /var/lib/opensoftwarefactory/jetstream /var/lib/opensoftwarefactory/sqldb /var/lib/opensoftwarefactory/evaluation /var/lib/opensoftwarefactory/log-collector /var/lib/opensoftwarefactory/trace-collector"
+    kubectl --context {{context}} --namespace {{namespace}} rollout restart daemonset/log-collector
+    kubectl --context {{context}} --namespace {{namespace}} rollout status daemonset/log-collector --timeout=300s
     printf "\033[0;32m✓ Run data cleared; configuration kept and backed up\033[0m\n"
     echo ""
 

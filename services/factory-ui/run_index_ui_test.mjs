@@ -45,21 +45,35 @@ test("refresh loads runs and terminal statuses from sqldb in a single request", 
   assert.equal(index.statuses.has("live-1"), false, "running runs keep live status polling");
 });
 
-test("the Runs badge excludes a missing execution even while SQL lists it as Running", async () => {
+function badgeSetup(api) {
   const badge = app.slice(app.indexOf("const runsState ="), app.indexOf("function showRunsBadge"));
-  const context = {
-    showRunsBadge() {},
-    api: async (_method, path) => {
-      if (path === "/api/sqldb/runs") return { runs: [{ trace_id: "missing", status: "Running" }] };
-      assert.equal(path, "/api/orchestrator/runs/missing");
-      throw new Error("run not found");
-    },
-  };
+  const context = { api, showRunsBadge() {} };
   vm.runInNewContext(`${helpers}\n${badge}\nglobalThis.state = runsState;`, context);
-  for (let poll = 0; poll < 2; poll++) {
+  return context;
+}
+
+test("the Runs badge publishes only a complete fresh count and recovers after failure", async () => {
+  let phase;
+  const context = badgeSetup(async (_method, path) => {
+    if (path === "/api/sqldb/runs") {
+      if (phase === "index failure") throw new Error("index unavailable");
+      return { runs: ["live", "live", "missing"].map(trace_id => ({ trace_id, status: "Running" })) };
+    }
+    if (path.endsWith("/missing")) {
+      if (phase === "status failure") throw Object.assign(new Error("upstream not found"), { status: 502 });
+      throw Object.assign(new Error("run not found"), { status: 404 });
+    }
+    assert.equal(path, "/api/orchestrator/runs/live");
+    // A workflow waiting at a human gate is still Running in the orchestrator.
+    return { status: phase === "finished" ? "Completed" : "Running" };
+  });
+  for (const [step, loaded, active] of [
+    ["running", true, 1], ["index failure", false, 0], ["waiting", true, 1],
+    ["status failure", false, 0], ["waiting", true, 1], ["finished", true, 0],
+  ]) {
+    phase = step;
     await context.refreshRunsBadge();
-    assert.equal(context.state.loaded, true);
-    assert.equal(context.state.active, 0);
+    assert.deepEqual({ ...context.state }, { loaded, active }, phase);
   }
 });
 

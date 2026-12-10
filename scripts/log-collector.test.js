@@ -72,3 +72,10 @@ test("project lifecycle waits for the collector without deleting it on stop", ()
   assert.doesNotMatch(justfile, /delete daemonset log-collector/);
   assert.match(justfile, /docker stop --time 60 \$nodes/);
 });
+
+test("cluster-clear restarts the log-collector daemonset after clearing its buffer directory", () => {
+  const clear = justfile.slice(justfile.indexOf("cluster-clear:"), justfile.indexOf("# Delete OpenObserve telemetry data"));
+  assert.match(clear, /\/var\/lib\/opensoftwarefactory\/log-collector/);
+  assert.match(clear, /rollout restart daemonset\/log-collector/);
+  assert.match(clear, /rollout status daemonset\/log-collector/);
+});
