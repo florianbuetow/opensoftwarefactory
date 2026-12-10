@@ -505,6 +505,7 @@ const RunsLogic = (() => {
         if (state.selected === r.trace_id) state.selected = neighbour?.trace_id || "";
       }
       setSaveState(runs.length === 1 ? "Removed" : `Removed ${runs.length} runs`);
+      if (typeof refreshRunsBadge === "function") refreshRunsBadge();
     } catch (e) {
       setStatus(`Not removed: ${e.message}`, "error");
     }
@@ -676,6 +677,7 @@ const RunsLogic = (() => {
       await api("POST", `/api/orchestrator/runs/${encodeURIComponent(trace)}/shutdown`, { mode });
       setSaveState(mode === "forced" ? "Force stop sent" : "Stop requested");
       refresh();
+      if (typeof refreshRunsBadge === "function") setTimeout(refreshRunsBadge, 2000);
     } catch (e) {
       setStatus(`Stop failed: ${e.message}`, "error");
     }

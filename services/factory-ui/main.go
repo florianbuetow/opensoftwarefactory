@@ -288,7 +288,12 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 		}
 		static.ServeHTTP(w, r)
 	}))
-	return mux, nil
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		mux.ServeHTTP(w, r)
+	}), nil
 }
 
 // newProxy forwards requests under prefix to target, replacing prefix with
@@ -311,6 +316,12 @@ func newProxy(prefix, target, replace string, logger *slog.Logger) (http.Handler
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = ""
 			pr.SetXForwarded()
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if strings.HasPrefix(prefix, "/api/") {
+				resp.Header.Set("Cache-Control", "no-store")
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			logger.Error("proxy request failed", "path", r.URL.Path, "error", err)

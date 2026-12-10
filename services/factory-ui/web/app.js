@@ -164,7 +164,7 @@ function runStateWord(status, waiting) {
 }
 // api calls a backend through the factory UI's proxy and returns the parsed JSON body.
 async function api(method, path, body, headers = {}) {
-  const init = { method, headers: { ...headers } };
+  const init = { method, cache: "no-store", headers: { ...headers } };
   if (body !== undefined) {
     init.headers["Content-Type"] = typeof body === "string" ? "text/plain" : "application/json";
     init.body = typeof body === "string" ? body : JSON.stringify(body);
@@ -198,7 +198,7 @@ function errorMessage(text, res) {
 
 // loadBlob fetches a blobstore object with the metadata the blobstore returns in headers.
 async function loadBlob(id) {
-  const res = await fetch(`/api/blobs/blobs/${id}`);
+  const res = await fetch(`/api/blobs/blobs/${id}`, { cache: "no-store" });
   const text = await res.text();
   if (!res.ok) throw new Error(errorMessage(text, res));
   return {
@@ -1424,7 +1424,10 @@ async function refreshDecisions() {
   try {
     decisionsState.pending = (await api("GET", "/api/orchestrator/decisions")).decisions || [];
     decisionsState.loaded = true;
-  } catch { /* the Decisions page shows errors; the badge keeps its last value */ }
+  } catch {
+    decisionsState.pending = [];
+    decisionsState.loaded = false;
+  }
   showDecisionsBadge();
 }
 
@@ -1447,7 +1450,11 @@ async function refreshSessions() {
     sessionsState.pending = (await api("GET", "/api/orchestrator/sessions")).sessions || [];
     sessionsState.loaded = true;
     sessionsState.error = "";
-  } catch (e) { sessionsState.error = e.message; /* the Sessions page shows it; the badge keeps its last value */ }
+  } catch (e) {
+    sessionsState.pending = [];
+    sessionsState.loaded = false;
+    sessionsState.error = e.message;
+  }
   showSessionsBadge();
 }
 
@@ -1472,7 +1479,12 @@ async function refreshChats() {
     chatsState.unreadTotal = Number(res.unread_total) || 0;
     chatsState.loaded = true;
     chatsState.error = "";
-  } catch (e) { chatsState.error = e.message; }
+  } catch (e) {
+    chatsState.chats = [];
+    chatsState.unreadTotal = 0;
+    chatsState.loaded = false;
+    chatsState.error = e.message;
+  }
   showChatsBadge();
 }
 
@@ -1521,13 +1533,18 @@ function showRunsBadge() {
 
 // Active dev pods, polled with the gates for the Factory menu badge.
 const devPodsState = { pods: [], loaded: false };
+const ACTIVE_DEVPOD_PHASES = new Set(["Creating", "Pending", "Running"]);
 
 async function refreshDevPods() {
   try {
     const answer = await api("GET", "/api/connectors/devpods");
-    devPodsState.pods = (Array.isArray(answer) ? answer : Array.isArray(answer?.devpods) ? answer.devpods : []).filter((p) => p?.id && p.phase !== "Missing");
+    const list = Array.isArray(answer) ? answer : Array.isArray(answer?.devpods) ? answer.devpods : [];
+    devPodsState.pods = list.filter((p) => p?.id && ACTIVE_DEVPOD_PHASES.has(p.phase));
     devPodsState.loaded = true;
-  } catch { /* Dev Pods shows errors; the badge keeps its last value */ }
+  } catch {
+    devPodsState.pods = [];
+    devPodsState.loaded = false;
+  }
   showDevPodsBadge();
 }
 
@@ -1583,7 +1600,11 @@ async function refreshClusterHealth() {
     clusterHealth.services = serviceStates((await api("GET", "/api/cluster/deployments")).items);
     clusterHealth.loaded = true;
     clusterHealth.error = "";
-  } catch (e) { clusterHealth.error = e.message; /* Cluster shows the error */ }
+  } catch (e) {
+    clusterHealth.services = [];
+    clusterHealth.loaded = false;
+    clusterHealth.error = e.message;
+  }
   document.dispatchEvent(new Event("clusterchange"));
 }
 
@@ -2061,12 +2082,14 @@ function startApp() {
   try { $("creator").value = localStorage.getItem(CREATOR_KEY) || ""; } catch { /* storage unavailable */ }
   const fitCreator = () => fitWidth($("creator"));
   fitCreator();
-  $("creator").addEventListener("input", () => {
+  const onCreatorChange = () => {
     fitCreator();
     try { localStorage.setItem(CREATOR_KEY, creator()); } catch { /* storage unavailable */ }
     document.dispatchEvent(new Event("creatorchange"));
     updateNameWarning();
-  });
+  };
+  $("creator").addEventListener("input", onCreatorChange);
+  $("creator").addEventListener("change", onCreatorChange);
   setupPanels();
   // A page's menu item returns to where that page was left (within the session); on the page
   // itself it opens the page plainly.
@@ -2088,8 +2111,17 @@ function startApp() {
     inFlight.add(fn);
     Promise.resolve(fn()).finally(() => inFlight.delete(fn));
   };
-  for (const fn of pollers) runPoller(fn);
-  setInterval(() => { if (!document.hidden) for (const fn of pollers) runPoller(fn); }, 10000);
+  const refreshAll = () => { for (const fn of pollers) runPoller(fn); };
+  refreshAll();
+  setInterval(() => { if (!document.hidden) refreshAll(); }, 10000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshAll(); });
+  window.addEventListener("pageshow", (ev) => {
+    if (ev.persisted) {
+      refreshAll();
+      route();
+    }
+  });
+  window.addEventListener("online", refreshAll);
 }
 
 window.addEventListener("DOMContentLoaded", startApp);

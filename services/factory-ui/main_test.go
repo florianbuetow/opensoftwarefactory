@@ -137,6 +137,9 @@ func TestProxyRewritesPaths(t *testing.T) {
 		if resp.header.Get("Mcp-Session-Id") != "upstream-session" {
 			t.Fatal("UI proxy dropped upstream session header")
 		}
+		if strings.HasPrefix(c.path, "/api/") && resp.header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s %s: Cache-Control = %q, want %q", c.method, c.path, resp.header.Get("Cache-Control"), "no-store")
+		}
 		if resp.status != http.StatusCreated {
 			t.Fatalf("%s %s: status %d", c.method, c.path, resp.status)
 		}

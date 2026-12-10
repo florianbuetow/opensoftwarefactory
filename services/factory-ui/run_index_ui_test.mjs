@@ -77,6 +77,92 @@ test("the Runs badge publishes only a complete fresh count and recovers after fa
   }
 });
 
+test("decisions, sessions, dev pods, and cluster health reset stale badge state on failure and count only active pods", async () => {
+  const slice = app.slice(app.indexOf("// Pending gates"), app.indexOf("// runWorkflow loads"));
+  const clusterSlice = app.slice(app.indexOf("async function refreshClusterHealth"), app.indexOf("// A run waits"));
+  const badges = {
+    "decisions-badge": { textContent: "", hidden: true, title: "" },
+    "sessions-badge": { textContent: "", hidden: true, title: "" },
+    "chats-badge": { textContent: "", hidden: true, title: "" },
+    "runs-badge": { textContent: "", hidden: true, title: "" },
+    "devpods-badge": { textContent: "", hidden: true, title: "" },
+  };
+  let fail = false;
+  const context = {
+    $: (id) => badges[id] || null,
+    updateNavCounts() {},
+    fitMenu() {},
+    setNavCount(badge, name) {
+      const n = name === "devpods" ? context.devPodsState.pods.length : 0;
+      badge.textContent = n ? String(n) : "";
+      badge.hidden = !n;
+    },
+    document: { dispatchEvent() {} },
+    Event: class { constructor(type) { this.type = type; } },
+    api: async (_method, path) => {
+      if (fail) throw new Error("backend unavailable");
+      if (path === "/api/orchestrator/decisions") return { decisions: [{ workflow_id: "w1", step: "review" }] };
+      if (path === "/api/orchestrator/sessions") return { sessions: [{ session: "user-sessions/t1/s" }] };
+      if (path === "/api/connectors/devpods") {
+        return [
+          { id: "p-run", phase: "Running" },
+          { id: "p-pend", phase: "Pending" },
+          { id: "p-create", phase: "Creating" },
+          { id: "p-miss", phase: "Missing" },
+          { id: "p-unk", phase: "Unknown" },
+          { id: "p-fail", phase: "Failed" },
+          { id: "p-done", phase: "Succeeded" },
+          { id: "p-term", phase: "Terminating" },
+        ];
+      }
+      if (path === "/api/cluster/deployments") return { items: [{ metadata: { name: "orchestrator" }, spec: { replicas: 1 }, status: { readyReplicas: 1 } }] };
+      return {};
+    },
+  };
+  vm.runInNewContext(`${helpers}\n${slice}\n${clusterSlice}\nglobalThis.out = { decisionsState, sessionsState, devPodsState, clusterHealth, refreshDecisions, refreshSessions, refreshDevPods, refreshClusterHealth };`, context);
+  context.devPodsState = context.out.devPodsState;
+
+  await context.out.refreshDecisions();
+  await context.out.refreshSessions();
+  await context.out.refreshDevPods();
+  await context.out.refreshClusterHealth();
+  assert.equal(context.out.decisionsState.pending.length, 1);
+  assert.equal(badges["decisions-badge"].hidden, false);
+  assert.equal(context.out.sessionsState.pending.length, 1);
+  assert.equal(badges["sessions-badge"].hidden, false);
+  assert.deepEqual(Array.from(context.out.devPodsState.pods, (p) => p.id), ["p-run", "p-pend", "p-create"]);
+  assert.equal(badges["devpods-badge"].textContent, "3");
+  assert.equal(context.out.clusterHealth.services.length, 1);
+
+  fail = true;
+  await context.out.refreshDecisions();
+  await context.out.refreshSessions();
+  await context.out.refreshDevPods();
+  await context.out.refreshClusterHealth();
+  assert.equal(context.out.decisionsState.loaded, false);
+  assert.equal(context.out.decisionsState.pending.length, 0);
+  assert.equal(badges["decisions-badge"].hidden, true);
+  assert.equal(context.out.sessionsState.loaded, false);
+  assert.equal(context.out.sessionsState.pending.length, 0);
+  assert.equal(badges["sessions-badge"].hidden, true);
+  assert.equal(context.out.devPodsState.loaded, false);
+  assert.equal(context.out.devPodsState.pods.length, 0);
+  assert.equal(badges["devpods-badge"].hidden, true);
+  assert.equal(context.out.clusterHealth.loaded, false);
+  assert.equal(context.out.clusterHealth.services.length, 0);
+});
+
+test("api and loadBlob disable browser caching and startApp refreshes state on tab return and pageshow", () => {
+  const apiSrc = app.slice(app.indexOf("async function api("), app.indexOf("// Factory services return"));
+  const blobSrc = app.slice(app.indexOf("async function loadBlob("), app.indexOf("// downloadBlob saves"));
+  const startSrc = app.slice(app.indexOf("function startApp()"));
+  assert.match(apiSrc, /cache:\s*"no-store"/);
+  assert.match(blobSrc, /cache:\s*"no-store"/);
+  assert.match(startSrc, /addEventListener\("visibilitychange"/);
+  assert.match(startSrc, /addEventListener\("pageshow"/);
+  assert.match(startSrc, /addEventListener\("online"/);
+});
+
 test("a stale runs response overlapping removal is listed again", async () => {
   const first = deferred();
   let listings = 0;

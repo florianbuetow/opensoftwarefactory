@@ -52,6 +52,17 @@ test("refreshChats updates chatsState unreadTotal cleanly", async () => {
   assert.equal(context.__chats.chatsState.unreadTotal, 0);
   assert.equal(badge.hidden, true);
   assert.equal(badge.textContent, "");
+
+  chatsResponse = { unread_total: 2, chats: [{ team: "teams/t1/s", unread: 2 }] };
+  await context.__chats.refreshChats();
+  assert.equal(context.__chats.chatsState.unreadTotal, 2);
+  context.api = async () => { throw new Error("orchestrator unavailable"); };
+  await context.__chats.refreshChats();
+  assert.equal(context.__chats.chatsState.loaded, false);
+  assert.equal(context.__chats.chatsState.unreadTotal, 0);
+  assert.equal(context.__chats.chatsState.chats.length, 0);
+  assert.equal(badge.hidden, true);
+  assert.equal(badge.textContent, "");
 });
 
 test("chats.js and teams.js expose Stop and Force stop buttons calling step shutdown", () => {

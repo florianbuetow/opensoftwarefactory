@@ -606,6 +606,15 @@ test("Approve and Reject stay disabled, with the reason, until the gate's docume
   assert.match(decisions, /box\.loaded = Promise\.all\(loads\);/);
   assert.match(decisions, /return Promise\.all\(documents\.map\(\(d\) => d\.loaded\)\);/);
   assert.match(decisions, /blocks\.loaded\.then\(\(\) => \{ if \(state\.blocks === blocks\) \{ state\.ready = c\.id; renderButtons\(\); \} \}\);/);
+  // Document rendering errors are caught so blocks.loaded still settles and never leaves Approve/Reject stuck disabled.
+  assert.match(decisions, /loadBlob\(`runs\/\$\{c\.trace\}\/input`\)\.then\([\s\S]*?\)\.catch\(/);
+  assert.match(decisions, /loadBlob\(artifact\)\.then\([\s\S]*?\)\.catch\(/);
+  assert.match(decisions, /loadBlob\(file\.artifact\)\.then\([\s\S]*?\)\.catch\(/);
+  // Changing the acting name updates the buttons in place instead of tearing down the detail and re-fetching documents.
+  assert.match(decisions, /document\.addEventListener\("creatorchange", \(\) => \{ if \(state\.renderButtons\) state\.renderButtons\(\);/);
+  // Opening or returning to the Decisions tab always checks live state instead of staying sticky.
+  assert.match(decisions, /document\.addEventListener\("visibilitychange", \(\) => \{ if \(!document\.hidden && activeTab === "decisions"\) refresh\(\); \}\);/);
+  assert.match(decisions, /window\.addEventListener\("pageshow", \(ev\) => \{ if \(ev\.persisted && activeTab === "decisions"\) refresh\(\); \}\);/);
 });
 
 test("trace listings go through the shared queue on every page, and rows never ask for them", () => {

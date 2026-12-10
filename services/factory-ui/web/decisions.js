@@ -280,7 +280,7 @@ const DecisionsLogic = {
       return view;
     };
     const input = block("Input", null);
-    loads.push(loadBlob(`runs/${c.trace}/input`).then((b) => { input.setText(b.text.trim()); }, (e) => { input.setText(`Cannot load the run input: ${e.message}`); }));
+    loads.push(loadBlob(`runs/${c.trace}/input`).then((b) => { input.setText(b.text.trim()); }).catch((e) => { input.setText(`Cannot load the run input: ${e.message}`); }));
     for (const { source, artifact, round, repeated } of DecisionsLogic.inputDocs(c.inputs)) {
       const link = h("a", { href: `#artifacts?trace=${encodeURIComponent(c.trace)}&object=${encodeURIComponent(artifact)}` }, "View output");
       const out = block(repeated ? `${titleCase(source)} · round ${round}` : titleCase(source), link);
@@ -293,7 +293,7 @@ const DecisionsLogic = {
         const documents = result.files.map((f) => teamDocument(c, f));
         out.body.after(...documents.flatMap((d) => d.nodes));
         return Promise.all(documents.map((d) => d.loaded));
-      }, (e) => { out.setText(`Cannot load: ${e.message}`); }));
+      }).catch((e) => { out.setText(`Cannot load: ${e.message}`); }));
     }
     box.loaded = Promise.all(loads);
     return box;
@@ -322,7 +322,7 @@ const DecisionsLogic = {
     const body = code ? h("pre", { className: "file-block code source" }) : view.body;
     const show = (text) => { if (code) body.textContent = text; else view.setText(text); };
     const href = memoryObjectHash(file.artifact, c.trace);
-    const loaded = loadBlob(file.artifact).then((b) => show(code ? b.text : b.text.trim()), (e) => show(`Cannot load ${file.name}: ${e.message}`));
+    const loaded = loadBlob(file.artifact).then((b) => show(code ? b.text : b.text.trim())).catch((e) => show(`Cannot load ${file.name}: ${e.message}`));
     return { loaded, nodes: [h("div", { className: "file-head team-document" }, h("h3", { className: "section-title", dataset: { full: file.name } }, file.name),
       href ? h("a", { href }, "View file") : null, view?.toggle), body] };
   }
@@ -356,10 +356,11 @@ const DecisionsLogic = {
 
   function renderDetail() {
     const c = find(state.selected);
-    if (!c) { detail.replaceChildren(); state.shown = ""; return; }
+    if (!c) { detail.replaceChildren(); state.shown = ""; state.renderButtons = null; return; }
     if (state.shown === c.id) { fillTime(c); return; } // keep a comment being typed
     state.shown = c.id;
     state.ready = "";
+    state.renderButtons = null;
     const blocks = state.blocks = inputBlocks(c);
     state.timeSlot = h("span", { style: "display: contents" });
     // The gate gets its own line under the question, so the status line stays short, as on Runs.
@@ -403,6 +404,7 @@ const DecisionsLogic = {
           fail.title = blocked || "Fails this gate and ends the run";
         }
       };
+      state.renderButtons = renderButtons;
       comment.addEventListener("input", renderButtons);
       renderButtons();
       blocks.loaded.then(() => { if (state.blocks === blocks) { state.ready = c.id; renderButtons(); } });
@@ -501,6 +503,8 @@ const DecisionsLogic = {
       decisionsState.pending = decisionsState.pending.filter((d) => !(d.workflow_id === c.d.workflow_id && d.step === c.d.step));
       showDecisionsBadge();
       setTimeout(refreshDecisions, 2000);
+      if (typeof refreshRunsBadge === "function") setTimeout(refreshRunsBadge, 2000);
+      if (typeof refreshDevPods === "function") setTimeout(refreshDevPods, 2000);
       // The decision is listed at once as its own record, from what was submitted, and the
       // selection goes to it (never to another gate); the stored record replaces it once written.
       const ids = DecisionsLogic.recordIds(c.d.artifact || `runs/${c.trace}/${c.step}`, c.d.round, decision, returns(c));
@@ -571,6 +575,9 @@ const DecisionsLogic = {
       const data = await api("GET", API);
       state.banner = "";
       state.loaded.pending = true;
+      decisionsState.pending = data.decisions || [];
+      decisionsState.loaded = true;
+      showDecisionsBadge();
       const live = new Set(data.decisions.map(pendingId));
       for (const [id, c] of [...pending]) if (!live.has(id) && !deciding.has(roundKey(c.d))) pending.delete(id);
       for (const d of data.decisions) {
@@ -583,6 +590,9 @@ const DecisionsLogic = {
       }
     } catch (e) {
       state.banner = `Cannot load decisions: ${e.message}`;
+      decisionsState.pending = [];
+      decisionsState.loaded = false;
+      showDecisionsBadge();
     }
     renderAll();
   }
@@ -638,7 +648,9 @@ const DecisionsLogic = {
     } finally { state.scanning = false; }
   }
 
-  document.addEventListener("creatorchange", () => { state.shown = ""; renderDetail(); });
+  document.addEventListener("creatorchange", () => { if (state.renderButtons) state.renderButtons(); else { state.shown = ""; renderDetail(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && activeTab === "decisions") refresh(); });
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted && activeTab === "decisions") refresh(); });
 
   tabs.decisions = {
     show(rest) {
@@ -646,12 +658,13 @@ const DecisionsLogic = {
       state.filter = new URLSearchParams(query).get("workflow") || "";
       // What the hash names is shown, or nothing: never another item in its place.
       Object.assign(state, DecisionsLogic.opened(decodeURIComponent(path.replace(/^\/+/, ""))));
+      if (state.shown && state.ready !== state.shown) state.shown = "";
       renderAll();
       // A linked decision is read by its own name, not found by listing every run.
       const linked = state.selected;
       if (linked.startsWith("d:") && !past.has(linked)) loadRecord(linked.slice(2)).then((found) => { if (found && state.selected === linked) renderAll(); });
-      if (state.timer) return;
       refresh();
+      if (state.timer) return;
       loadPast();
       // No redraw while a right-click menu is open, so its outlined row stays.
       state.timer = setInterval(() => { if (menu.hidden) refresh(); }, POLL_MS);
@@ -661,6 +674,11 @@ const DecisionsLogic = {
       clearInterval(state.timer);
       clearInterval(state.pastTimer);
       state.timer = state.pastTimer = null;
+      if (state.shown && state.ready !== state.shown) {
+        state.shown = "";
+        state.blocks = null;
+        state.renderButtons = null;
+      }
     },
   };
 })();
