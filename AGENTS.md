@@ -11,13 +11,13 @@ Read [INTENT.md](INTENT.md) and [CONSTITUTION.md](CONSTITUTION.md) before any wo
 
 ## 1. Think Before Coding
 
-**Don't assume. Don't hide confusion. Surface tradeoffs.**
+**Pick sensible defaults. Surface tradeoffs inline. Only stop for real blockers.**
 
 Before implementing:
 - State your assumptions explicitly. When there is a clear conflict with [INTENT.md](INTENT.md) or [CONSTITUTION.md](CONSTITUTION.md), stop and ask.
-- If multiple interpretations exist, present them - don't pick silently.
+- If multiple interpretations exist for a reversible choice, pick the simplest one that fits [INTENT.md](INTENT.md) and [CONSTITUTION.md](CONSTITUTION.md) and note the choice in your response.
 - If a simpler approach exists, say so. Push back when warranted.
-- If something is unclear, stop. Name what's confusing. Ask.
+- Stop and ask only when an action is irreversible/destructive or a required input cannot be inferred from the codebase.
 
 ## 2. Simplicity First
 
@@ -67,4 +67,4 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 ---
 
-**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
+**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and autonomous execution without unnecessary back-and-forth.
