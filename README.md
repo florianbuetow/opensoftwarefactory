@@ -133,9 +133,9 @@ Jan          1337
 
 ## Contributing
 
-We don't accept code changes. We accept natural language requests for changes that specify behaviors, functionality and features. A request may contain suggestions on how to implement them.
+Contributions are welcome! Rather than submitting code changes, we encourage you to contribute by opening a [GitHub issue](https://github.com/florianbuetow/opensoftwarefactory/issues) with a feature request written as a behavioral specification — describing the behavior, functionality, or feature you want (implementation suggestions are welcome, too).
 
-All code changes are performed by the repository maintainers after reviewing your feature request.
+Reviewing AI-generated code is a bottleneck. Working from specifications instead lets us generate the code ourselves using our own trusted process, and puts you in a position to think at the product level instead of the code level.
 
 ## License
 

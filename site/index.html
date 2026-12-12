@@ -718,7 +718,7 @@ agy -i "just start fails, find out why and fix it"</pre>
       <details><summary>Can an agent publish code without me?</summary><p>That is your call per repository. Agents work on sandboxed clones in dev pods, on dedicated work branches. You control read and write credentials for each repository and can require a human approval before anything is published.</p></details>
       <details><summary>Can I reproduce an old run after changing an agent?</summary><p>Yes. Saving never overwrites, and each workflow step pins an exact version, so an old run re-runs with its original input and the versions it used. That gives you a baseline to compare a change against.</p></details>
       <details><summary>Can I use it at work?</summary><p>The code is under the <a href="https://polyformproject.org/licenses/noncommercial/1.0.0">PolyForm Noncommercial License 1.0.0</a>, which allows noncommercial use only. Read the license for what that covers.</p></details>
-      <details><summary>Can I contribute code?</summary><p>No. Describe the behavior or feature you want in a <a href="https://github.com/florianbuetow/opensoftwarefactory/issues">GitHub issue</a>; the maintainers make all code changes. See <a href="#contribute">How to contribute</a>.</p></details>
+      <details><summary>Can I contribute code?</summary><p>Instead of code submissions, we invite you to contribute by opening a <a href="https://github.com/florianbuetow/opensoftwarefactory/issues">GitHub issue</a> with a feature request written as a behavioral specification. Reviewing AI-generated code is a bottleneck; working from specifications lets us generate the code ourselves using our own trusted process and lets you think at the product level instead of the code level. See <a href="#contribute">How to contribute</a>.</p></details>
       <details><summary>Where is the documentation?</summary><p>In the repository: the <a href="https://github.com/florianbuetow/opensoftwarefactory#readme">README</a> for setup, <a href="https://github.com/florianbuetow/opensoftwarefactory/blob/main/INTENT.md">INTENT.md</a> for scope, and <a href="https://github.com/florianbuetow/opensoftwarefactory/blob/main/CONSTITUTION.md">CONSTITUTION.md</a> for the design rules the factory never breaks.</p></details>
     </div>
   </section>
@@ -738,11 +738,12 @@ agy -i "just start fails, find out why and fix it"</pre>
   <section class="topic t10" id="contribute">
     <div>
       <h2>How to contribute</h2>
-      <p>We don't accept code changes. We accept natural-language requests for changes that specify behaviors, functionality, and features.</p>
+      <p>We would love your ideas. Because reviewing AI-generated code is a bottleneck, we invite you to contribute through behavioral specifications instead of code changes.</p>
     </div>
     <ul>
-      <li>Describe the behavior, functionality, or feature you want - a request may include implementation suggestions.</li>
-      <li>The repository maintainers make all code changes after reviewing your request.</li>
+      <li><strong>Share a specification:</strong> Open a <a href="https://github.com/florianbuetow/opensoftwarefactory/issues">GitHub issue</a> describing the behavior, functionality, or feature you want (implementation suggestions are welcome, too).</li>
+      <li><strong>Our trusted process:</strong> Working from your specification lets us generate and verify the code ourselves using our own trusted process.</li>
+      <li><strong>Think at the product level:</strong> You can focus on what the factory should do and why, rather than wrestling with code-level details.</li>
     </ul>
   </section>
 </main>
