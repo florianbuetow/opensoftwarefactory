@@ -79,14 +79,14 @@ func (s *Service) compilePrompt(ctx context.Context, prompt string) (string, []r
 		for i := range parts {
 			parts[i] = url.PathEscape(parts[i])
 		}
-		endpoint := strings.TrimRight(s.PolicyRegistryURL, "/") + "/policies/" + strings.Join(parts, "/") + "/latest"
+		endpoint := strings.TrimRight(s.ToolGatewayURL, "/") + "/internal/runtime/policy/" + strings.Join(parts, "/")
 		fetchCtx, cancel := context.WithTimeout(ctx, s.Settings.PolicyFetchTimeout)
 		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, endpoint, http.NoBody)
 		if err != nil {
 			cancel()
 			return "", nil, fmt.Errorf("compiling agent: required policy %q: %w", token.id, err)
 		}
-		setCorrelationHeaders(req)
+		setAssignment(req)
 		resp, err := s.HTTP.Do(req)
 		if err != nil {
 			cancel()

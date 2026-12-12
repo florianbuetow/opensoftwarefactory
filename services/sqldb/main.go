@@ -174,12 +174,70 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/runs/{trace_id}", s.deleteRun)
 	mux.HandleFunc("PUT /api/measurements/{id}", s.putMeasurement)
 	mux.HandleFunc("GET /api/measurements", s.listMeasurements)
+	mux.HandleFunc("GET /api/run-measurements/{trace_id}", s.getRunMeasurements)
+	mux.HandleFunc("PUT /api/evaluation-sets/{id}", s.putEvaluationSet)
+	mux.HandleFunc("DELETE /api/evaluation-sets/{id}", s.deleteEvaluationSet)
+	mux.HandleFunc("GET /api/run-retention/{trace_id}", s.getRunRetention)
 	mux.HandleFunc("PUT /api/costs/{usage_id}", s.putCost)
 	mux.HandleFunc("PUT /api/conversions", s.putConversion)
 	mux.HandleFunc("DELETE /api/conversions", s.deleteConversion)
 	mux.HandleFunc("GET /api/series", s.getSeries)
+	mux.HandleFunc("PUT /api/config-references", s.putConfigReferences)
+	mux.HandleFunc("GET /api/config-dependents", s.getConfigDependents)
+	mux.HandleFunc("GET /api/config-dependencies", s.getConfigDependencies)
+	mux.HandleFunc("PUT /api/config-versions", s.putConfigVersion)
+	mux.HandleFunc("GET /api/config-versions", s.getConfigVersions)
+	mux.HandleFunc("DELETE /api/config-versions", s.deleteConfigVersion)
+	mux.HandleFunc("GET /api/config-entries", s.getConfigEntries)
+	mux.HandleFunc("GET /api/config-version-head", s.getConfigVersionHead)
+	mux.HandleFunc("GET /api/config-version-state", s.getConfigVersionState)
+	mux.HandleFunc("GET /api/config-reference-migration/runs", s.listConfigReferenceMigrationRuns)
+	mux.HandleFunc("POST /api/config-retirements/prepare", s.prepareConfigRetirement)
+	mux.HandleFunc("POST /api/config-retirements/commit", s.commitConfigRetirement)
+	mux.HandleFunc("POST /api/config-retirements/abort", s.abortConfigRetirement)
 	mux.HandleFunc("POST /api/backfill", s.handleBackfill)
 	return mux
+}
+
+func (s *service) listConfigReferenceMigrationRuns(w http.ResponseWriter, r *http.Request) {
+	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+	limit := s.config.Runs.DefaultLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > s.config.Runs.MaxLimit {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("limit must be between 1 and %d", s.config.Runs.MaxLimit))
+			return
+		}
+		limit = parsed
+	}
+	rows, err := s.db.QueryContext(r.Context(), `SELECT trace_id FROM runs WHERE removed = 0 AND trace_id > ? ORDER BY trace_id LIMIT ?`, cursor, limit+1)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	defer closeLogged(s.log, "closing reference migration run rows", rows)
+	type migrationRun struct {
+		TraceID string `json:"trace_id"`
+	}
+	runs := []migrationRun{}
+	for rows.Next() {
+		var run migrationRun
+		if err = rows.Scan(&run.TraceID); err != nil {
+			s.fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		runs = append(runs, run)
+	}
+	if err = rows.Err(); err != nil {
+		s.fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	nextCursor := ""
+	if len(runs) > limit {
+		nextCursor = runs[limit-1].TraceID
+		runs = runs[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "next_cursor": nextCursor})
 }
 
 func (s *service) putRun(w http.ResponseWriter, r *http.Request) {
@@ -251,9 +309,50 @@ func (s *service) deleteRun(w http.ResponseWriter, r *http.Request) {
 func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	since := strings.TrimSpace(q.Get("since"))
+	startedAfter := strings.TrimSpace(q.Get("started_after"))
+	startedBefore := strings.TrimSpace(q.Get("started_before"))
+	if since != "" && startedAfter != "" {
+		s.fail(w, http.StatusBadRequest, errors.New("since and started_after cannot be used together"))
+		return
+	}
+	if startedAfter == "" {
+		startedAfter = since
+	}
+	var afterTime, beforeTime time.Time
+	if startedAfter != "" {
+		var err error
+		afterTime, err = time.Parse(time.RFC3339Nano, startedAfter)
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, errors.New("started_after must be RFC3339"))
+			return
+		}
+		startedAfter = afterTime.UTC().Format(time.RFC3339Nano)
+	}
+	if startedBefore != "" {
+		var err error
+		beforeTime, err = time.Parse(time.RFC3339Nano, startedBefore)
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, errors.New("started_before must be RFC3339"))
+			return
+		}
+		startedBefore = beforeTime.UTC().Format(time.RFC3339Nano)
+	}
+	if !afterTime.IsZero() && !beforeTime.IsZero() && afterTime.After(beforeTime) {
+		s.fail(w, http.StatusBadRequest, errors.New("started_after must be at or before started_before"))
+		return
+	}
 	workflow := strings.TrimSpace(q.Get("workflow"))
 	status := strings.TrimSpace(q.Get("status"))
 	source := strings.TrimSpace(q.Get("source"))
+	workflowVersion := 0
+	if rawVersion := strings.TrimSpace(q.Get("version")); rawVersion != "" {
+		var err error
+		workflowVersion, err = strconv.Atoi(rawVersion)
+		if err != nil || workflowVersion < 1 {
+			s.fail(w, http.StatusBadRequest, errors.New("version must be a positive integer"))
+			return
+		}
+	}
 	runLimit := s.config.Runs.DefaultLimit
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		n, err := strconv.Atoi(rawLimit)
@@ -268,12 +367,14 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 		FROM runs
 		WHERE removed = 0
 		  AND (? = '' OR started_at >= ?)
+		  AND (? = '' OR started_at <= ?)
 		  AND (? = '' OR workflow = ?)
 		  AND (? = '' OR LOWER(status) = LOWER(?))
 		  AND (? = '' OR source = ?)
+		  AND (? = 0 OR workflow_version = ?)
 		ORDER BY started_at DESC, trace_id DESC
 		LIMIT ?`
-	rows, err := s.db.QueryContext(r.Context(), query, since, since, workflow, workflow, status, status, source, source, runLimit)
+	rows, err := s.db.QueryContext(r.Context(), query, startedAfter, startedAfter, startedBefore, startedBefore, workflow, workflow, status, status, source, source, workflowVersion, workflowVersion, runLimit)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
@@ -379,6 +480,11 @@ func (s *service) upsertMeasurement(ctx context.Context, m *MeasurementRow) erro
 func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kind := strings.TrimSpace(q.Get("kind"))
+	traceID := strings.TrimSpace(q.Get("trace_id"))
+	if traceID != "" && !measurementTraceID.MatchString(traceID) {
+		s.fail(w, http.StatusBadRequest, errors.New("trace_id must be 32 lowercase hex characters"))
+		return
+	}
 	from := normalizeRFC3339(q.Get("from"))
 	to := normalizeRFC3339(q.Get("to"))
 	pageSize := s.config.Measurements.DefaultPageSize
@@ -406,11 +512,12 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 		       producer_trace_id, target_trace_id, artifact_id, status, missing_json
 		FROM measurements
 		WHERE (? = '' OR kind = ?)
+		  AND (? = '' OR trace_id = ?)
 		  AND (? = '' OR occurred_at >= ?)
 		  AND (? = '' OR occurred_at <= ?)
 		ORDER BY occurred_at DESC, id DESC
 		LIMIT ? OFFSET ?`
-	rows, err := s.db.QueryContext(r.Context(), query, kind, kind, from, from, to, to, pageSize+1, offset)
+	rows, err := s.db.QueryContext(r.Context(), query, kind, kind, traceID, traceID, from, from, to, to, pageSize+1, offset)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return

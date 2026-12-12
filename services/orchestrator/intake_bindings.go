@@ -235,6 +235,7 @@ type intakeJetStream interface {
 }
 
 type intakeService struct {
+	authority         *server
 	blobs             intakeBlobStore
 	js                intakeJetStream
 	submit            func(ctx context.Context, req *intakeRunRequest) (intakeRunResult, int, error)
@@ -518,7 +519,7 @@ func (s *intakeService) postBindingHandler(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("generating binding id: %v", err)})
 		return
 	}
-	s.saveBinding(w, r, id, &b, http.StatusCreated)
+	s.saveBinding(w, r, id, &b, http.StatusCreated, "factory/binding_create")
 }
 
 func (s *intakeService) putBindingHandler(w http.ResponseWriter, r *http.Request) {
@@ -528,7 +529,7 @@ func (s *intakeService) putBindingHandler(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.saveBinding(w, r, id, &b, http.StatusOK)
+	s.saveBinding(w, r, id, &b, http.StatusOK, "factory/binding_update")
 }
 
 func (s *intakeService) decodeBinding(w http.ResponseWriter, r *http.Request, out *IntakeBinding) error {
@@ -548,13 +549,35 @@ func (s *intakeService) decodeBinding(w http.ResponseWriter, r *http.Request, ou
 	return nil
 }
 
-func (s *intakeService) saveBinding(w http.ResponseWriter, r *http.Request, id string, b *IntakeBinding, statusCode int) {
+func (s *intakeService) saveBinding(w http.ResponseWriter, r *http.Request, id string, b *IntakeBinding, statusCode int, tool string) {
 	s.bindingMu.Lock()
 	defer s.bindingMu.Unlock()
 	b.ID = id
 	if err := validateBinding(b); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
+	}
+	if s.authority != nil {
+		caller, authorized := s.authority.requireFactoryCaller(w, r, tool)
+		if !authorized {
+			return
+		}
+		if caller != nil {
+			cfg, configErr := s.authority.config()
+			if configErr != nil {
+				s.authority.fail(w, http.StatusInternalServerError, configErr)
+				return
+			}
+			def, found := cfg.find(b.Workflow, b.WorkflowVersion)
+			if !found {
+				s.authority.fail(w, http.StatusUnprocessableEntity, errors.New("pinned workflow not found"))
+				return
+			}
+			if authorityErr := s.authority.callerMayRun(r.Context(), caller, cfg, &def); authorityErr != nil {
+				s.authority.fail(w, http.StatusForbidden, authorityErr)
+				return
+			}
+		}
 	}
 	all, err := s.loadBindings(r.Context())
 	if err != nil {
@@ -579,6 +602,18 @@ func (s *intakeService) saveBinding(w http.ResponseWriter, r *http.Request, id s
 		writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "binding revision is stale"})
 		return
 	}
+	source := configReference{Kind: "binding", Name: id, Version: "v1"}
+	targets := []configReference{{Kind: configurationWorkflowKind, Name: b.Workflow, Version: fmt.Sprintf("v%d", b.WorkflowVersion)}}
+	previousTargets := []configReference{}
+	if current != nil {
+		previousTargets = []configReference{{Kind: configurationWorkflowKind, Name: current.Workflow, Version: fmt.Sprintf("v%d", current.WorkflowVersion)}}
+	}
+	if s.authority != nil {
+		if syncErr := s.authority.syncConfigReferences(r.Context(), source, targets); syncErr != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": syncErr.Error()})
+			return
+		}
+	}
 	requestedRevision := b.Revision
 	b.Revision = ""
 	streamName := s.streamForBinding(b)
@@ -602,6 +637,9 @@ func (s *intakeService) saveBinding(w http.ResponseWriter, r *http.Request, id s
 		revision, err = s.blobs.PutIfMatch(r.Context(), bindingObject(id), encoded, pipeline.Meta{Creator: "orchestrator"}, requestedRevision)
 	}
 	if errors.Is(err, pipeline.ErrPreconditionFailed) {
+		if s.authority != nil {
+			s.restoreBindingReferences(r.Context(), source, previousTargets)
+		}
 		if provisioned {
 			if delErr := s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id)); delErr != nil && !errors.Is(delErr, jetstream.ErrConsumerNotFound) && s.log != nil {
 				s.log.Warn("rolling back provisioned intake consumer failed", "binding", id, "error", delErr)
@@ -611,6 +649,9 @@ func (s *intakeService) saveBinding(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	if err != nil {
+		if s.authority != nil {
+			s.restoreBindingReferences(r.Context(), source, previousTargets)
+		}
 		if provisioned {
 			if delErr := s.js.DeleteConsumer(r.Context(), streamName, durableBindingName(id)); delErr != nil && !errors.Is(delErr, jetstream.ErrConsumerNotFound) && s.log != nil {
 				err = errors.Join(err, delErr)
@@ -659,7 +700,19 @@ func (s *intakeService) deleteBindingHandler(w http.ResponseWriter, r *http.Requ
 	delete(s.bindings, id)
 	delete(s.status, id)
 	s.mu.Unlock()
+	if s.authority != nil {
+		if err := s.authority.syncConfigReferences(r.Context(), configReference{Kind: "binding", Name: id, Version: "v1"}, nil); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *intakeService) restoreBindingReferences(ctx context.Context, source configReference, targets []configReference) {
+	if err := s.authority.syncConfigReferences(context.WithoutCancel(ctx), source, targets); err != nil && s.log != nil {
+		s.log.Warn("restoring binding references failed", "binding_id", source.Name, "error", err)
+	}
 }
 
 func (s *intakeService) bindingStatusHandler(w http.ResponseWriter, r *http.Request) {

@@ -99,11 +99,12 @@ func (s *Service) skillDescription(ctx context.Context, name, version string) (d
 	for i, part := range parts {
 		parts[i] = url.PathEscape(part)
 	}
-	endpoint := strings.TrimRight(s.SkillRegistryURL, "/") + "/skills/" + strings.Join(parts, "/") + "/" + version
+	endpoint := strings.TrimRight(s.ToolGatewayURL, "/") + "/internal/runtime/skill/" + strings.Join(parts, "/") + "/" + version
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return "", fmt.Errorf("skill registry: %w", err)
 	}
+	setAssignment(req)
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("skill registry: %w", err)

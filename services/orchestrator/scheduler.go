@@ -1025,6 +1025,9 @@ func (s *schedulerService) postScheduleHandler(w http.ResponseWriter, r *http.Re
 		s.server.fail(w, http.StatusBadRequest, err)
 		return
 	}
+	if !s.authorizeSchedule(w, r, &sched, "factory/schedule_create") {
+		return
+	}
 	if strings.TrimSpace(sched.ID) != "" {
 		s.server.fail(w, http.StatusBadRequest, errors.New("id must not be set when creating a schedule"))
 		return
@@ -1040,6 +1043,12 @@ func (s *schedulerService) postScheduleHandler(w http.ResponseWriter, r *http.Re
 		s.server.fail(w, http.StatusUnprocessableEntity, valErr)
 		return
 	}
+	source := configReference{Kind: "schedule", Name: sched.ID, Version: "v1"}
+	targets := []configReference{{Kind: configurationWorkflowKind, Name: sched.Workflow, Version: fmt.Sprintf("v%d", sched.WorkflowVersion)}}
+	if syncErr := s.server.syncConfigReferences(r.Context(), source, targets); syncErr != nil {
+		s.server.fail(w, http.StatusServiceUnavailable, syncErr)
+		return
+	}
 	creator := strings.TrimSpace(r.Header.Get("X-Creator"))
 	if creator == "" {
 		creator = scheduleCreator
@@ -1051,6 +1060,9 @@ func (s *schedulerService) postScheduleHandler(w http.ResponseWriter, r *http.Re
 	}
 	rev, err := s.store.PutIfAbsent(r.Context(), scheduleObject(sched.ID), append(encoded, '\n'), pipeline.Meta{Creator: creator})
 	if err != nil {
+		if cleanupErr := s.server.syncConfigReferences(context.WithoutCancel(r.Context()), source, nil); cleanupErr != nil && s.server.logger != nil {
+			s.server.logger.Warn("rolling back schedule references failed", "schedule_id", sched.ID, "error", cleanupErr)
+		}
 		s.server.fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
@@ -1072,6 +1084,9 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 	sched, err := s.decodeSchedule(w, r)
 	if err != nil {
 		s.server.fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if !s.authorizeSchedule(w, r, &sched, "factory/schedule_update") {
 		return
 	}
 	reqRev := strings.TrimSpace(sched.Revision)
@@ -1112,6 +1127,13 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 		s.server.fail(w, http.StatusUnprocessableEntity, valErr)
 		return
 	}
+	source := configReference{Kind: "schedule", Name: sched.ID, Version: "v1"}
+	previousTargets := []configReference{{Kind: configurationWorkflowKind, Name: prev.Workflow, Version: fmt.Sprintf("v%d", prev.WorkflowVersion)}}
+	targets := []configReference{{Kind: configurationWorkflowKind, Name: sched.Workflow, Version: fmt.Sprintf("v%d", sched.WorkflowVersion)}}
+	if syncErr := s.server.syncConfigReferences(r.Context(), source, targets); syncErr != nil {
+		s.server.fail(w, http.StatusServiceUnavailable, syncErr)
+		return
+	}
 	creator := strings.TrimSpace(r.Header.Get("X-Creator"))
 	if creator == "" {
 		creator = scheduleCreator
@@ -1123,10 +1145,12 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 	}
 	newRev, err := s.store.PutIfMatch(r.Context(), scheduleObject(id), append(encoded, '\n'), pipeline.Meta{Creator: creator}, curRev)
 	if errors.Is(err, pipeline.ErrPreconditionFailed) {
+		s.restoreScheduleReferences(r.Context(), source, previousTargets)
 		s.server.fail(w, http.StatusPreconditionFailed, errors.New("schedule revision is stale"))
 		return
 	}
 	if err != nil {
+		s.restoreScheduleReferences(r.Context(), source, previousTargets)
 		s.server.fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
@@ -1145,6 +1169,12 @@ func (s *schedulerService) putScheduleHandler(w http.ResponseWriter, r *http.Req
 	}
 	sched.Revision = newRev
 	writeJSON(w, http.StatusOK, s.buildView(r.Context(), &sched))
+}
+
+func (s *schedulerService) restoreScheduleReferences(ctx context.Context, source configReference, targets []configReference) {
+	if err := s.server.syncConfigReferences(context.WithoutCancel(ctx), source, targets); err != nil && s.server.logger != nil {
+		s.server.logger.Warn("restoring schedule references failed", "schedule_id", source.Name, "error", err)
+	}
 }
 
 func (s *schedulerService) deleteScheduleHandler(w http.ResponseWriter, r *http.Request) {
@@ -1168,6 +1198,10 @@ func (s *schedulerService) deleteScheduleHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := s.store.Delete(r.Context(), scheduleStateObject(id)); err != nil && !errors.Is(err, pipeline.ErrNotFound) {
+		s.server.fail(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	if err := s.server.syncConfigReferences(r.Context(), configReference{Kind: "schedule", Name: id, Version: "v1"}, nil); err != nil {
 		s.server.fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
@@ -1206,6 +1240,14 @@ func (s *schedulerService) runScheduleNowHandler(w http.ResponseWriter, r *http.
 	def, ok := cfg.find(sched.Workflow, sched.WorkflowVersion)
 	if !ok {
 		s.server.fail(w, http.StatusUnprocessableEntity, fmt.Errorf("pinned workflow %s v%d not found", sched.Workflow, sched.WorkflowVersion))
+		return
+	}
+	caller, authorized := s.server.requireFactoryCaller(w, r, "factory/schedule_run")
+	if !authorized {
+		return
+	}
+	if err = s.server.callerMayRun(r.Context(), caller, cfg, &def); err != nil {
+		s.server.fail(w, http.StatusForbidden, err)
 		return
 	}
 	body, err := s.resolveInput(r.Context(), &sched.Input)
@@ -1248,6 +1290,28 @@ func (s *schedulerService) runScheduleNowHandler(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"trace_id": traceID, "execution_id": runRec.ExecutionID, "workflow": def.Name, "workflow_version": def.Version,
 	})
+}
+
+func (s *schedulerService) authorizeSchedule(w http.ResponseWriter, r *http.Request, sched *Schedule, tool string) bool {
+	caller, authorized := s.server.requireFactoryCaller(w, r, tool)
+	if !authorized || caller == nil {
+		return authorized
+	}
+	cfg, err := s.server.config()
+	if err != nil {
+		s.server.fail(w, http.StatusInternalServerError, err)
+		return false
+	}
+	def, ok := cfg.find(sched.Workflow, sched.WorkflowVersion)
+	if !ok {
+		s.server.fail(w, http.StatusUnprocessableEntity, errors.New("pinned workflow not found"))
+		return false
+	}
+	if err = s.server.callerMayRun(r.Context(), caller, cfg, &def); err != nil {
+		s.server.fail(w, http.StatusForbidden, err)
+		return false
+	}
+	return true
 }
 
 func (s *schedulerService) previewScheduleHandler(w http.ResponseWriter, r *http.Request) {

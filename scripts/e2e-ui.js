@@ -10,14 +10,26 @@ import path from "node:path";
 const BASE = process.env.FACTORY_UI || "http://localhost:8082";
 const CREATOR = "factory-test";
 const workflowsUnderTest = [
-  "test/one-step",
-  "test/waits-for-person",
+  "test/e2e-one-step",
+  "test/e2e-waits-for-person",
   "test/team-turn-timeout",
   "test/persistent-shutdown",
   "test/github-issue-to-pr",
   "test/github-pr-review",
   "test/devpod-timeout",
 ];
+
+// Never start a test that would trigger an operator workflow, even indirectly.
+export async function checkTestBindings(call, sources) {
+  const bindings = await call("GET", "/api/orchestrator/intake/bindings");
+  for (const binding of bindings) {
+    if (!binding.enabled || binding.source !== "factory") continue;
+    const watched = binding.source_workflows || [];
+    if (!watched.length || sources.some(name => watched.includes(name))) {
+      throw new Error(`The enabled binding ${binding.name} would start ${binding.workflow} from test runs`);
+    }
+  }
+}
 
 export async function api(method, route, body, base = BASE, extraHeaders = {}) {
   const res = await fetch(`${base}${route}`, {
@@ -215,7 +227,7 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
     name: "E2E GitHub probe",
     source: "github",
     workflow: "test/github-issue-to-pr",
-    workflow_version: 1,
+    workflow_version: 2,
     enabled: false,
     github: { repositories: [probeRepo], event_types: ["mention.factory"] },
   }));
@@ -279,7 +291,7 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
       await call("DELETE", `/api/mcp-gateway/api/services/${intGatewaySvc}`).catch(() => {});
     }
     const slackBinding = await call("POST", "/api/orchestrator/intake/bindings", JSON.stringify({
-      name: "E2E Slack probe", source: "slack", workflow: "test/one-step", workflow_version: 1, enabled: false,
+      name: "E2E Slack probe", source: "slack", workflow: "test/e2e-one-step", workflow_version: 2, enabled: false,
       integration: { instances: [probeConnId], event_types: ["mention"] },
     }));
     assert.ok(slackBinding?.id, "Integration Intake binding creation did not return an id");
@@ -323,10 +335,11 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
 }
 
 export async function run({ call = api, log = console.log } = {}) {
+  await checkTestBindings(call, workflowsUnderTest);
   const started = [];
   let createdPodId = "";
   const start = async (workflow, input) => {
-    const r = await call("POST", `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/runs`, input);
+    const r = await call("POST", `/api/orchestrator/workflows/${encodeURIComponent(workflow)}/runs?version=2`, input);
     started.push(r.trace_id);
     log(`started ${workflow}: ${r.trace_id}`);
     return r.trace_id;
@@ -337,38 +350,38 @@ export async function run({ call = api, log = console.log } = {}) {
     for (const name of workflowsUnderTest) assert.ok(names.includes(name), `${name} is missing: run just deploy to publish the test fixtures`);
 
     // One agent step: the run completes and stores the step's output.
-    const one = await start("test/one-step", "A cat who reviews pull requests.");
-    const done = await waitFor("test/one-step", async () => {
+    const one = await start("test/e2e-one-step", "A cat who reviews pull requests.");
+    const done = await waitFor("test/e2e-one-step", async () => {
       const st = await call("GET", `/api/orchestrator/runs/${one}`);
       return { done: st.status !== "Running", status: st.status, artifacts: st.artifacts };
     });
-    assert.equal(done.status, "Completed", `test/one-step ended ${done.status}`);
+    assert.equal(done.status, "Completed", `test/e2e-one-step ended ${done.status}`);
     const listing = await call("GET", `/api/blobs/list/runs/${one}`);
     assert.ok((listing.objects || []).some((o) => o.id === `runs/${one}/answer`), "the answer step stored its output");
-    log("test/one-step: Completed, answer stored");
+    log("test/e2e-one-step: Completed, answer stored");
 
     // An interactive step: the run waits for a person, with its session listed as waiting.
-    const waits = await start("test/waits-for-person", "A cat who reviews pull requests.");
-    const waiting = await waitFor("test/waits-for-person", async () => {
+    const waits = await start("test/e2e-waits-for-person", "A cat who reviews pull requests.");
+    const waiting = await waitFor("test/e2e-waits-for-person", async () => {
       const sessions = (await call("GET", "/api/orchestrator/sessions")).sessions || [];
       const mine = sessions.find((s) => String(s.session || "").startsWith(`user-sessions/${waits}/`));
       const st = await call("GET", `/api/orchestrator/runs/${waits}`);
       return { done: !!mine || st.status !== "Running", status: st.status, session: mine?.session || "" };
     });
-    assert.equal(waiting.status, "Running", `test/waits-for-person ended ${waiting.status} instead of waiting`);
+    assert.equal(waiting.status, "Running", `test/e2e-waits-for-person ended ${waiting.status} instead of waiting`);
     assert.equal(waiting.session, `user-sessions/${waits}/talk`, "the talk step waits for a person");
     const answer = await call("GET", `/api/blobs/list/runs/${waits}`);
     assert.ok((answer.objects || []).some((o) => o.id === `runs/${waits}/answer`), "the step before the person finished first");
-    log("test/waits-for-person: waits at talk after answer");
+    log("test/e2e-waits-for-person: waits at talk after answer");
 
     // Forced shutdown cancels a waiting run cleanly.
     await call("POST", `/api/orchestrator/runs/${waits}/shutdown`, JSON.stringify({ mode: "forced", reason: "e2e forced shutdown check" }));
-    const forced = await waitFor("forced shutdown test/waits-for-person", async () => {
+    const forced = await waitFor("forced shutdown test/e2e-waits-for-person", async () => {
       const st = await call("GET", `/api/orchestrator/runs/${waits}`);
       return { done: st.status !== "Running", status: st.status };
     });
     assert.ok(["Canceled", "Cancelled", "Terminated", "Failed"].includes(forced.status), `forced shutdown ended ${forced.status}`);
-    log(`forced shutdown: test/waits-for-person ended ${forced.status}`);
+    log(`forced shutdown: test/e2e-waits-for-person ended ${forced.status}`);
 
     // Persistent agent cooperative shutdown stops recurring pings and runs downstream cleanup.
     const persistent = await start("test/persistent-shutdown", "Monitor briefly then wrap up.");
@@ -395,15 +408,15 @@ export async function run({ call = api, log = console.log } = {}) {
     const metadata = await call("GET", `/api/blobs/blobs/runs/${timeout}/metadata.json`);
     assert.equal(metadata.failed_step, "review");
     assert.equal(metadata.failed_team_member, "echo");
-    assert.equal(metadata.failed_agent, "test/echo@v1");
-    log("test/team-turn-timeout: review failed in the turn of test/echo@v1");
+    assert.equal(metadata.failed_agent, "test/echo@v2");
+    log("test/team-turn-timeout: review failed in the turn of test/echo@v2");
 
-    // Scheduled run: create a disabled schedule for test/one-step, trigger Run now, verify run history & completion.
+    // Scheduled run: create a disabled schedule for test/e2e-one-step, trigger Run now, verify run history & completion.
     const sched = await call("POST", "/api/orchestrator/schedules", JSON.stringify({
       name: "E2E schedule probe",
       enabled: false,
-      workflow: "test/one-step",
-      workflow_version: 1,
+      workflow: "test/e2e-one-step",
+      workflow_version: 2,
       cron: "0 0 * * *",
       timezone: "UTC",
       missed_policy: "skip",
@@ -417,12 +430,12 @@ export async function run({ call = api, log = console.log } = {}) {
     try {
       const triggered = await call("POST", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}/run`);
       started.push(triggered.trace_id);
-      const schedDone = await waitFor("scheduled test/one-step", async () => {
+      const schedDone = await waitFor("scheduled test/e2e-one-step", async () => {
         const res = await call("GET", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}/runs`);
         const match = (res.runs || []).find((r) => r.trace_id === triggered.trace_id);
         return match && match.status !== "Running" ? { done: true, status: match.status } : { done: false, status: match?.status || "" };
       });
-      assert.equal(schedDone.status, "Completed", `scheduled test/one-step ended ${schedDone.status}`);
+      assert.equal(schedDone.status, "Completed", `scheduled test/e2e-one-step ended ${schedDone.status}`);
       log(`scheduler: Run now completed (${triggered.trace_id})`);
     } finally {
       await call("DELETE", `/api/orchestrator/schedules/${encodeURIComponent(sched.id)}`).catch(() => {});
@@ -435,13 +448,13 @@ export async function run({ call = api, log = console.log } = {}) {
     const branch = repo.default_branch || "main";
     const startEventWorkflow = async (workflow, eventPayload, expectedArtifact) => {
       const eventId = `e2e-gh-${workflow.replace(/[^a-z0-9]/gi, "-")}-${Date.now()}`;
-      const binding = { id: "e2e-github-trigger", revision: "e2e-1", source: "github", workflow, workflow_version: 1 };
+      const binding = { id: "e2e-github-trigger", revision: "e2e-1", source: "github", workflow, workflow_version: 2 };
       const r = await call("POST", "/api/orchestrator/intake/runs", JSON.stringify({
         binding_id: binding.id,
         binding_revision: binding.revision,
         event_id: eventId,
         workflow,
-        workflow_version: 1,
+        workflow_version: 2,
         binding,
         event: eventPayload,
       }));
@@ -483,7 +496,7 @@ export async function run({ call = api, log = console.log } = {}) {
     createdPodId = "";
     log("test/devpod-timeout: dev pod auto-shut down after expiry");
 
-    // In-cluster external integration event: Slack signed webhook -> INTEGRATION_EVENTS -> orchestrator Intake -> test/one-step run + callback metadata.
+    // In-cluster external integration event: Slack signed webhook -> INTEGRATION_EVENTS -> orchestrator Intake -> test/e2e-one-step run + callback metadata.
     const slackIntId = "e2e-slack-intake";
     const slackSecret = "e2e-slack-signing-secret";
     await call("DELETE", `/api/integrations/instances/${slackIntId}`).catch(() => {});
@@ -501,8 +514,8 @@ export async function run({ call = api, log = console.log } = {}) {
       const binding = await call("POST", "/api/orchestrator/intake/bindings", JSON.stringify({
         name: "E2E Slack Intake Trigger",
         source: "slack",
-        workflow: "test/one-step",
-        workflow_version: 1,
+        workflow: "test/e2e-one-step",
+        workflow_version: 2,
         enabled: true,
         integration: { instances: [slackIntId], event_types: ["mention"], scopes: ["C_E2E"] },
       }));
@@ -529,11 +542,11 @@ export async function run({ call = api, log = console.log } = {}) {
         return c?.trace_id ? { done: true, trace_id: c.trace_id } : { done: false };
       }, 60000);
       started.push(claimed.trace_id);
-      const intDone = await waitFor("slack intake test/one-step", async () => {
+      const intDone = await waitFor("slack intake test/e2e-one-step", async () => {
         const st = await call("GET", `/api/orchestrator/runs/${claimed.trace_id}`);
         return { done: st.status !== "Running", status: st.status };
       });
-      assert.equal(intDone.status, "Completed", `slack intake test/one-step ended ${intDone.status}`);
+      assert.equal(intDone.status, "Completed", `slack intake test/e2e-one-step ended ${intDone.status}`);
       const intObjs = await call("GET", `/api/blobs/list/runs/${claimed.trace_id}`);
       assert.ok((intObjs.objects || []).some((o) => o.id === `runs/${claimed.trace_id}/answer`), "slack intake run stored its answer");
       const intInput = await call("GET", `/api/blobs/blobs/runs/${claimed.trace_id}/input`);

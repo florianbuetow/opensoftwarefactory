@@ -1,5 +1,6 @@
 // Real Blobstore + SQLite + Temporal + Orchestrator + Agent + LLM Gateway processes.
 // Verifies restart catch-up, cooldown skip without double runs, artifact/empty inputs, and /api/schedules/{id}/runs.
+import { startToolGateway } from "./integration-tools.js";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readFile, rm, access } from "node:fs/promises";
@@ -26,6 +27,7 @@ async function freePort() {
 }
 
 async function api(base, method, route, body, expected = 200, headers = {}) {
+  if (/^\/(agents|skills|policies)\//.test(route)) headers["X-Factory-Registry-Key"] = "fixture-registry";
   const response = await fetch(base + route, {
     method,
     headers: { "Content-Type": "application/json", "X-Creator": "integration-test", ...headers },
@@ -98,7 +100,7 @@ try {
     execFileSync("go", ["build", "-o", path.join(dir, service), "."], { cwd: path.join(root, "services", service), stdio: "inherit" });
   }
   const ports = {};
-  for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "provider"]) {
+  for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "tools", "blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "provider"]) {
     ports[name] = await freePort();
   }
   const url = (name) => `http://127.0.0.1:${ports[name]}`;
@@ -147,8 +149,8 @@ try {
     BLOBSTORE_URL: url("blobstore"), BLOB_URL: url("blobstore") + "/blobs",
     SQLDB_URL: url("sqldb"), SQLDB_PATH: path.join(dir, "factory.db"),
     EVALUATION_URL: url("evaluation"), ORCHESTRATOR_URL: url("orchestrator"),
-    AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
-    SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: "http://127.0.0.1:1",
+    FACTORY_REGISTRY_KEY: "fixture-registry", FACTORY_WORKER_KEY: "fixture-worker", FACTORY_GATEWAY_KEY: "fixture-gateway", AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
+    SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: url("tools"),
     CONNECTORS_URL: "http://127.0.0.1:1", INTEGRATIONS_URL: "http://127.0.0.1:1", AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: "http://127.0.0.1:1", TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`,
     TEMPORAL_NAMESPACE: "default", NATS_URL: `nats://127.0.0.1:${ports.nats}`,
@@ -207,9 +209,10 @@ try {
     "-config", orchCfgPath, "-addr", `127.0.0.1:${ports.orchestrator}`,
   ], shared);
   await ready(orch, url("orchestrator") + "/healthz");
+  const workerEnv = await startToolGateway({ root, dir, launch, ready, shared, ports, url });
   await ready(launch("agent", path.join(dir, "agent"), [
     "-config", path.join(root, "infra/kubernetes/base/agent/config.yaml"),
-  ], { ...shared, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
+  ], { ...workerEnv, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
 
   const agentDef = {
     schema_version: 1, name: "fixture/worker", description: "Scheduler integration fixture",

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -179,6 +180,7 @@ func (s *service) skillFiles(ctx context.Context, skill, version string) (files 
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("refused: skill %q version %s could not be read from the skill registry: %v. Try again", skill, version, err)

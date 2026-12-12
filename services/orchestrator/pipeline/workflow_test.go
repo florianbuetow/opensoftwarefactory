@@ -105,7 +105,7 @@ func TestPipelineHandsOutputsToDependents(t *testing.T) {
 		t.Errorf("join inputs %v", got)
 	}
 	for id, req := range seen {
-		if req.TraceID != "t1" || req.Workflow != "diamond" {
+		if req.TraceID != "t1" || req.Workflow != "diamond@v1" {
 			t.Errorf("step %s request %+v", id, req)
 		}
 	}
@@ -645,7 +645,7 @@ func TestRouteStartsTheNamedWorkflowAsAChild(t *testing.T) {
 	}
 	fix := seen["fix"]
 	// The routed workflow receives the item that named the route.
-	if fix.Workflow != smallFix || fix.TraceID != "t7" || show(fix.Inputs) != "triage=runs/t7/triage#1" {
+	if fix.Workflow != smallFix+"@v1" || fix.TraceID != "t7" || show(fix.Inputs) != "triage=runs/t7/triage#1" {
 		t.Fatalf("fix request %+v", fix)
 	}
 }

@@ -22,3 +22,4 @@ resources:
   - evaluation
   - agent
   - factory-ui
+  - registry-access.yaml

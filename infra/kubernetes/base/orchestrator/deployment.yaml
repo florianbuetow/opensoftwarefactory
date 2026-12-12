@@ -33,6 +33,21 @@ spec:
             - secretRef:
                 name: factory-events-publisher
           env:
+            - name: FACTORY_WORKER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: worker
+            - name: FACTORY_REGISTRY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: registry
+            - name: FACTORY_GATEWAY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: gateway
             - name: EVALUATION_URL
               value: http://evaluation:8080
             - name: SQLDB_URL
@@ -69,6 +84,8 @@ spec:
               value: http://agent-registry:8080
             - name: SKILL_REGISTRY_URL
               value: http://skill-registry:8080
+            - name: POLICY_REGISTRY_URL
+              value: http://policy-registry:8080
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: http://telemetry-collector:4318/v1/traces
           volumeMounts:

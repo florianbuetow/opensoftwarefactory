@@ -6,3 +6,6 @@ max_message_text: 100000
 max_pull_limit: 100
 max_search_matches: 200
 max_match_text: 500
+http_timeout_seconds: 10
+connector_tool_timeout_seconds: 660
+migration_timeout_seconds: 900

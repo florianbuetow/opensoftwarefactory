@@ -170,6 +170,7 @@ def test_a_connector_service_that_fails_is_an_error_not_a_refusal(tools: ModuleT
         tools.list_files(*WHO)
 
 
+@pytest.mark.usefixtures("granted_calls")
 def test_a_long_refusal_reaches_the_model_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     refusal = "Refused: the command joins several commands. " + "Allowed: git status*. " * 40 + "Call report_blocked."
     assert 500 < len(refusal) < 2000
@@ -190,6 +191,7 @@ def test_a_long_refusal_reaches_the_model_whole(monkeypatch: pytest.MonkeyPatch)
         by_name = {tool["name"]: tool for tool in listed["result"]["tools"]}
         assert set(DEVPOD_TOOLS) <= set(by_name)
         assert by_name["run_command"]["inputSchema"]["required"] == ["pod", "agent", "run", "command"]
+        headers["Authorization"] = "Bearer test"
         called = client.post(
             "/mcp/devpod",
             headers=headers,

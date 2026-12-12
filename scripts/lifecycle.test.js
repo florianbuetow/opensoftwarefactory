@@ -25,6 +25,9 @@ if [ "$name" = kubectl ]; then
     *" get nodes "*|*" get pods,services "*) [ "\${MOCK_API:-up}" = up ] || exit 1 ;;
   esac
   case " $* " in
+    *" get node opensoftwarefactory-control-plane "*) echo 10.244.0.0/24 ;;
+    *" apply -f - "*) cat >/dev/null ;;
+    *" create secret generic factory-assignments "*) cat >/dev/null ;;
     *" get deployment -o name "*) [ -n "\${MOCK_EXISTING_DEPLOYMENTS:-}" ] && printf '%s\\n' "$MOCK_EXISTING_DEPLOYMENTS" ;;
   esac
   exit 0

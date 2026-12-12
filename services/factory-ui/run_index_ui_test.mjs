@@ -481,3 +481,23 @@ test("a run from before its workflow moved into a group is listed, filtered and 
   assert.equal(index.workflowOf(index.records.get("odd")), "dup", "two groups hold that name: no guess");
   assert.equal(index.records.get("old").workflow, "workflow-1", "the record itself never changes");
 });
+
+test("registry discovery follows bounded pages and rejects a repeated cursor", async () => {
+  const source = app.slice(app.indexOf("async function api("), app.indexOf("// Factory services return"));
+  const seen = [];
+  const pages = [
+    { entries: [{ name: "test/a" }], query_complete: false, next_cursor: "test/a" },
+    { entries: [{ name: "test/b" }], query_complete: true },
+  ];
+  const context = { fetch: async path => {
+    seen.push(path);
+    return { ok: true, text: async () => JSON.stringify(pages.shift()) };
+  } };
+  vm.runInNewContext(source, context);
+  const result = await context.api("GET", "/api/agents/agents");
+  assert.deepEqual(Array.from(result.entries, e => e.name), ["test/a", "test/b"]);
+  assert.deepEqual(seen, ["/api/agents/agents", "/api/agents/agents?cursor=test%2Fa"]);
+  assert.equal(result.query_complete, true);
+  pages.push(...Array(2).fill({ entries: [], query_complete: false, next_cursor: "test/a" }));
+  await assert.rejects(context.api("GET", "/api/skills/skills"), /cursor/);
+});

@@ -491,7 +491,7 @@ func TestPodReachesSessionsTeamsAndNestedWorkflows(t *testing.T) {
 	if !strings.Contains(string(turn), `"dev_pod":"pod-1"`) {
 		t.Errorf("team turn request %s", turn)
 	}
-	if got := agents.runsOf("deep"); len(got) != 1 || got[0].DevPod != testPod || got[0].Workflow != "inner" {
+	if got := agents.runsOf("deep"); len(got) != 1 || got[0].DevPod != testPod || got[0].Workflow != "inner@v1" {
 		t.Errorf("nested request %+v", got)
 	}
 	// Each of the three steps that worked in the pod asked for publish requests; the nested

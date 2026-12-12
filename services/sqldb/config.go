@@ -37,10 +37,11 @@ type backfillLimits struct {
 }
 
 type config struct {
-	Runs         runLimits         `yaml:"runs"`
-	Measurements measurementLimits `yaml:"measurements"`
-	Server       serverLimits      `yaml:"server"`
-	Backfill     backfillLimits    `yaml:"backfill"`
+	Runs           runLimits         `yaml:"runs"`
+	Measurements   measurementLimits `yaml:"measurements"`
+	Configurations measurementLimits `yaml:"configurations"`
+	Server         serverLimits      `yaml:"server"`
+	Backfill       backfillLimits    `yaml:"backfill"`
 }
 
 type resolvedRunLimits struct {
@@ -68,10 +69,11 @@ type resolvedBackfillConfig struct {
 }
 
 type resolvedConfig struct {
-	Runs         resolvedRunLimits
-	Measurements resolvedMeasurementLimits
-	Server       resolvedServerConfig
-	Backfill     resolvedBackfillConfig
+	Runs           resolvedRunLimits
+	Measurements   resolvedMeasurementLimits
+	Configurations resolvedMeasurementLimits
+	Server         resolvedServerConfig
+	Backfill       resolvedBackfillConfig
 }
 
 func loadConfig(path string) (_ config, err error) {
@@ -154,11 +156,22 @@ func (c *config) resolve() (resolvedConfig, error) {
 	if err != nil {
 		return resolvedConfig{}, err
 	}
+	configurationDefault, err := requiredInt(c.Configurations.DefaultPageSize, "configurations.default_page_size")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	configurationMax, err := requiredInt(c.Configurations.MaxPageSize, "configurations.max_page_size")
+	if err != nil {
+		return resolvedConfig{}, err
+	}
 	if runDefault <= 0 || runMax <= 0 || runDefault > runMax {
 		return resolvedConfig{}, fmt.Errorf("runs limits must satisfy 1 <= default_limit <= max_limit")
 	}
 	if measurementDefault <= 0 || measurementMax <= 0 || measurementMax == math.MaxInt || measurementDefault > measurementMax {
 		return resolvedConfig{}, fmt.Errorf("measurements limits must satisfy 1 <= default_page_size <= max_page_size")
+	}
+	if configurationDefault <= 0 || configurationMax <= 0 || configurationMax == math.MaxInt || configurationDefault > configurationMax {
+		return resolvedConfig{}, fmt.Errorf("configurations limits must satisfy 1 <= default_page_size <= max_page_size")
 	}
 	readHeaderTimeout, err := requiredSeconds(c.Server.ReadHeaderTimeoutSeconds, "server.read_header_timeout_seconds")
 	if err != nil {
@@ -193,8 +206,9 @@ func (c *config) resolve() (resolvedConfig, error) {
 		return resolvedConfig{}, err
 	}
 	return resolvedConfig{
-		Runs:         resolvedRunLimits{DefaultLimit: runDefault, MaxLimit: runMax},
-		Measurements: resolvedMeasurementLimits{DefaultPageSize: measurementDefault, MaxPageSize: measurementMax},
+		Runs:           resolvedRunLimits{DefaultLimit: runDefault, MaxLimit: runMax},
+		Measurements:   resolvedMeasurementLimits{DefaultPageSize: measurementDefault, MaxPageSize: measurementMax},
+		Configurations: resolvedMeasurementLimits{DefaultPageSize: configurationDefault, MaxPageSize: configurationMax},
 		Server: resolvedServerConfig{
 			ReadHeaderTimeout: readHeaderTimeout,
 			IdleTimeout:       idleTimeout,

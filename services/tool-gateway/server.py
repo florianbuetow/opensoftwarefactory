@@ -37,6 +37,7 @@ import factory
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, TextContent
+from runtime import AssignmentBoundary, bootstrap, configure_clients
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -137,6 +138,7 @@ def _build_namespace(path: Path) -> tuple[str, MCPServer, bool]:
         try:
             mcp.add_tool(reporting_errors(fn))
             names.append(fn.__name__)
+            factory.tool_catalog.add(f"{namespace}/{fn.__name__}")
         except Exception as exc:
             registration_failed = True
             log("ERROR", "registering tool failed", namespace=namespace, tool=fn.__name__, error=f"{type(exc).__name__}: {exc}")
@@ -148,6 +150,8 @@ def _build_namespace(path: Path) -> tuple[str, MCPServer, bool]:
 def build_app(tools_dir: Path) -> Starlette:
     """Return the ASGI app serving every namespace file in tools_dir."""
     bind_host = factory.required_env("BIND_HOST")
+    configure_clients()
+    factory.tool_catalog.clear()
     files = namespace_files(tools_dir)
     subapps: list[Starlette] = []
     namespaces: list[str] = []
@@ -175,6 +179,8 @@ def build_app(tools_dir: Path) -> Starlette:
         return JSONResponse({"namespaces": namespaces})
 
     routes: list[BaseRoute] = [
+        Route("/internal/runtime", bootstrap, methods=["POST", "DELETE"]),
+        Route("/internal/runtime/{kind}/{name:path}", bootstrap, methods=["GET"]),
         Route("/healthz", healthz, methods=["GET"]),
         Route("/readyz", readyz, methods=["GET"]),
         Route("/api/namespaces", list_namespaces, methods=["GET"]),
@@ -189,7 +195,9 @@ def build_app(tools_dir: Path) -> Starlette:
                 await stack.enter_async_context(subapp.router.lifespan_context(subapp))
             yield
 
-    return Starlette(routes=routes, lifespan=lifespan)
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.add_middleware(AssignmentBoundary)
+    return app
 
 
 def mtime(path: Path) -> float | None:
@@ -219,6 +227,8 @@ def watch(tools_dir: Path) -> None:
 def main() -> None:
     """Serve all namespace files in TOOLS_DIR on PORT and exit for a restart when they change."""
     factory.load_env_config()
+    factory.required_env("FACTORY_WORKER_KEY")
+    factory.required_env("FACTORY_GATEWAY_KEY")
     bind_host = factory.required_env("BIND_HOST")
     tools_dir = Path(factory.required_env("TOOLS_DIR"))
     port = int(factory.required_env("PORT"))

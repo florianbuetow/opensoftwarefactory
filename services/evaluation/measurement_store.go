@@ -44,35 +44,15 @@ func (s *service) newRequest(ctx context.Context, base, method, path string, bod
 	return req, nil
 }
 
-func (s *service) readObject(ctx context.Context, id string) (object storedObject, err error) {
-	req, err := s.newRequest(ctx, s.blobs, http.MethodGet, "/blobs/"+id, http.NoBody)
+func (s *service) readObject(ctx context.Context, id string) (storedObject, error) {
+	object, size, err := s.readObjectLimited(ctx, id, s.settings.MaxBlobBytes)
 	if err != nil {
 		return storedObject{}, err
 	}
-	resp, err := s.http.Do(req)
-	if err != nil {
-		return storedObject{}, err
+	if size > s.settings.MaxBlobBytes {
+		return storedObject{}, fmt.Errorf("blob %s exceeds the configured read limit", id)
 	}
-	defer func() { err = closeAfter(err, resp.Body) }()
-	if resp.StatusCode == http.StatusNotFound {
-		return storedObject{}, errNotFound
-	}
-	if resp.StatusCode/100 != 2 {
-		return storedObject{}, fmt.Errorf("reading blob %s: %s", id, resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxBlobBytes))
-	if err != nil {
-		return storedObject{}, err
-	}
-	var created time.Time
-	if rawCreated := resp.Header.Get("X-Created"); rawCreated != "" {
-		var parseErr error
-		created, parseErr = time.Parse(time.RFC3339Nano, rawCreated)
-		if parseErr != nil {
-			return storedObject{}, fmt.Errorf("parsing X-Created header for blob %s: %w", id, parseErr)
-		}
-	}
-	return storedObject{Data: data, Revision: trimETag(resp.Header.Get("ETag")), Created: created}, nil
+	return object, nil
 }
 
 func (s *service) readObjectLimited(ctx context.Context, id string, limit int64) (object storedObject, size int64, err error) {

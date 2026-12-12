@@ -6,6 +6,7 @@ from typing import Any
 import factory
 import httpx
 import pytest
+import runtime
 from server import load_tools
 
 TOOLS_FILE = Path(__file__).parent.parent / "tools" / "factory.py"
@@ -21,8 +22,10 @@ def tools() -> ModuleType:
     return module
 
 
-def fake_blobstore(objects: dict[str, str], stored: Stored | None = None) -> factory.Blobstore:
+def fake_blobstore(objects: dict[str, str], stored: Stored | None = None, requests: list[httpx.Request] | None = None) -> factory.Blobstore:
     def handle(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
         path = request.url.path
         if request.method == "PUT" and path.startswith("/blobs/"):
             assert stored is not None
@@ -79,10 +82,14 @@ def test_analyze_task_complexity_reads_artifact(tools: ModuleType, monkeypatch: 
 
 def test_artifact_round_trip(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     stored: Stored = {}
-    monkeypatch.setattr(tools, "blobstore", fake_blobstore({"a/b": "hello"}, stored))
+    requests: list[httpx.Request] = []
+    monkeypatch.setattr(tools, "blobstore", fake_blobstore({"a/b": "hello"}, stored, requests))
+    monkeypatch.setattr(runtime, "current", type("Current", (), {"get": staticmethod(lambda: {"agent": "agent@v1", "trace": "t1"})})())
     assert tools.get_artifact("a/b") == "hello"
-    assert tools.put_artifact("a/c", "text", "agent", "t1") == "a/c"
-    assert stored == {"a/c": ("text", "agent", "t1")}
+    assert tools.put_artifact("a/c", "text") == "a/c"
+    assert stored == {"a/c": ("text", "agent@v1", "t1")}
+    put_request = next(request for request in requests if request.method == "PUT")
+    assert put_request.headers["If-None-Match"] == "*"
     assert tools.list_artifacts("runs/")["directories"] == ["42"]
     with pytest.raises(factory.NotFoundError):
         tools.get_artifact("missing")

@@ -430,7 +430,7 @@ func TestTeamTurnAutoReplyNeedsTheSendMessageTool(t *testing.T) {
 	}
 	f = teamFakes(t, teamToolsJSON, respond(finalResponse))
 	factoryMCP(t, f, false)
-	if _, err := f.svc.TeamTurn(context.Background(), coderTurn()); err == nil || !strings.Contains(err.Error(), `agent intake@v1 cannot start: configured tool "factory/send_message" is not offered by the MCP gateway`) {
+	if _, err := f.svc.TeamTurn(context.Background(), coderTurn()); err == nil || !strings.Contains(err.Error(), `agent intake@v1 cannot start: configured tool "factory/send_message" is not offered by the tool gateway`) {
 		t.Fatalf("gateway without the tool: %v", err)
 	}
 }

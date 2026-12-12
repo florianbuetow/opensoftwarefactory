@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -88,4 +89,72 @@ func TestSQLDBRunSynchronizationIsDisabledWithoutDependencies(t *testing.T) {
 	server.syncRunStart(t.Context(), nil)
 	server.syncRunStart(t.Context(), &RunRecord{})
 	server.syncRunDelete(t.Context(), "trace")
+}
+
+func TestConfigurationReferenceSynchronizationUsesExactVersionedKeys(t *testing.T) {
+	var got configReferenceEdge
+	sqldb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != configReferencesTestPath {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sqldb.Close()
+	s := &server{sqldbURL: sqldb.URL, httpClient: sqldb.Client(), sqldbTimeout: time.Second}
+	source := configReference{Kind: "workflow", Name: "group/build", Version: "v3"}
+	targets := []configReference{{Kind: "agent", Name: "group/coder", Version: "v2"}}
+	if err := s.syncConfigReferences(t.Context(), source, targets); err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != source || len(got.Targets) != 1 || got.Targets[0] != targets[0] {
+		t.Fatalf("edge %+v", got)
+	}
+}
+
+func TestRunConfigurationReferencesIncludeEveryPinnedKind(t *testing.T) {
+	meta := RunMetadata{
+		Workflow:  WorkflowVersion{Name: "top", Version: 2},
+		Workflows: []WorkflowVersion{{Name: "nested", Version: 1}},
+		Agents: map[string]any{
+			"team/coder@v3": AgentSettings{Skills: map[string]string{"git": "v4"}, PolicyVersions: map[string]string{"quality": "v5"}},
+		},
+	}
+	refs := runConfigReferences(&meta)
+	want := []configReference{
+		{Kind: "agent", Name: "team/coder", Version: "v3"},
+		{Kind: "policy", Name: "quality", Version: "v5"},
+		{Kind: "skill", Name: "git", Version: "v4"},
+		{Kind: "workflow", Name: "nested", Version: "v1"},
+		{Kind: "workflow", Name: "top", Version: "v2"},
+	}
+	if len(refs) != len(want) {
+		t.Fatalf("references %+v", refs)
+	}
+	for i := range want {
+		if refs[i] != want[i] {
+			t.Fatalf("reference %d = %+v, want %+v", i, refs[i], want[i])
+		}
+	}
+}
+
+func TestStoredWorkflowMigrationIndexesVersionsWithoutAssumingLegacyReferenceCoverage(t *testing.T) {
+	requests := []string{}
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer index.Close()
+	s := &server{
+		workflows: storeWorkflows(t, sampleConfig), sqldbURL: index.URL, httpClient: index.Client(),
+		sqldbTimeout: time.Second, maxBodyBytes: testMaxBodyBytes, logger: slog.New(slog.DiscardHandler),
+	}
+	if err := s.indexStoredWorkflows(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1 || requests[0] != "PUT /api/config-versions" {
+		t.Fatalf("migration requests %v", requests)
+	}
 }

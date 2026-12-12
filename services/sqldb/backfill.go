@@ -58,6 +58,9 @@ func (s *service) backfill(ctx context.Context) error {
 	if err := s.backfillMeasurements(ctx); err != nil {
 		return fmt.Errorf("backfilling measurements: %w", err)
 	}
+	if err := s.backfillEvaluationSets(ctx); err != nil {
+		return fmt.Errorf("backfilling evaluation sets: %w", err)
+	}
 	if err := s.backfillCosts(ctx); err != nil {
 		return fmt.Errorf("backfilling costs: %w", err)
 	}
@@ -280,6 +283,39 @@ func (s *service) backfillMeasurements(ctx context.Context) error {
 			if err := s.upsertMeasurement(ctx, &m); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (s *service) backfillEvaluationSets(ctx context.Context) error {
+	listing, err := s.listBlobs(ctx, "evaluation-sets")
+	if err != nil {
+		return err
+	}
+	for _, obj := range listing.Objects {
+		raw, ok, readErr := s.readBlob(ctx, obj.ID)
+		if readErr != nil || !ok {
+			continue
+		}
+		var stored struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Runs []struct {
+				TraceID string `json:"trace_id"`
+			} `json:"runs"`
+		}
+		if json.Unmarshal(raw, &stored) != nil || stored.ID == "" || stored.Name == "" {
+			continue
+		}
+		set := evaluationSetIndex{ID: stored.ID, Name: stored.Name, RunIDs: make([]string, 0, len(stored.Runs))}
+		for _, run := range stored.Runs {
+			if measurementTraceID.MatchString(run.TraceID) {
+				set.RunIDs = append(set.RunIDs, run.TraceID)
+			}
+		}
+		if err := s.upsertEvaluationSet(ctx, set); err != nil {
+			return err
 		}
 	}
 	return nil

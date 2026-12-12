@@ -13,7 +13,9 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: agent
+        factory.open-software.dev/runtime: worker
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
@@ -28,6 +30,11 @@ spec:
           imagePullPolicy: Never
           args: ["-config", "/config/config.yaml"]
           env:
+            - name: FACTORY_WORKER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: worker
             - name: EVALUATION_URL
               value: http://evaluation:8080
             - name: TEMPORAL_ADDRESS
@@ -38,12 +45,6 @@ spec:
               value: ":8080"
             - name: BLOB_URL
               value: http://blobstore:8080/blobs
-            - name: AGENT_REGISTRY_URL
-              value: http://agent-registry:8080
-            - name: POLICY_REGISTRY_URL
-              value: http://policy-registry:8080
-            - name: SKILL_REGISTRY_URL
-              value: http://skill-registry:8080
             - name: LLM_URL
               value: http://llm-gateway:8080/v1
             - name: TOOL_GATEWAY_URL

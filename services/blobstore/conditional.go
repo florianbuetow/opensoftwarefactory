@@ -103,8 +103,8 @@ func newRevision() (string, error) {
 }
 
 func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCondition) (revision string, status int, err error) {
-	if err = s.tx.fatalErr(); err != nil {
-		return "", 0, err
+	if fatalErr := s.tx.fatalErr(); fatalErr != nil {
+		return "", 0, fatalErr
 	}
 	// Stage and sync the incoming body before acquiring the key's write lock so
 	// network I/O and body fsync never block concurrent readers or other keys.
@@ -137,8 +137,8 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 	kl := s.tx.keyLock(id)
 	kl.Lock()
 	defer kl.Unlock()
-	if err = s.tx.fatalErr(); err != nil {
-		return "", 0, err
+	if fatalErr := s.tx.fatalErr(); fatalErr != nil {
+		return "", 0, fatalErr
 	}
 	object, _, _ := s.paths(id)
 	info, statErr := os.Stat(object)
@@ -168,8 +168,8 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 	m.Size, m.Revision = size, revision
 	j := transactionJournal{Operation: "put", ID: id, Stage: stagePath, Meta: m, PreviousTrace: current.TraceID}
 	journalPath := filepath.Join(s.transactions, revision+".json")
-	if err = writeJSONAtomic(journalPath, &j); err != nil {
-		return "", 0, err
+	if journalErr := writeJSONAtomic(journalPath, &j); journalErr != nil {
+		return "", 0, journalErr
 	}
 	if err = s.replayTransaction(journalPath, &j); err != nil {
 		if recoveryErr := s.replayTransaction(journalPath, &j); recoveryErr != nil {
@@ -185,7 +185,7 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 // objectSizeLimit preserves the established cap for ordinary blobs. Skills are
 // explicitly unbounded because one immutable skill version may contain large text files.
 func (s *store) objectSizeLimit(id string) int64 {
-	if strings.HasPrefix(id, "skills/") {
+	if strings.HasPrefix(id, skillNamespace+"/") {
 		return 0
 	}
 	return s.maxObjectBytes
@@ -206,8 +206,8 @@ func (s *store) commitDelete(id string) (status int, err error) {
 	kl := s.tx.keyLock(id)
 	kl.Lock()
 	defer kl.Unlock()
-	if err = s.tx.fatalErr(); err != nil {
-		return 0, err
+	if fatalErr := s.tx.fatalErr(); fatalErr != nil {
+		return 0, fatalErr
 	}
 	object, _, _ := s.paths(id)
 	info, err := os.Stat(object)
@@ -224,8 +224,8 @@ func (s *store) commitDelete(id string) (status int, err error) {
 	}
 	j := transactionJournal{Operation: "delete", ID: id, PreviousTrace: current.TraceID}
 	journalPath := filepath.Join(s.transactions, txnID+".json")
-	if err = writeJSONAtomic(journalPath, &j); err != nil {
-		return 0, err
+	if journalErr := writeJSONAtomic(journalPath, &j); journalErr != nil {
+		return 0, journalErr
 	}
 	if err = s.replayTransaction(journalPath, &j); err != nil {
 		if recoveryErr := s.replayTransaction(journalPath, &j); recoveryErr != nil {

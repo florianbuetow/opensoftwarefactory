@@ -27,6 +27,16 @@ spec:
           image: opensoftwarefactory-factory-ui:local
           imagePullPolicy: Never
           env:
+            - name: FACTORY_POD_CIDR
+              valueFrom:
+                configMapKeyRef:
+                  name: factory-network
+                  key: pod-cidr
+            - name: FACTORY_REGISTRY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: registry
             - name: FACTORY_SEED_DIR
               value: /seed-root/current/factory-ui
             - name: ORCHESTRATOR_URL

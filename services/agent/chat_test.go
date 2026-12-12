@@ -26,12 +26,27 @@ func chatBody() map[string]string {
 	}
 }
 
+func assignedChatRequest(data []byte) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(string(data)))
+	r.Header.Set("Authorization", "Bearer test-worker")
+	return r
+}
+
+func TestChatCannotBypassOrchestrator(t *testing.T) {
+	f := newFakes(t, chatAgentJSON)
+	w := httptest.NewRecorder()
+	f.svc.routes().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/chat", http.NoBody))
+	if w.Code != http.StatusForbidden || len(f.llmReqs) != 0 {
+		t.Fatalf("unassigned chat returned %d and made %d model requests", w.Code, len(f.llmReqs))
+	}
+}
+
 // postChat sends one request to the chat API and returns the status and the decoded body.
 func postChat(t *testing.T, f *fakes, body any) (status int, out map[string]any) {
 	t.Helper()
 	data, _ := json.Marshal(body)
 	rec := httptest.NewRecorder()
-	f.svc.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(string(data))))
+	f.svc.routes().ServeHTTP(rec, assignedChatRequest(data))
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("response %d is not JSON: %s", rec.Code, rec.Body.String())
 	}
@@ -307,7 +322,7 @@ func TestChatConcurrentMessagesToOneTabAreAllKept(t *testing.T) {
 			body["message"] = "message " + strings.Repeat("x", i+1)
 			data, _ := json.Marshal(body)
 			rec := httptest.NewRecorder()
-			f.svc.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(string(data))))
+			f.svc.routes().ServeHTTP(rec, assignedChatRequest(data))
 			codes <- rec.Code
 		}()
 	}
@@ -355,7 +370,7 @@ func TestChatClientDisconnectKeepsTheMessage(t *testing.T) {
 	})
 	data, _ := json.Marshal(chatBody())
 	rec := httptest.NewRecorder()
-	f.svc.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(string(data))).WithContext(ctx))
+	f.svc.routes().ServeHTTP(rec, assignedChatRequest(data).WithContext(ctx))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}

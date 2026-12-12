@@ -62,7 +62,7 @@ func (c *conditionalMemory) PutIfMatch(_ context.Context, id string, data []byte
 func TestInitializeIntakeRetriesSameExecutionAndStopsAnother(t *testing.T) {
 	store := &conditionalMemory{data: map[string][]byte{}}
 	a := Activities{Store: store, Conditional: store}
-	req := InitializeIntakeRequest{TraceID: "run", ExecutionID: "exec-1", Definition: Definition{Name: "group/score", Version: 2}, Intake: IntakeInput{BindingID: "binding", BindingRevision: "rev", EventID: "event", Event: []byte(`{"trace_id":"target"}`), Binding: []byte(`{"id":"binding"}`)}}
+	req := InitializeIntakeRequest{TraceID: "run", ExecutionID: "exec-1", Definition: Definition{Name: "group/score", Version: 2}, Intake: IntakeInput{Metadata: json.RawMessage(`{"agents":{"test/judge@v1":{"tools":["factory/read_trace"]}}}`), BindingID: "binding", BindingRevision: "rev", EventID: "event", Event: []byte(`{"trace_id":"target"}`), Binding: []byte(`{"id":"binding"}`)}}
 	req.Intake.AcceptanceHash, _ = IntakeAcceptanceHash(&req.Definition, &req.Intake)
 	first, err := a.InitializeIntake(context.Background(), &req)
 	if err != nil || !first.Proceed {
@@ -87,7 +87,7 @@ func TestInitializeIntakeRetriesSameExecutionAndStopsAnother(t *testing.T) {
 	if got := string(store.data["runs/run/run.json"]); !strings.Contains(got, `"execution_id": "exec-1"`) {
 		t.Fatalf("run record lacks execution identity: %s", got)
 	}
-	if _, ok := store.data["runs/run/metadata.json"]; !ok {
+	if raw := store.data["runs/run/metadata.json"]; !strings.Contains(string(raw), "factory/read_trace") {
 		t.Fatal("intake metadata was not initialized")
 	}
 	req.ExecutionID = "exec-2"
@@ -108,7 +108,7 @@ func TestInitializeIntakeRequiresConditionalStore(t *testing.T) {
 func TestInitializeIntakeTakesOverOnlyClaimedMatchingReceipt(t *testing.T) {
 	store := &conditionalMemory{data: map[string][]byte{}}
 	a := Activities{Store: store, Conditional: store}
-	req := InitializeIntakeRequest{TraceID: "run", ExecutionID: "old", Definition: Definition{Name: "group/score", Version: 2}, Intake: IntakeInput{BindingID: "b", BindingRevision: "r", EventID: "e", Event: []byte(`{"trace_id":"target"}`), Binding: []byte(`{"id":"b"}`)}}
+	req := InitializeIntakeRequest{TraceID: "run", ExecutionID: "old", Definition: Definition{Name: "group/score", Version: 2}, Intake: IntakeInput{Metadata: json.RawMessage(`{"agents":{"test/judge@v1":{"tools":["factory/read_trace"]}}}`), BindingID: "b", BindingRevision: "r", EventID: "e", Event: []byte(`{"trace_id":"target"}`), Binding: []byte(`{"id":"b"}`)}}
 	req.Intake.AcceptanceHash, _ = IntakeAcceptanceHash(&req.Definition, &req.Intake)
 	if out, err := a.InitializeIntake(context.Background(), &req); err != nil || !out.Proceed {
 		t.Fatalf("first=%+v err=%v", out, err)

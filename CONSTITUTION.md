@@ -127,6 +127,10 @@ A human-in-the-loop gate is a step in the workflow graph. Execution pauses until
 
 The browser calls `/api/...` on `factory-ui`, which proxies backend services. The UI never calls Claude Code or any agent CLI; agents run in the agent service. From the browser, `factory-ui` forwards blobstore writes only for task files, task templates, and session files. The cluster view is read-only, and only the model list call reaches `llm-gateway`.
 
+## Agents access Factory capabilities through tool-gateway
+
+Agents exercise Factory capabilities only through explicitly granted, purpose-specific Factory tools served by tool-gateway. Agents and their execution environments have no direct registry access. A running agent cannot change its own grants. Human gate decisions remain human actions.
+
 ## MCP tools are allowlist-gated
 
 An MCP tool call is executed only when the tool name is in `allowlist.json` and absent from `denylist.json`. A name on the denylist is refused even if it is also on the allowlist, and an unlisted name is refused. `mcp-gateway` does not auto-register servers.

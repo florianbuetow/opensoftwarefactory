@@ -136,3 +136,25 @@ func TestSeedWorkflowsRejectsMissingDirectoryWithoutWriting(t *testing.T) {
 		t.Fatal("missing seed directory changed the stored workflows")
 	}
 }
+
+func TestSeedAddsNewVersionWithoutReplacingExistingVersion(t *testing.T) {
+	store := storeWorkflows(t, `workflows:
+  - name: test/one
+    version: 1
+    description: original
+    steps: [{id: work, service: agent, agent: test/echo@v1}]
+`)
+	seed := seedDirectory(t)
+	writeSeedTestFile(t, filepath.Join(seed, "one.yaml"), `workflows:
+  - name: test/one
+    version: 1
+    description: changed
+    steps: [{id: work, service: agent, agent: test/echo@v1}]
+  - name: test/one
+    version: 2
+    steps: [{id: work, service: agent, agent: test/echo@v2}]
+`)
+	if added, err := seedWorkflows(t.Context(), store, seed); err != nil || added != 1 || store.config.Workflows[0].Description != "original" {
+		t.Fatalf("added=%d config=%+v err=%v", added, store.config, err)
+	}
+}

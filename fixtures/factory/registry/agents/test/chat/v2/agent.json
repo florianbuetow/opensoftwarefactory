@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "name": "test/chat",
+  "description": "Test agent for an interactive step: chats briefly with the person. Used by the factory's own tests only.",
+  "unpack_inputs": true,
+  "models": ["qwen/qwen3.6-35b-a3b"],
+  "effort": "none",
+  "tools": [],
+  "max_turns": 1,
+  "timeout_seconds": 600
+}

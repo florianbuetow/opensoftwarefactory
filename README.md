@@ -13,13 +13,12 @@ A thin software factory on a Kubernetes in Docker (KIND) cluster. Temporal workf
                                       │
          ┌────────────────────────────┼────────────────────────────┐
 ┌────────▼─────────┐         ┌────────▼─────────┐         ┌────────▼─────────┐
-│   orchestrator   │         │  agent-registry  │         │ policy-registry  │
-└────────┬─────────┘         └────────▲─────────┘         └────────▲─────────┘
-         │ workflows                  │ definitions                │ policies
-┌────────▼─────────┐  polls  ┌────────┴─────────┐   MCP   ┌────────┴─────────┐        ┌──────────────────┐
-│     temporal     │◀────────┤      agent       ├────────▶│   mcp-gateway    ├───────▶│ external MCP     │
-└──────────────────┘         └────────┬─────────┘         └──────────────────┘        │ servers/programs │
-                                      │                                               └──────────────────┘
+│   orchestrator   │◀────────┤   tool-gateway   ├────────▶│    registries    │
+└────────┬─────────┘         └────────▲─────────┘         │ agents · skills  │
+         │ workflows                  │ Factory tools     │     policies     │
+┌────────▼─────────┐  polls  ┌────────┴─────────┐         └──────────────────┘
+│     temporal     │◀────────┤      agent       ├────────▶ mcp-gateway ───▶ external MCP
+└──────────────────┘         └────────┬─────────┘
                                       │ model calls
 ┌──────────────────┐  traces ┌────────▼─────────┐         ┌──────────────────┐
 │   openobserve    │◀────────┤   llm-gateway    ├────────▶│ model providers  │
@@ -31,6 +30,11 @@ A thin software factory on a Kubernetes in Docker (KIND) cluster. Temporal workf
 ║                   tool-gateway, and mcp-gateway                            ║
 ╚════════════════════════════════════════════════════════════════════════════╝
 ```
+
+Agents use [Factory tools](services/tool-gateway/README.md) for management.
+The orchestrator records the selected configuration versions at run start.
+The worker obtains its assignment through tool-gateway and never connects to
+a registry. The operator UI and orchestrator retain their own trusted routes.
 
 ## Repository Structure
 
@@ -48,7 +52,7 @@ services/
   openobserve/        Configuration template for OpenObserve: logs, metrics, and traces
   orchestrator/       Runs the workflows on Temporal: steps, gates, and routes (Go)
   registry/           Agent, policy, and skill versions, each with its own registry deployment (Go)
-  tool-gateway/       MCP server for the functions in tools/tools.py (Python)
+  tool-gateway/       MCP server for built-in tools and private worker assignments (Python)
 infra/
   kind/               KIND cluster configuration
   kubernetes/
@@ -67,7 +71,7 @@ package.json          Node settings for scripts/ (ES modules, Node 24+)
 - `kubectl`
 - `just`
 - Node.js 24 or later
-- Go 1.26 or later
+- Go 1.26.12 or later
 - `uv`
 - A local LLM runtime with an OpenAI-compatible API. The default is LM Studio with the model `qwen3.5-9b-mlx` loaded; for another one, see [Using another LLM runtime](#using-another-llm-runtime)
 

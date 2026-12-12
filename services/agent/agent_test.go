@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -125,15 +127,44 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 		"runs/t1/intake": []byte("intent record"),
 	}, putMeta: map[string][2]string{}, putMetricHeaders: map[string]http.Header{}, mcpToolText: "found 3 hits"}
 
-	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/agents/intake/v1" && r.URL.Path != "/agents/intake/triage/v1" {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case namespacesPath:
+			writeBody(t, w, `{"namespaces":["factory","skills","devpod"]}`)
+			return
+		case "/internal/runtime":
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if ref := r.Header.Get("X-Agent-Ref"); ref != "intake@v1" && ref != "intake/triage@v1" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("X-Factory-Assignment", "test-assignment")
+			data, _ := json.Marshal(map[string]any{"name": "intake", "version": "v1", "files": map[string]any{"systemprompt.md": f.prompt, "agent.json": json.RawMessage(f.agent)}})
+			_, _ = w.Write(data)
+			return
+		case "/internal/runtime/skill/tools/git/v3":
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": map[string]string{"SKILL.md": skillRootText}})
+			return
+		case "/internal/runtime/policy/security/review":
+		default:
+			if strings.HasPrefix(r.URL.Path, "/mcp/") {
+				if r.Header.Get("Authorization") != "Bearer test-assignment" && r.Method == http.MethodPost {
+					t.Error("missing assignment")
+				}
+				target, err := url.Parse(f.svc.MCPGatewayURL)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
-		data, _ := json.Marshal(map[string]any{"name": "intake", "version": "v1", "files": map[string]any{"systemprompt.md": f.prompt, "agent.json": json.RawMessage(f.agent)}})
-		_, _ = w.Write(data)
-	}))
-	policySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.policyRequests = append(f.policyRequests, r.URL.Path)
 		content, version, status := f.policyContent, f.policyVersion, f.policyStatus
@@ -142,7 +173,7 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 			http.Error(w, "policy service unavailable", status)
 			return
 		}
-		if r.URL.Path != "/policies/security/review/latest" || content == "" {
+		if content == "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -314,18 +345,18 @@ func newFakes(t *testing.T, agentJSON string, llm ...llmHandler) *fakes {
 			writeBody(t, w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":"+string(id)+",\"result\":{\"content\":[{\"type\":\"text\",\"text\":"+string(text)+"}],\"isError\":"+strconv.FormatBool(f.mcpToolError)+"}}\n\n")
 		}
 	}))
-	for _, s := range []*httptest.Server{registry, policySrv, blob, llmSrv, mcpSrv} {
+	for _, s := range []*httptest.Server{gateway, blob, llmSrv, mcpSrv} {
 		t.Cleanup(s.Close)
 	}
 	f.svc = &Service{
-		Settings:          testAgentSettings(),
-		Store:             HTTPStore{BaseURL: blob.URL + "/blobs", Client: http.DefaultClient, MaxListBytes: testAgentSettings().MaxBlobListBytes},
-		RegistryURL:       registry.URL,
-		PolicyRegistryURL: policySrv.URL,
-		LLMURL:            llmSrv.URL + "/v1",
-		MCPGatewayURL:     mcpSrv.URL,
-		HTTP:              http.DefaultClient,
-		Logger:            slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Settings:       testAgentSettings(),
+		Store:          HTTPStore{BaseURL: blob.URL + "/blobs", Client: http.DefaultClient, MaxListBytes: testAgentSettings().MaxBlobListBytes},
+		ToolGatewayURL: gateway.URL,
+		WorkerKey:      "test-worker",
+		LLMURL:         llmSrv.URL + "/v1",
+		MCPGatewayURL:  mcpSrv.URL,
+		HTTP:           http.DefaultClient,
+		Logger:         slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	}
 	return f
 }
@@ -975,7 +1006,7 @@ func TestDiscoverToolsRoutesFactoryToToolGatewayAndExternalToMCPGateway(t *testi
 	var toolGatewayPaths []string
 	toolSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		toolGatewayPaths = append(toolGatewayPaths, r.Method+" "+r.URL.Path)
-		if r.Method == http.MethodGet && r.URL.Path == "/api/namespaces" {
+		if r.Method == http.MethodGet && r.URL.Path == namespacesPath {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"namespaces":["factory"]}`))
 			return

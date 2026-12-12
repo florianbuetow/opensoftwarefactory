@@ -132,7 +132,7 @@ func TestAgentUsesRealGatewayForHTTPAndStdioTools(t *testing.T) {
 
 	blobAddress := integrationAddr(t)
 	blobURL := "http://" + blobAddress
-	integrationLaunch(t, otelEnv, blobBinary, "-addr", blobAddress, "-data", t.TempDir(), "-config", "../../infra/kubernetes/base/blobstore/config.yaml")
+	integrationLaunch(t, append(otelEnv, "FACTORY_REGISTRY_KEY=fixture-registry"), blobBinary, "-addr", blobAddress, "-data", t.TempDir(), "-config", "../../infra/kubernetes/base/blobstore/config.yaml")
 	integrationWaitHTTP(t, blobURL+"/healthz")
 
 	mockAddress := integrationAddr(t)

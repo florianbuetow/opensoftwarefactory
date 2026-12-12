@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 // sessionChatRequest is the body of POST /chat: one user message for one tab of a session.
 type sessionChatRequest struct {
+	Workflow  string            `json:"workflow"`
 	TraceID   string            `json:"trace_id"`
 	StepID    string            `json:"step_id"`
 	Session   string            `json:"session"`
@@ -175,6 +177,10 @@ func (s *Service) writeChatJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (s *Service) handleChat(w http.ResponseWriter, r *http.Request) {
+	if s.WorkerKey == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.WorkerKey)) != 1 {
+		s.writeChatJSON(w, http.StatusForbidden, map[string]string{"error": "chat requires an orchestrator assignment"})
+		return
+	}
 	var req sessionChatRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.Settings.MaxChatBodyBytes)).Decode(&req); err != nil {
 		s.writeChatJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
@@ -252,7 +258,7 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 	ctx, span := otel.Tracer("opensoftwarefactory/agent").Start(ctx, "agent.chat",
 		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.step", req.StepID), attribute.String("factory.agent", ref)))
 	defer span.End()
-	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, StepID: req.StepID, Agent: ref, OutputArtifact: chatID}, ref, 1)
+	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, Workflow: req.Workflow, DevPod: req.DevPod, StepID: req.StepID, Agent: ref, OutputArtifact: chatID}, ref, 1)
 	ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
 	ctx = withSkills(ctx, req.Skills, req.SkillScriptTimeoutSeconds)
 	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "chat", chatID, "created_by", req.CreatedBy)
@@ -286,6 +292,13 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 		}
 	}
 
+	ctx = withWorkspace(ctx, req.Session, "")
+	ctx = withAssignment(ctx)
+	defer func() {
+		if releaseErr := s.releaseAssignment(ctx); releaseErr != nil {
+			retErr = errors.Join(retErr, releaseErr)
+		}
+	}()
 	prompt, def, err := s.loadAgent(ctx, name, version)
 	if err != nil {
 		var app *temporal.ApplicationError

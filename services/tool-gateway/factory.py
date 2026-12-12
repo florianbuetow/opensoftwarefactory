@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
@@ -14,9 +15,7 @@ REGISTRY_VERSION = re.compile(r"^v[1-9][0-9]*$")
 WORKFLOW_SEGMENT = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 WORKFLOW_VERSION_SEGMENT = re.compile(r"^v\d+$")
 TRACE_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
-TIMEOUT = 10.0
-
-
+type QueryValue = str | int | float | bool | None
 CONFIG_KEYS = (
     "max_name_depth",
     "watch_interval_seconds",
@@ -26,6 +25,9 @@ CONFIG_KEYS = (
     "max_pull_limit",
     "max_search_matches",
     "max_match_text",
+    "http_timeout_seconds",
+    "connector_tool_timeout_seconds",
+    "migration_timeout_seconds",
 )
 
 
@@ -82,6 +84,11 @@ def config_int(key: str) -> int:
 def max_name_depth() -> int:
     """Return the configured maximum slash-separated name depth."""
     return config_int("max_name_depth")
+
+
+def http_timeout() -> float:
+    """Return the configured timeout for calls to Factory services."""
+    return float(config_int("http_timeout_seconds"))
 
 
 class NotFoundError(LookupError):
@@ -153,6 +160,26 @@ def _check_registry_version(version: object) -> str:
     return version
 
 
+def _check_registry_read_version(version: object) -> str:
+    if version == "latest":
+        return "latest"
+    return _check_registry_version(version)
+
+
+def _check_resource_id(value: object, kind: str) -> str:
+    if not isinstance(value, str) or not SEGMENT.fullmatch(value):
+        raise ValueError(f"invalid {kind} id {value!r}")
+    return value
+
+
+def _catalog_params(cursor: str, limit: int) -> dict[str, QueryValue]:
+    if len(cursor) > 2048:
+        raise ValueError("cursor is too long")
+    if not _is_int(limit) or not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+    return {"cursor": cursor, "limit": limit}
+
+
 def _check_workflow_name(name: object) -> str:
     limit = max_name_depth()
     if not isinstance(name, str) or not name or "\n" in name:
@@ -179,7 +206,7 @@ class Blobstore:
     """The blobstore service, which keeps artifacts as text under slash-separated IDs."""
 
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
-        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
 
     def get(self, object_id: str) -> str:
         """Return the text of an object; NotFoundError if it does not exist."""
@@ -187,9 +214,11 @@ class Blobstore:
         _raise_for_status(response, f"object {object_id!r}")
         return response.text
 
-    def put(self, object_id: str, content: str, creator: str, trace_id: str) -> None:
+    def put(self, object_id: str, content: str, creator: str, trace_id: str, create_only: bool) -> None:
         """Store content under object_id with its creator and trace ID as metadata."""
         headers = {"X-Creator": creator, "X-Trace-Id": trace_id}
+        if create_only:
+            headers["If-None-Match"] = "*"
         response = self.client.put(f"/blobs/{_check_id(object_id)}", content=content.encode(), headers=headers)
         _raise_for_status(response, f"object {object_id!r}")
 
@@ -215,26 +244,61 @@ class PolicyRegistry:
     """The policy registry service, which keeps versioned policies."""
 
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
-        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
 
     def fetch(self, policy_id: str, version: str) -> dict[str, Any]:
         """Return {"name","version","created","creator","files":{"policy.md": ...}}."""
-        if not SEGMENT.match(policy_id) or not SEGMENT.match(version):
-            raise ValueError(f"invalid policy id or version: {policy_id!r} {version!r}")
-        response = self.client.get(f"/policies/{quote(policy_id)}/{quote(version)}")
+        checked_name = _check_registry_name(policy_id, "policy")
+        checked_version = _check_registry_read_version(version)
+        path = "/policies/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        response = self.client.get(f"{path}/{quote(checked_version, safe='')}")
         _raise_for_status(response, f"policy {policy_id!r} version {version!r}")
         policy: dict[str, Any] = response.json()
         return policy
+
+    def list(self, cursor: str, limit: int) -> dict[str, Any]:
+        """List policy names and versions."""
+        response = self.client.get("/policies", params=_catalog_params(cursor, limit))
+        _raise_for_status(response, "policies")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def create(self, name: str, files: dict[str, Any]) -> dict[str, Any]:
+        """Create the first version of a policy."""
+        return self._post(name, files, {"create": "true"})
+
+    def update(self, name: str, base_version: str, files: dict[str, Any]) -> dict[str, Any]:
+        """Create the next policy version with an optimistic precondition."""
+        return self._post(name, files, {"base_version": _check_registry_version(base_version)})
+
+    def validate(self, name: str, files: dict[str, Any]) -> dict[str, Any]:
+        """Validate policy files without storing them."""
+        return self._post(name, files, {"validate": "true"})
+
+    def delete(self, name: str, version: str) -> dict[str, Any]:
+        """Delete an unreferenced policy or version."""
+        checked_name = _check_registry_name(name, "policy")
+        path = "/policies/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        if version:
+            path += "/" + quote(_check_registry_version(version), safe="")
+        response = self.client.delete(path, headers={"X-Creator": "tool-gateway"})
+        _raise_for_write(response, f"policy {checked_name!r}")
+        return {"deleted": True, "name": checked_name, **({"version": version} if version else {})}
+
+    def _post(self, name: str, files: dict[str, Any], params: dict[str, str]) -> dict[str, Any]:
+        checked_name = _check_registry_name(name, "policy")
+        path = "/policies/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        response = self.client.post(path, params=params, json={"files": files}, headers={"X-Creator": "tool-gateway"})
+        _raise_for_write(response, f"policy {checked_name!r}")
+        result: dict[str, Any] = response.json()
+        return result
 
 
 class Connectors:
     """The connector service, which checks and runs every tool call on a dev pod."""
 
-    # A command in a dev pod may run for ten minutes; the call must outlast it.
-    TOOL_TIMEOUT = 660.0
-
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
-        self.client = httpx.Client(base_url=base_url, timeout=self.TOOL_TIMEOUT, transport=transport)
+        self.client = httpx.Client(base_url=base_url, timeout=float(config_int("connector_tool_timeout_seconds")), transport=transport)
 
     def tool(self, pod: str, tool: str, args: dict[str, Any], agent: str, run: str) -> object:
         """Run one dev pod tool and return its result.
@@ -279,7 +343,7 @@ class TraceEvidence:
     """Read-only, bounded access to execution evidence; never accepts arbitrary URLs or SQL."""
 
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
-        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
 
     def read(self, trace_id: str, execution_id: str, cursor: str, limit: int) -> dict[str, Any]:
         """Return one page of the spans and artifact references of a workflow execution."""
@@ -331,7 +395,7 @@ class VersionedRegistry:
 
     def __init__(self, base_url: str, prefix: str, transport: httpx.BaseTransport | None) -> None:
         self.prefix = prefix
-        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
 
     def _post(self, name: str, files: dict[str, Any], params: dict[str, str]) -> dict[str, Any]:
         checked_name = _check_registry_name(name, self.prefix)
@@ -353,12 +417,53 @@ class VersionedRegistry:
         checked_version = _check_registry_version(base_version)
         return self._post(name, files, {"base_version": checked_version})
 
+    def list(self, cursor: str, limit: int) -> dict[str, Any]:
+        """List registry entries and versions."""
+        response = self.client.get(f"/{self.prefix}", params=_catalog_params(cursor, limit))
+        _raise_for_status(response, self.prefix)
+        result: dict[str, Any] = response.json()
+        return result
+
+    def fetch(self, name: str, version: str) -> dict[str, Any]:
+        """Get one complete registry version."""
+        checked_name = _check_registry_name(name, self.prefix)
+        checked_version = _check_registry_read_version(version)
+        path = f"/{self.prefix}/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        response = self.client.get(f"{path}/{quote(checked_version, safe='')}")
+        _raise_for_status(response, f"{self.prefix} {checked_name!r} {checked_version}")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def validate(self, name: str, files: dict[str, Any]) -> dict[str, Any]:
+        """Validate files without storing a registry version."""
+        checked_name = _check_registry_name(name, self.prefix)
+        path = f"/{self.prefix}/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        response = self.client.post(
+            path,
+            params={"validate": "true"},
+            json={"files": files},
+            headers={"X-Creator": "tool-gateway"},
+        )
+        _raise_for_write(response, f"{self.prefix} {checked_name!r}")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def delete(self, name: str, version: str) -> dict[str, Any]:
+        """Delete an unreferenced entry or version."""
+        checked_name = _check_registry_name(name, self.prefix)
+        path = f"/{self.prefix}/" + "/".join(quote(segment, safe="") for segment in checked_name.split("/"))
+        if version:
+            path += "/" + quote(_check_registry_version(version), safe="")
+        response = self.client.delete(path, headers={"X-Creator": "tool-gateway"})
+        _raise_for_write(response, f"{self.prefix} {checked_name!r}")
+        return {"deleted": True, "name": checked_name, **({"version": version} if version else {})}
+
 
 class Orchestrator:
     """Client for the orchestrator service's versioned workflow API."""
 
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
-        self.client = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
 
     def _post_workflow(self, name: str, definition: object, params: dict[str, str]) -> dict[str, Any]:
         checked_name = _check_workflow_name(name)
@@ -382,6 +487,39 @@ class Orchestrator:
         """Store the next version of an existing workflow when latest matches base_version."""
         checked_version = _check_workflow_version(base_version)
         return self._post_workflow(name, definition, {"base_version": str(checked_version)})
+
+    def list_workflows(self) -> dict[str, Any]:
+        """List workflow names and versions."""
+        return self._json("GET", "/api/workflows", params=None, json=None, what="workflows", allow_empty=False)
+
+    def get_workflow(self, name: str, version: int) -> dict[str, Any]:
+        """Get one complete workflow version."""
+        checked_name = _check_workflow_name(name)
+        checked_version = _check_workflow_version(version)
+        path = f"/api/workflows/{quote(checked_name, safe='')}/versions/{checked_version}"
+        return self._json(
+            "GET", path, params=None, json=None, what=f"workflow {checked_name!r} version {checked_version}", allow_empty=False
+        )
+
+    def validate_workflow(self, name: str, definition: dict[str, Any]) -> dict[str, Any]:
+        """Validate a workflow without storing it."""
+        checked_name = _check_workflow_name(name)
+        path = f"/api/workflows/{quote(checked_name, safe='')}/validate"
+        return self._json("POST", path, params=None, json=definition, what=f"workflow {checked_name!r}", allow_empty=False)
+
+    def rename_workflow(self, name: str, new_name: str) -> dict[str, Any]:
+        """Rename a workflow across all versions."""
+        checked_name = _check_workflow_name(name)
+        checked_new_name = _check_workflow_name(new_name)
+        path = f"/api/workflows/{quote(checked_name, safe='')}/rename"
+        return self._json("POST", path, params=None, json={"name": checked_new_name}, what=f"workflow {checked_name!r}", allow_empty=False)
+
+    def delete_workflow(self, name: str) -> dict[str, Any]:
+        """Delete an unreferenced workflow."""
+        checked_name = _check_workflow_name(name)
+        path = f"/api/workflows/{quote(checked_name, safe='')}"
+        self._json("DELETE", path, params=None, json=None, what=f"workflow {checked_name!r}", allow_empty=True)
+        return {"deleted": True, "name": checked_name}
 
     def start_workflow(self, workflow_name: str, workflow_version: int, input_artifact_id: str) -> dict[str, Any]:
         """Start a pinned workflow version asynchronously with an existing input artifact."""
@@ -417,6 +555,110 @@ class Orchestrator:
         status: dict[str, Any] = response.json()
         return status
 
+    def list_runs(
+        self,
+        workflow: str,
+        version: int,
+        status: str,
+        started_after: str,
+        started_before: str,
+        limit: int,
+    ) -> dict[str, Any]:
+        """List a bounded page of runs."""
+        if workflow:
+            _check_workflow_name(workflow)
+        if version and not _is_int(version):
+            raise ValueError("version must be a positive integer or zero")
+        if version < 0 or not _is_int(limit) or not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500 and version cannot be negative")
+        params: dict[str, QueryValue] = {"limit": limit}
+        if workflow:
+            params["workflow"] = workflow
+        if version:
+            params["version"] = version
+        if status:
+            params["status"] = status
+        if started_after:
+            params["started_after"] = started_after
+        if started_before:
+            params["started_before"] = started_before
+        return self._json("GET", "/api/runs", params=params, json=None, what="workflow runs", allow_empty=False)
+
+    def delete_run(self, trace_id: str) -> dict[str, Any]:
+        """Delete one disposable run."""
+        checked_trace = _check_trace_id(trace_id)
+        self._json("DELETE", f"/api/runs/{checked_trace}", params=None, json=None, what=f"workflow run {checked_trace!r}", allow_empty=True)
+        return {"deleted": True, "trace_id": checked_trace}
+
+    def repeat_run(self, trace_id: str, mode: str, options: dict[str, Any]) -> dict[str, Any]:
+        """Rerun or backtest a recorded run."""
+        checked_trace = _check_trace_id(trace_id)
+        if mode not in {"rerun", "backtest"}:
+            raise ValueError("mode must be rerun or backtest")
+        return self._json(
+            "POST", f"/api/runs/{checked_trace}/{mode}", params=None, json=options, what=f"{mode} {checked_trace!r}", allow_empty=False
+        )
+
+    def list_pending_gates(self) -> dict[str, Any]:
+        """List pending human gate decisions."""
+        return self._json("GET", "/api/decisions", params=None, json=None, what="pending workflow gates", allow_empty=False)
+
+    def automation(self, resource: str, action: str, resource_id: str, definition: dict[str, Any] | None) -> dict[str, Any]:
+        """Perform one typed schedule or Intake binding operation."""
+        if resource not in {"schedules", "intake/bindings"}:
+            raise ValueError("unknown automation resource")
+        path = f"/api/{resource}"
+        if resource_id:
+            path += f"/{quote(_check_resource_id(resource_id, resource), safe='')}"
+        if action == "list" or action == "get":
+            return self._json("GET", path, params=None, json=None, what=resource, allow_empty=False)
+        if action == "create":
+            return self._json("POST", path, params=None, json=definition or {}, what=resource, allow_empty=False)
+        if action == "update":
+            return self._json("PUT", path, params=None, json=definition or {}, what=resource, allow_empty=False)
+        if action == "delete":
+            self._json("DELETE", path, params=None, json=None, what=resource, allow_empty=True)
+            return {"deleted": True, "id": resource_id}
+        if action == "run" and resource == "schedules":
+            return self._json("POST", path + "/run", params=None, json={}, what="schedule run", allow_empty=False)
+        raise ValueError(f"unsupported {resource} action {action}")
+
+    def configuration_references(self, kind: str, name: str, version: str, direction: str) -> dict[str, Any]:
+        """Read an indexed configuration dependency relationship."""
+        if kind not in {"agent", "skill", "policy", "workflow"} or direction not in {"dependencies", "dependents"}:
+            raise ValueError("invalid configuration kind or reference direction")
+        checked_name = _check_registry_name(name, kind) if kind != "workflow" else _check_workflow_name(name)
+        if kind == "workflow":
+            try:
+                workflow_version = int(version.removeprefix("v"))
+            except ValueError as exc:
+                raise ValueError("workflow versions must be positive integers") from exc
+            checked_version = f"v{_check_workflow_version(workflow_version)}"
+        else:
+            checked_version = _check_registry_version(version)
+        path = f"/api/configuration/{kind}/{quote(checked_name, safe='')}/versions/{checked_version}/{direction}"
+        return self._json("GET", path, params=None, json=None, what=f"{kind} {direction}", allow_empty=False)
+
+    def _json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, QueryValue] | None,
+        json: object | None,
+        what: str,
+        allow_empty: bool,
+    ) -> dict[str, Any]:
+        try:
+            response = self.client.request(method, path, params=params, json=json, headers={"X-Creator": "tool-gateway"})
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
+        _raise_for_write(response, what)
+        if allow_empty and not response.content:
+            return {}
+        result: dict[str, Any] = response.json()
+        return result
+
     def list_team_channels(self, team: str, member: str) -> dict[str, Any]:
         """List channels and unread counts for a team member via the orchestrator."""
         checked_team = _check_id(team)
@@ -431,39 +673,28 @@ class Orchestrator:
     def pull_team_messages(self, team: str, member: str, channel: str, limit: int) -> dict[str, Any]:
         """Pull and acknowledge unread messages for a member on one team channel."""
         checked_team = _check_id(team)
-        try:
-            response = self.client.post(
-                "/internal/teams/pull",
-                json={"team": checked_team, "member": member, "channel": channel, "limit": limit},
-            )
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
-        _raise_for_write(response, f"pull messages {checked_team!r}/{channel!r}")
-        result: dict[str, Any] = response.json()
-        return result
+        return self._json(
+            "POST",
+            "/internal/teams/pull",
+            params=None,
+            json={"team": checked_team, "member": member, "channel": channel, "limit": limit},
+            what=f"pull messages {checked_team!r}/{channel!r}",
+            allow_empty=False,
+        )
 
     def post_team_message(self, team: str, member: str, channel: str, text: str) -> dict[str, Any]:
         """Publish a message from a team member to a team channel via JetStream."""
         checked_team = _check_id(team)
-        try:
-            response = self.client.post(
-                "/api/teams/messages",
-                json={"team": checked_team, "channel": channel, "from": member, "text": text},
-            )
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
-        _raise_for_write(response, f"send message {checked_team!r}/{channel!r}")
-        result: dict[str, Any] = response.json()
-        return result
+        return self._json(
+            "POST",
+            "/api/teams/messages",
+            params=None,
+            json={"team": checked_team, "channel": channel, "from": member, "text": text},
+            what=f"send message {checked_team!r}/{channel!r}",
+            allow_empty=False,
+        )
 
-    def shutdown_run(
-        self,
-        trace_id: str,
-        mode: str,
-        step: str,
-        reason: str,
-        requested_by: str,
-    ) -> dict[str, Any]:
+    def shutdown_run(self, trace_id: str, mode: str, step: str, reason: str, requested_by: str) -> dict[str, Any]:
         """Request cooperative or forced shutdown of a run or step."""
         path = f"/api/runs/{trace_id}/steps/{step}/shutdown" if step else f"/api/runs/{trace_id}/shutdown"
         payload: dict[str, Any] = {"mode": mode}
@@ -471,11 +702,38 @@ class Orchestrator:
             payload["reason"] = reason
         if requested_by:
             payload["requested_by"] = requested_by
-        try:
-            response = self.client.post(path, json=payload)
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"orchestrator did not answer: {type(exc).__name__}") from exc
-        _raise_for_write(response, f"shutdown {trace_id!r}")
+        return self._json("POST", path, params=None, json=payload, what=f"shutdown {trace_id!r}", allow_empty=False)
+
+
+class Evaluation:
+    """Purpose-specific access to evaluation sets and measurements."""
+
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
+
+    def request(self, method: str, path: str, *, params: Mapping[str, QueryValue] | None, payload: object | None) -> dict[str, Any]:
+        """Call one fixed evaluation resource path selected by a tool wrapper."""
+        response = self.client.request(method, path, params=params, json=payload, headers={"X-Creator": "tool-gateway"})
+        _raise_for_write(response, "evaluation")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def run_measurements(self, trace_id: str) -> dict[str, Any]:
+        """Return the indexed numeric aggregate for one run."""
+        checked_trace = _check_trace_id(trace_id)
+        return self.request("GET", f"/api/run-measurements/{checked_trace}", params=None, payload=None)
+
+
+class LLMGateway:
+    """Read-only model catalog exposed by llm-gateway."""
+
+    def __init__(self, base_url: str, transport: httpx.BaseTransport | None) -> None:
+        self.client = httpx.Client(base_url=base_url, timeout=http_timeout(), transport=transport)
+
+    def list_models(self) -> dict[str, Any]:
+        """List configured models."""
+        response = self.client.get("/v1/models")
+        _raise_for_status(response, "models")
         result: dict[str, Any] = response.json()
         return result
 
@@ -489,9 +747,12 @@ def required_env(name: str) -> str:
 
 
 evidence = TraceEvidence(required_env("EVALUATION_URL"), None)
+evaluation = Evaluation(required_env("EVALUATION_URL"), None)
 blobstore = Blobstore(required_env("BLOBSTORE_URL"), None)
 policies = PolicyRegistry(required_env("POLICY_REGISTRY_URL"), None)
 agents = VersionedRegistry(required_env("AGENT_REGISTRY_URL"), "agents", None)
 skills = VersionedRegistry(required_env("SKILL_REGISTRY_URL"), "skills", None)
 orchestrator = Orchestrator(required_env("ORCHESTRATOR_URL"), None)
 connectors = Connectors(required_env("CONNECTORS_URL"), None)
+llm_gateway = LLMGateway(required_env("LLM_GATEWAY_URL"), None)
+tool_catalog: set[str] = set()

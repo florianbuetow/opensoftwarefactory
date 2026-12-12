@@ -16,9 +16,11 @@ import (
 
 const version = "2025-11-25"
 
-var mu sync.Mutex
-var calls []string
-var httpInitialized bool
+var (
+	mu              sync.Mutex
+	calls           []string
+	httpInitialized bool
+)
 
 func response(raw []byte, initialized *bool) map[string]any {
 	var req struct {

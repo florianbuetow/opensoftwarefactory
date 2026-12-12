@@ -92,13 +92,18 @@ flowchart LR
   orchestrator --> jetstream
   integrations -. events .-> jetstream
 
-  agent --> agents
-  agent --> policies
-  agent --> skills
+  agent --> tools
+  tools --> agents
+  tools --> policies
+  tools --> skills
+  tools -. assignments and runs .-> orchestrator
+  tools --> evaluation
+  orchestrator --> agents
+  orchestrator --> skills
+  orchestrator --> policies
   agent --> llm
   agent --> mcp
   agent --> blobs
-  mcp --> tools
   mcp --> integrations
   tools --> connectors
 

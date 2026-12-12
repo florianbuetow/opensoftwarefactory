@@ -36,12 +36,19 @@ spec:
             - -files
             - systemprompt.md,agent.json
           env:
+            - name: FACTORY_REGISTRY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: registry
             - name: OTEL_SERVICE_NAME
               value: agent-registry
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: http://telemetry-collector:4318/v1/traces
             - name: BLOBSTORE_URL
               value: http://blobstore:8080
+            - name: SQLDB_URL
+              value: http://sqldb:8080
             - name: POLICY_REGISTRY_URL
               value: http://policy-registry:8080
             - name: SKILL_REGISTRY_URL

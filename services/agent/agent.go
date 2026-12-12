@@ -233,6 +233,7 @@ const (
 )
 
 type correlation struct {
+	workflow, member, workspace, pod           string
 	traceID, stepID, agentRef, traceparent     string
 	executionID, parentExecutionID, activityID string
 	activityAttempt                            int32
@@ -300,7 +301,7 @@ func withCorrelation(ctx context.Context, req *StepRequest, ref string, attempt 
 	sum := sha256.Sum256([]byte(req.TraceID + "\x00" + req.OutputArtifact + "\x00" + req.StepID + "\x00" + ref + "\x00" + strconv.Itoa(int(attempt))))
 	trace := sha256.Sum256([]byte(req.TraceID))
 	c := correlation{
-		traceID: req.TraceID, stepID: req.StepID, agentRef: ref,
+		traceID: req.TraceID, stepID: req.StepID, agentRef: ref, workflow: req.Workflow, pod: req.DevPod,
 		traceparent:     fmt.Sprintf("00-%x-%x-01", trace[:16], sum[:8]),
 		activityAttempt: attempt,
 		executionID:     req.ExecutionID, parentExecutionID: req.ParentExecutionID,
@@ -487,17 +488,15 @@ func finalModelInputEstimate(events []RunEvent) *int64 {
 
 // Service runs pinned agent definitions as Temporal step activities.
 type Service struct {
-	Store             Store
-	RegistryURL       string
-	PolicyRegistryURL string
-	SkillRegistryURL  string
-	LLMURL            string
-	EvaluationURL     string
-	ToolGatewayURL    string
-	MCPGatewayURL     string
-	HTTP              *http.Client
-	Logger            *slog.Logger
-	Settings          agentSettings
+	HTTP           *http.Client
+	Logger         *slog.Logger
+	Store          Store
+	WorkerKey      string
+	LLMURL         string
+	EvaluationURL  string
+	ToolGatewayURL string
+	MCPGatewayURL  string
+	Settings       agentSettings
 }
 
 var refPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -676,6 +675,12 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	log = s.Logger.With("trace_id", record.TraceID, "step", req.StepID, "agent", ref,
 		"attempt", attempt, "span_id", record.SpanID)
 
+	ctx = withAssignment(ctx)
+	defer func() {
+		if releaseErr := s.releaseAssignment(ctx); releaseErr != nil {
+			retErr = errors.Join(retErr, releaseErr)
+		}
+	}()
 	prompt, def, err := s.loadAgent(ctx, name, version)
 	if err != nil {
 		return StepResult{}, err
@@ -996,26 +1001,34 @@ func (s *Service) persistRunRecord(record *RunRecord, output string, meta Meta) 
 	return nil
 }
 
-// loadAgent fetches systemprompt.md and agent.json from the registry.
+// loadAgent fetches systemprompt.md and agent.json from the assigned gateway context.
 func (s *Service) loadAgent(ctx context.Context, name, version string) (prompt string, def Definition, err error) {
-	// A name may contain folders ("translation/en-2-de"); each segment is escaped on its own.
-	segments := strings.Split(name, "/")
-	for i, seg := range segments {
-		segments[i] = url.PathEscape(seg)
-	}
-	u := strings.TrimRight(s.RegistryURL, "/") + "/agents/" + strings.Join(segments, "/") + "/" + url.PathEscape(version)
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+	u := strings.TrimRight(s.ToolGatewayURL, "/") + "/internal/runtime"
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, http.NoBody)
 	if err != nil {
 		return "", Definition{}, err
 	}
+	setAssignment(hreq)
+	hreq.Header.Set("Authorization", "Bearer "+s.WorkerKey)
 	resp, err := s.HTTP.Do(hreq)
 	if err != nil {
-		return "", Definition{}, fmt.Errorf("agent registry: %w", err)
+		return "", Definition{}, fmt.Errorf("runtime assignment: %w", err)
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
+	if resp.StatusCode == http.StatusOK {
+		token := resp.Header.Get("X-Factory-Assignment")
+		if token == "" {
+			return "", Definition{}, errors.New("missing gateway assignment")
+		}
+		lease, ok := ctx.Value(assignmentKey{}).(*assignment)
+		if !ok {
+			return "", Definition{}, errors.New("worker assignment context is missing")
+		}
+		lease.token = token
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", Definition{}, fmt.Errorf("agent registry: %w", err)
+		return "", Definition{}, fmt.Errorf("runtime assignment: %w", err)
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return "", Definition{}, temporal.NewNonRetryableApplicationError(
@@ -1023,7 +1036,7 @@ func (s *Service) loadAgent(ctx context.Context, name, version string) (prompt s
 		)
 	}
 	if resp.StatusCode/100 != 2 {
-		return "", Definition{}, fmt.Errorf("agent registry: GET %s: %s", u, resp.Status)
+		return "", Definition{}, fmt.Errorf("runtime assignment: POST %s: %s", u, resp.Status)
 	}
 	var entry struct {
 		Files struct {
@@ -1033,7 +1046,7 @@ func (s *Service) loadAgent(ctx context.Context, name, version string) (prompt s
 	}
 	err = json.Unmarshal(body, &entry)
 	if err != nil {
-		return "", Definition{}, fmt.Errorf("agent registry: invalid response: %w", err)
+		return "", Definition{}, fmt.Errorf("runtime assignment: invalid response: %w", err)
 	}
 	if len(entry.Files.Definition.Models) == 0 || entry.Files.Definition.Models[0] == "" {
 		return "", Definition{}, temporal.NewNonRetryableApplicationError(
@@ -1186,12 +1199,14 @@ func modelToolName(ref string, used map[string]string) string {
 	return alias + "_" + sum
 }
 
+const namespacesPath = "/api/namespaces"
+
 func (s *Service) toolGatewayNamespaces(ctx context.Context) (namespaces map[string]bool, err error) {
 	base := strings.TrimRight(strings.TrimSpace(s.ToolGatewayURL), "/")
 	if base == "" {
 		return nil, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/namespaces", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+namespacesPath, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("requesting tool gateway namespaces: %w", err)
 	}
@@ -1265,10 +1280,14 @@ func (s *Service) discoverTools(ctx context.Context, selected []string) (tools [
 	mcpBase := strings.TrimRight(s.MCPGatewayURL, "/")
 	for _, server := range servers {
 		base, gatewayLabel := mcpBase, "the MCP gateway"
+		if server == "factory" && !factoryNamespaces[server] {
+			return nil, nil, errors.Join(errors.New("factory namespace missing from tool gateway"), closeClients())
+		}
 		if factoryNamespaces[server] {
 			base, gatewayLabel = toolBase, "the tool gateway"
 		}
 		client := &mcpClient{
+			builtIn:               factoryNamespaces[server],
 			url:                   base + "/mcp/" + url.PathEscape(server),
 			service:               server,
 			http:                  s.HTTP,

@@ -6,20 +6,22 @@
 #   scheduler         real Blobstore/SQLite/Temporal/Orchestrator processes for restart catch-up & cooldown
 #   github-connector  real JetStream/Temporal/Connectors/MCP Gateway with fake GitHub App & API
 #   integrations      real JetStream/Temporal/Integrations/MCP Gateway with mock SaaS servers
-# Without a test it runs all five.
+#   factory-tools     real agent, assignment, tool-gateway, registry and replay cycle
+# Without a test it runs every case.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tests="measurements workflow-events scheduler github-connector integrations"
+tests="measurements factory-tools workflow-events scheduler github-connector integrations"
 
 usage() {
-  printf 'usage: %s [measurements|workflow-events|scheduler|github-connector|integrations]\n' "$0" >&2
+  printf 'usage: %s [measurements|factory-tools|workflow-events|scheduler|github-connector|integrations]\n' "$0" >&2
   exit 2
 }
 
 run() {
   case "$1" in
     measurements) node scripts/verify-factory-measurements.js ;;
+    factory-tools) node scripts/verify-workflow-events.js factory-tools ;;
     workflow-events) node scripts/verify-workflow-events.js ;;
     scheduler) node scripts/verify-scheduler.js ;;
     github-connector) node scripts/verify-github-connector.js ;;
@@ -35,6 +37,6 @@ case "${1:-}" in
       run "$test"
     done
     ;;
-  measurements | workflow-events | scheduler | github-connector | integrations) run "$1" ;;
+  measurements | factory-tools | workflow-events | scheduler | github-connector | integrations) run "$1" ;;
   *) usage ;;
 esac

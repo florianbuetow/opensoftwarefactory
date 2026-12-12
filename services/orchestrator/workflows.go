@@ -97,8 +97,8 @@ func (s *server) getWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	version, err := strconv.Atoi(r.PathValue("version"))
-	def, ok := c.find(r.PathValue("name"), version)
-	if err != nil || version < 1 || !ok {
+	def, ok, resolveErr := s.findWorkflow(r.Context(), c, r.PathValue("name"), version)
+	if err != nil || version < 1 || resolveErr != nil || !ok {
 		s.fail(w, http.StatusNotFound, errors.New("unknown workflow version"))
 		return
 	}
@@ -185,6 +185,10 @@ func parseWorkflowVersionPreconditions(q url.Values) (createOnly bool, baseVersi
 // postWorkflowVersion stores the body as the next version of the workflow in the path. The
 // orchestrator sets the name, version, time, and creator; the body's values are ignored.
 func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
+	caller, authorized := s.requireFactoryCaller(w, r, "factory/workflow_create", "factory/workflow_update")
+	if !authorized {
+		return
+	}
 	createOnly, baseVersion, err := parseWorkflowVersionPreconditions(r.URL.Query())
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, err)
@@ -205,6 +209,20 @@ func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 	def.Name = r.PathValue("name")
 	def.Created = time.Now().UTC().Format(time.RFC3339)
 	def.CreatedBy = strings.TrimSpace(r.Header.Get("X-Creator"))
+	if caller != nil {
+		candidate, configErr := s.config()
+		if configErr != nil {
+			s.fail(w, http.StatusInternalServerError, configErr)
+			return
+		}
+		candidate.Workflows = append(candidate.Workflows, def)
+		pipeline.PinReferences(candidate.Workflows)
+		candidateDef := candidate.Workflows[len(candidate.Workflows)-1]
+		if authorityErr := s.callerMayRun(r.Context(), caller, candidate, &candidateDef); authorityErr != nil {
+			s.fail(w, http.StatusForbidden, authorityErr)
+			return
+		}
+	}
 	var stored workflowView
 	err = s.change(func(c *Config) error {
 		newest, exists := c.find(def.Name, 0)
@@ -240,6 +258,24 @@ func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 		s.failChange(w, err)
 		return
 	}
+	if s.sqldbURL != "" {
+		if indexErr := s.syncConfigVersion(r.Context(), &stored.Definition); indexErr != nil {
+			s.fail(w, http.StatusBadGateway, fmt.Errorf("indexing workflow version: %w", indexErr))
+			return
+		}
+		if c, snapshotErr := s.config(); snapshotErr != nil {
+			s.fail(w, http.StatusInternalServerError, snapshotErr)
+			return
+		} else if syncErr := s.syncConfigReferences(r.Context(), configReference{Kind: "workflow", Name: stored.Name, Version: fmt.Sprintf("v%d", stored.Version)}, workflowConfigReferences(c, &stored.Definition)); syncErr != nil {
+			s.fail(w, http.StatusBadGateway, fmt.Errorf("indexing workflow references: %w", syncErr))
+			return
+		}
+		coverageID := fmt.Sprintf("workflow-reference-coverage/%s/v%d.json", stored.Name, stored.Version)
+		if coverageErr := s.blobs.Put(r.Context(), coverageID, []byte(`{"complete":true}`), pipeline.Meta{Creator: teamCommsCreator}); coverageErr != nil {
+			s.fail(w, http.StatusBadGateway, coverageErr)
+			return
+		}
+	}
 	s.logger.Info("workflow version saved", "workflow", stored.Name, "version", stored.Version)
 	writeJSON(w, http.StatusCreated, stored)
 }
@@ -257,6 +293,19 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old, renamed := r.PathValue("name"), body.Name
+	before, configErr := s.config()
+	if configErr != nil {
+		s.fail(w, http.StatusInternalServerError, configErr)
+		return
+	}
+	if _, exists := before.find(old, 0); !exists {
+		s.fail(w, http.StatusNotFound, errors.New("unknown workflow"))
+		return
+	}
+	if err := s.workflows.storeAlias(r.Context(), old, renamed); err != nil {
+		s.fail(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	var stored workflowView
 	err := s.change(func(c *Config) error {
 		candidate, ok := c.find(old, 0)
@@ -331,6 +380,24 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.failChange(w, err)
 		return
 	}
+	if s.sqldbURL != "" {
+		indexed, indexErr := s.config()
+		if indexErr != nil {
+			s.fail(w, http.StatusInternalServerError, indexErr)
+			return
+		}
+		for i := range indexed.Workflows {
+			def := &indexed.Workflows[i]
+			if indexErr = s.syncConfigVersion(r.Context(), def); indexErr != nil {
+				s.fail(w, http.StatusBadGateway, indexErr)
+				return
+			}
+			if indexErr = s.syncConfigReferences(r.Context(), configReference{Kind: configurationWorkflowKind, Name: def.Name, Version: fmt.Sprintf("v%d", pipeline.DefinitionVersion(def))}, workflowConfigReferences(indexed, def)); indexErr != nil {
+				s.fail(w, http.StatusBadGateway, indexErr)
+				return
+			}
+		}
+	}
 	if s.scheduler != nil {
 		if schedErr := s.scheduler.renameWorkflow(r.Context(), old, renamed); schedErr != nil {
 			s.logger.Warn("updating schedules after workflow rename failed", "from", old, "to", renamed, "error", schedErr)
@@ -340,10 +407,66 @@ func (s *server) renameWorkflow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, stored)
 }
 
+func (s *server) findWorkflow(ctx context.Context, c Config, name string, version int) (pipeline.Definition, bool, error) {
+	if def, ok := c.find(name, version); ok {
+		return def, true, nil
+	}
+	resolved, err := s.workflows.resolveAlias(ctx, name)
+	if err != nil {
+		return pipeline.Definition{}, false, err
+	}
+	def, ok := c.find(resolved, version)
+	return def, ok, nil
+}
+
 // deleteWorkflow removes every version of a workflow. It refuses while the newest version of
 // another workflow runs it, directly or through the versions it pins.
 func (s *server) deleteWorkflow(w http.ResponseWriter, r *http.Request) {
+	if _, authorized := s.requireFactoryCaller(w, r, "factory/workflow_delete"); !authorized {
+		return
+	}
 	name := r.PathValue("name")
+	var versionsToDelete []int
+	retirementID := ""
+	retirementVersions := []configReference{}
+	if s.sqldbURL != "" {
+		c, configErr := s.config()
+		if configErr != nil {
+			s.fail(w, http.StatusInternalServerError, configErr)
+			return
+		}
+		versionsToDelete = c.versions(name)
+		namesToCheck, originsErr := s.workflows.origins(r.Context(), name)
+		if originsErr != nil {
+			s.fail(w, http.StatusServiceUnavailable, originsErr)
+			return
+		}
+		namesToCheck = append(namesToCheck, name)
+		for _, version := range versionsToDelete {
+			coverageID := fmt.Sprintf("workflow-reference-coverage/%s/v%d.json", name, version)
+			if _, coverageErr := s.blobs.Get(r.Context(), coverageID); coverageErr != nil {
+				s.fail(w, http.StatusServiceUnavailable, fmt.Errorf("workflow reference coverage is incomplete for %s v%d", name, version))
+				return
+			}
+			for _, indexedName := range namesToCheck {
+				retirementVersions = append(retirementVersions, configReference{Kind: configurationWorkflowKind, Name: indexedName, Version: fmt.Sprintf("v%d", version)})
+			}
+		}
+		retirementID, configErr = newRunID()
+		if configErr != nil {
+			s.fail(w, http.StatusInternalServerError, configErr)
+			return
+		}
+		status, prepareErr := s.configRetirement(r.Context(), "prepare", retirementID, retirementVersions)
+		if prepareErr != nil {
+			if status == http.StatusConflict {
+				s.fail(w, http.StatusConflict, prepareErr)
+			} else {
+				s.fail(w, http.StatusServiceUnavailable, prepareErr)
+			}
+			return
+		}
+	}
 	err := s.change(func(c *Config) error {
 		if _, ok := c.find(name, 0); !ok {
 			return refuse(http.StatusNotFound, "unknown workflow")
@@ -378,8 +501,19 @@ func (s *server) deleteWorkflow(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		if retirementID != "" {
+			if _, abortErr := s.configRetirement(context.WithoutCancel(r.Context()), "abort", retirementID, retirementVersions); abortErr != nil && s.logger != nil {
+				s.logger.Error("aborting workflow retirement failed", "retirement_id", retirementID, "error", abortErr)
+			}
+		}
 		s.failChange(w, err)
 		return
+	}
+	if retirementID != "" {
+		if _, commitErr := s.configRetirement(context.WithoutCancel(r.Context()), "commit", retirementID, retirementVersions); commitErr != nil {
+			s.fail(w, http.StatusBadGateway, commitErr)
+			return
+		}
 	}
 	s.logger.Info("workflow deleted", "workflow", name)
 	w.WriteHeader(http.StatusNoContent)

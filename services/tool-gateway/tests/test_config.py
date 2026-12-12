@@ -13,6 +13,9 @@ _BASE_CONFIG = (
     "max_pull_limit: 100\n"
     "max_search_matches: 200\n"
     "max_match_text: 500\n"
+    "http_timeout_seconds: 10\n"
+    "connector_tool_timeout_seconds: 660\n"
+    "migration_timeout_seconds: 900\n"
 )
 
 
@@ -57,6 +60,18 @@ def test_name_depth_comes_from_config(tmp_path: Path, monkeypatch: pytest.Monkey
     assert orchestrator.create_workflow("group/flow", {})["name"] == "group/flow"
     with pytest.raises(ValueError, match="up to 2 segments"):
         orchestrator.create_workflow("a/b/c", {})
+
+
+def test_service_timeouts_come_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_BASE_CONFIG.replace("http_timeout_seconds: 10", "http_timeout_seconds: 17"), encoding="utf-8")
+    monkeypatch.setenv("CONFIG_PATH", str(cfg))
+
+    registry = factory.VersionedRegistry("http://agent-registry", "agents", None)
+    connectors = factory.Connectors("http://connectors", None)
+
+    assert registry.client.timeout.connect == 17
+    assert connectors.client.timeout.connect == 660
 
 
 def test_required_env_fails_when_missing_or_blank(monkeypatch: pytest.MonkeyPatch) -> None:

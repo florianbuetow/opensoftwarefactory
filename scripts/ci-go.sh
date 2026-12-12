@@ -65,18 +65,21 @@ init_tools() {
     done
 }
 
-fix_format() {
+# Runtime data lives below services/blobstore. Never walk or format run artifacts.
+format_sources() {
     install_tool gofumpt
-    "$tool_dir/gofumpt" -w "${modules[@]/#/$repo_root/services/}"
+    git -C "$repo_root" ls-files --cached --others --exclude-standard -z -- \
+        'services/**/*.go' ':(exclude,glob)**/vendor/**' | \
+        (cd "$repo_root" && xargs -0 "$tool_dir/gofumpt" "$1")
+}
+
+fix_format() {
+    format_sources -w
 }
 
 check_format() {
-    install_tool gofumpt
     local output
-    output=$(
-        "$tool_dir/gofumpt" -l \
-            "${modules[@]/#/$repo_root/services/}"
-    )
+    output=$(format_sources -l)
     if [[ -n "$output" ]]; then
         printf 'The following Go files require gofumpt:\n%s\n' "$output" >&2
         return 1

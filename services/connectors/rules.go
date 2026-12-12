@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -229,6 +230,7 @@ func (s *service) allowedCommands(ctx context.Context, agent string) (patterns [
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return nil, errors.New("the agent registry is not reachable")

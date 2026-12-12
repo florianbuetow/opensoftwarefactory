@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "test/event-reviewer",
+  "description": "Review a recorded workflow event against its pinned workflow graph.",
+  "unpack_inputs": false,
+  "models": [
+    "qwen/qwen3.6-35b-a3b"
+  ],
+  "effort": "none",
+  "tools": [
+    "factory/get_artifact",
+    "factory/workflow_get"
+  ],
+  "max_turns": 3,
+  "timeout_seconds": 600,
+  "temperature": 0
+}

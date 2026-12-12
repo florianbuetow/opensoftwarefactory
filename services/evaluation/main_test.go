@@ -191,7 +191,15 @@ func testEvaluation(t *testing.T, blob, orch string) *httptest.Server {
 
 func testEvaluationWithSettings(t *testing.T, blob, orch string, settings *serviceSettings) *httptest.Server {
 	t.Helper()
-	s := &service{blobs: blob, orchestrator: orch, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: *settings}
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	}))
+	t.Cleanup(index.Close)
+	s := &service{blobs: blob, orchestrator: orch, sqldb: index.URL, http: http.DefaultClient, log: slog.New(slog.DiscardHandler), settings: *settings}
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
 	return srv

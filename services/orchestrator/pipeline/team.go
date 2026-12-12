@@ -375,6 +375,7 @@ type TeamInput struct {
 type TeamTurnRequest struct {
 	Skills                    map[string]string    `json:"skills,omitempty"`
 	TraceID                   string               `json:"trace_id"`
+	Workflow                  string               `json:"workflow"`
 	StepID                    string               `json:"step_id"`
 	Team                      string               `json:"team"`
 	Member                    string               `json:"member"`
@@ -799,7 +800,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.TeamTurnMaxAttempts},
 					})
 					turn := startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
-						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: lead, Agent: member.Ref,
+						TraceID: in.TraceID, Workflow: in.Workflow, StepID: in.Step.ID, Team: in.Team, Member: lead, Agent: member.Ref,
 						Skills: settings.Skills, DevPod: pod, TimeoutSeconds: reqTimeout,
 						SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 						PullEnabled:               settings.HasPullMessages(),
@@ -891,7 +892,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.TeamTurnMaxAttempts},
 					})
 					turn = startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
-						TraceID: in.TraceID, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref,
+						TraceID: in.TraceID, Workflow: in.Workflow, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref,
 						Skills: settings.Skills, DevPod: pod, TimeoutSeconds: reqTimeout,
 						SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 						PullEnabled:               settings.HasPullMessages(),
@@ -1284,6 +1285,7 @@ func (a *Activities) TeamState(ctx context.Context, req TeamStateRequest) (TeamS
 type PrepareTeamTurnRequest struct {
 	Skills                    map[string]string `json:"skills,omitempty"`
 	TraceID                   string            `json:"trace_id"`
+	Workflow                  string            `json:"workflow"`
 	StepID                    string            `json:"step_id"`
 	Team                      string            `json:"team"`
 	Member                    string            `json:"member"`
@@ -1314,7 +1316,7 @@ func (a *Activities) PrepareTeamTurn(ctx context.Context, req *PrepareTeamTurnRe
 		return PrepareTeamTurnResult{}, jsonErr
 	}
 	turnReq := TeamTurnRequest{
-		TraceID: req.TraceID, StepID: req.StepID, Team: req.Team, Member: req.Member, Agent: req.Agent,
+		TraceID: req.TraceID, Workflow: req.Workflow, StepID: req.StepID, Team: req.Team, Member: req.Member, Agent: req.Agent,
 		Skills: req.Skills, DevPod: req.DevPod, TimeoutSeconds: req.TimeoutSeconds,
 		SkillScriptTimeoutSeconds: req.SkillScriptTimeoutSeconds,
 		PullEnabled:               req.PullEnabled,

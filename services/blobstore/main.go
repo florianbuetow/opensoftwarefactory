@@ -111,7 +111,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(handler, "blobstore"), ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout, IdleTimeout: cfg.Server.IdleTimeout}
+	key := strings.TrimSpace(os.Getenv("FACTORY_REGISTRY_KEY"))
+	if key == "" {
+		return errors.New("FACTORY_REGISTRY_KEY is required")
+	}
+	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(protectRegistryFiles(handler, key), "blobstore"), ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout, IdleTimeout: cfg.Server.IdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	result := make(chan error, 1)
@@ -193,12 +197,12 @@ type store struct {
 
 // validID reports whether id is a non-empty object ID that cannot escape the root.
 func validID(id string) bool {
-	if id == "" || (len(id) > 512 && !strings.HasPrefix(id, "skills/")) {
+	if id == "" || (len(id) > 512 && !strings.HasPrefix(id, skillNamespace+"/")) {
 		return false
 	}
 	parts := strings.Split(id, "/")
 	for _, seg := range parts {
-		if seg == "." || seg == ".." || !segmentPattern.MatchString(seg) || (strings.HasPrefix(seg, ".") && parts[0] != "skills") {
+		if seg == "." || seg == ".." || !segmentPattern.MatchString(seg) || (strings.HasPrefix(seg, ".") && parts[0] != skillNamespace) {
 			return false
 		}
 	}
@@ -211,7 +215,7 @@ func (s *store) paths(id string) (object, meta string, ok bool) {
 		return "", "", false
 	}
 	rel := filepath.FromSlash(id)
-	if strings.HasPrefix(id, "skills/") {
+	if strings.HasPrefix(id, skillNamespace+"/") {
 		// A skill can contain both `config` and `config.json/example.txt`. Their metadata
 		// cannot share the ordinary filename-plus-extension layout.
 		key := sha256.Sum256([]byte(id))
@@ -458,7 +462,7 @@ func (s *store) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := e.Name()
-		if strings.HasPrefix(name, ".") && prefix != "skills" && !strings.HasPrefix(prefix, "skills/") {
+		if strings.HasPrefix(name, ".") && prefix != skillNamespace && !strings.HasPrefix(prefix, skillNamespace+"/") {
 			continue
 		}
 		id := name

@@ -4,6 +4,9 @@ runs:
 measurements:
   default_page_size: 100
   max_page_size: 1000
+configurations:
+  default_page_size: 100
+  max_page_size: 1000
 server:
   read_header_timeout_seconds: 10
   idle_timeout_seconds: 60

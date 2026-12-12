@@ -38,7 +38,7 @@ try{
  for(const service of ['blobstore','sqldb','evaluation'])execFileSync('go',['build','-o',path.join(directory,service),'.'],{cwd:path.join(root,'services',service),stdio:'inherit'});
  const bp=await port(),sqldbPort=await port(),ep=await port(),blobs=`http://127.0.0.1:${bp}`,sqldb=`http://127.0.0.1:${sqldbPort}`,evaluation=`http://127.0.0.1:${ep}`;
  await mkdir(path.join(directory,'state'));
- await start(path.join(directory,'blobstore'),['-config',path.join(root,'infra/kubernetes/base/blobstore/config.yaml'),'-data',path.join(directory,'blobs'),'-addr',`127.0.0.1:${bp}`],{},blobs);
+ await start(path.join(directory,'blobstore'),['-config',path.join(root,'infra/kubernetes/base/blobstore/config.yaml'),'-data',path.join(directory,'blobs'),'-addr',`127.0.0.1:${bp}`],{FACTORY_REGISTRY_KEY:"fixture-registry"},blobs);
  await start(path.join(directory,'sqldb'),['-config',path.join(root,'infra/kubernetes/base/sqldb/config.yaml')],{BLOBSTORE_URL:blobs,SQLDB_PATH:path.join(directory,'state/factory.db'),SQLDB_ADDR:`127.0.0.1:${sqldbPort}`},sqldb);
  await start(path.join(directory,'evaluation'),['-config',path.join(root,'infra/kubernetes/base/evaluation/config.yaml')],{BLOBSTORE_URL:blobs,SQLDB_URL:sqldb,EVALUATION_ADDR:`127.0.0.1:${ep}`,EVALUATION_LOCK_PATH:path.join(directory,'state/writer.lock'),ORCHESTRATOR_URL:'http://127.0.0.1:1'},evaluation);
  async function graph(expected,currency='USD'){

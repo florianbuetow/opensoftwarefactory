@@ -5,15 +5,16 @@
 #   ui-sweep           remove every run of a test workflow; fail if one is left
 #   openobserve       replacement only in a fresh disposable OpenObserve test stream
 #   measurements-live  the real projector against a unique disposable live OpenObserve stream
-# Without a test it runs ui, openobserve, and measurements-live. Every test first fails unless the
+#   factory-tools      verify granted and denied calls, then prove registry isolation
+# Without a test it runs all live checks. Every test first fails unless the
 # factory is fully up. FACTORY_UI overrides the factory UI address (default http://localhost:8082).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tests="ui openobserve measurements-live"
+tests="factory-tools ui openobserve measurements-live"
 
 usage() {
-  printf 'usage: %s [ui|ui-pages|ui-sweep|openobserve|measurements-live]\n' "$0" >&2
+  printf 'usage: %s [factory-tools|ui|ui-pages|ui-sweep|openobserve|measurements-live]\n' "$0" >&2
   exit 2
 }
 
@@ -27,6 +28,7 @@ preflight() {
 
 run() {
   case "$1" in
+    factory-tools) node scripts/e2e-factory-tools.js ;;
     ui) node scripts/e2e-ui.js ;;
     ui-pages) node scripts/e2e-ui.js pages ;;
     ui-sweep) node scripts/e2e-ui.js sweep ;;
@@ -44,7 +46,7 @@ case "${1:-}" in
       run "$test"
     done
     ;;
-  ui | ui-pages | ui-sweep | openobserve | measurements-live)
+  factory-tools | ui | ui-pages | ui-sweep | openobserve | measurements-live)
     preflight
     run "$1"
     ;;

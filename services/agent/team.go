@@ -39,6 +39,7 @@ type teamChannelSummary struct {
 
 // TeamTurnRequest is the input of the TeamTurn activity: one turn of one member of a team.
 type TeamTurnRequest struct {
+	Workflow                  string               `json:"workflow"`
 	Skills                    map[string]string    `json:"skills,omitempty"`
 	TraceID                   string               `json:"trace_id"`
 	StepID                    string               `json:"step_id"`
@@ -359,7 +360,7 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.step", req.StepID),
 			attribute.String("factory.agent", ref), attribute.String("factory.team", req.Team), attribute.String("factory.team_member", req.Member)))
 	defer span.End()
-	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, StepID: req.StepID, Agent: ref, OutputArtifact: memberID}, ref, attemptOf(ctx))
+	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, Workflow: req.Workflow, DevPod: req.DevPod, StepID: req.StepID, Agent: ref, OutputArtifact: memberID}, ref, attemptOf(ctx))
 	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "team", req.Team, "member", req.Member)
 	started := time.Now()
 	delivered := 0
@@ -435,6 +436,13 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		return a.Seq < b.Seq
 	})
 
+	ctx = withWorkspace(ctx, req.Team, req.Member)
+	ctx = withAssignment(ctx)
+	defer func() {
+		if releaseErr := s.releaseAssignment(ctx); releaseErr != nil {
+			retErr = errors.Join(retErr, releaseErr)
+		}
+	}()
 	prompt, def, err := s.loadAgent(ctx, name, version)
 	if err != nil {
 		return result, err

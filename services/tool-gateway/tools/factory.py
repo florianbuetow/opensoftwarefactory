@@ -10,8 +10,10 @@ import multiprocessing
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, cast
 
+import factory as factory_client
 from factory import NotFoundError, agents, blobstore, config_int, connectors, evidence, orchestrator, policies, skills, valid_id
 
 
@@ -155,6 +157,377 @@ def list_workflow_traces(workflow_name: str, workflow_version: int) -> JsonObjec
     return evidence.list_workflow_traces(workflow_name, workflow_version)
 
 
+def agent_list(cursor: str = "", limit: int = 100) -> JsonObject:
+    """List all versioned agent definitions."""
+    return agents.list(cursor, limit)
+
+
+def agent_get(name: str, version: str = "latest") -> JsonObject:
+    """Return one complete agent definition at an exact version or latest."""
+    return agents.fetch(name, version)
+
+
+def agent_validate(name: str, system_prompt: str, settings: dict[str, Any]) -> JsonObject:
+    """Validate a complete agent definition without storing it."""
+    return agents.validate(name, _agent_files(system_prompt, settings))
+
+
+def agent_delete(name: str, version: str = "") -> JsonObject:
+    """Delete an unreferenced agent or one unreferenced version."""
+    return agents.delete(name, version)
+
+
+def skill_list(cursor: str = "", limit: int = 100) -> JsonObject:
+    """List all versioned skill definitions."""
+    return skills.list(cursor, limit)
+
+
+def skill_get(name: str, version: str = "latest") -> JsonObject:
+    """Return all files of one skill version."""
+    return skills.fetch(name, version)
+
+
+def skill_validate(name: str, files: dict[str, str]) -> JsonObject:
+    """Validate a complete skill package without storing it."""
+    return skills.validate(name, _skill_files(files))
+
+
+def skill_delete(name: str, version: str = "") -> JsonObject:
+    """Delete an unreferenced skill or one unreferenced version."""
+    return skills.delete(name, version)
+
+
+def policy_list(cursor: str = "", limit: int = 100) -> JsonObject:
+    """List all versioned policy definitions."""
+    return policies.list(cursor, limit)
+
+
+def policy_get(name: str, version: str = "latest") -> JsonObject:
+    """Return one complete policy definition at an exact version or latest."""
+    return policies.fetch(name, version)
+
+
+def policy_create(name: str, content: str) -> JsonObject:
+    """Create version one of a policy."""
+    return policies.create(name, _policy_files(content))
+
+
+def policy_update(name: str, base_version: str, content: str) -> JsonObject:
+    """Create the next immutable policy version when base_version is latest."""
+    return policies.update(name, base_version, _policy_files(content))
+
+
+def policy_validate(name: str, content: str) -> JsonObject:
+    """Validate policy Markdown without storing it."""
+    return policies.validate(name, _policy_files(content))
+
+
+def policy_delete(name: str, version: str = "") -> JsonObject:
+    """Delete an unreferenced policy or one unreferenced version."""
+    return policies.delete(name, version)
+
+
+def workflow_list() -> JsonObject:
+    """List workflows and all immutable versions."""
+    return orchestrator.list_workflows()
+
+
+def workflow_get(name: str, version: int) -> JsonObject:
+    """Return a complete pinned workflow graph."""
+    return orchestrator.get_workflow(name, version)
+
+
+def workflow_validate(name: str, definition: dict[str, Any]) -> JsonObject:
+    """Validate a workflow graph and references without storing it."""
+    return orchestrator.validate_workflow(name, definition)
+
+
+def workflow_rename(name: str, new_name: str) -> JsonObject:
+    """Rename a workflow consistently across all versions."""
+    return orchestrator.rename_workflow(name, new_name)
+
+
+def workflow_delete(name: str) -> JsonObject:
+    """Delete a workflow whose versions are not retained by another resource."""
+    return orchestrator.delete_workflow(name)
+
+
+def get_dependencies(kind: str, name: str, version: str) -> JsonObject:
+    """Return exact configuration references used by one pinned definition."""
+    return orchestrator.configuration_references(kind, name, version, "dependencies")
+
+
+def get_dependents(kind: str, name: str, version: str) -> JsonObject:
+    """Return definitions, runs and automations that retain a pinned definition."""
+    return orchestrator.configuration_references(kind, name, version, "dependents")
+
+
+def compare_versions(kind: str, name: str, from_version: str, to_version: str) -> JsonObject:
+    """Compare two keyed immutable versions without scanning storage."""
+    before = _configuration_get(kind, name, from_version)
+    after = _configuration_get(kind, name, to_version)
+    return {"kind": kind, "name": name, "from": before, "to": after, "changed": before != after}
+
+
+def list_available_tools() -> JsonObject:
+    """List reviewed built-in Factory tool names without granting them."""
+    return {"tools": sorted(factory_client.tool_catalog)}
+
+
+def list_available_models() -> JsonObject:
+    """List model names currently offered through llm-gateway."""
+    return factory_client.llm_gateway.list_models()
+
+
+def run_list(
+    workflow: str = "",
+    version: int = 0,
+    status: str = "",
+    started_after: str = "",
+    started_before: str = "",
+    limit: int = 100,
+) -> JsonObject:
+    """List bounded workflow runs filtered by workflow, version or status."""
+    return orchestrator.list_runs(workflow, version, status, started_after, started_before, limit)
+
+
+def run_get(trace_id: str) -> JsonObject:
+    """Return a workflow run with recorded inputs, versions, steps and outputs."""
+    return orchestrator.workflow_status(trace_id)
+
+
+def run_list_pending_gates() -> JsonObject:
+    """List workflow gates awaiting human action without decision authority."""
+    return orchestrator.list_pending_gates()
+
+
+def run_rerun(trace_id: str, options: dict[str, Any] | None = None) -> JsonObject:
+    """Repeat a recorded run, optionally changing its pinned target or repository."""
+    return orchestrator.repeat_run(trace_id, "rerun", options or {})
+
+
+def run_backtest(trace_id: str, workflow_name: str = "", workflow_version: int = 0) -> JsonObject:
+    """Repeat recorded input against its exact repository commit and a pinned workflow."""
+    options: dict[str, Any] = {}
+    if workflow_name:
+        options["workflow_name"] = workflow_name
+    if workflow_version:
+        options["workflow_version"] = workflow_version
+    return orchestrator.repeat_run(trace_id, "backtest", options)
+
+
+def run_delete(trace_id: str) -> JsonObject:
+    """Delete a disposable run that has no retained dependencies."""
+    return orchestrator.delete_run(trace_id)
+
+
+def list_measurements(trace_id: str = "", kind: str = "", limit: int = 100) -> JsonObject:
+    """List bounded execution, usage and judge measurements."""
+    return factory_client.evaluation.request(
+        "GET", "/api/indexed-measurements", params=_query(trace_id=trace_id, kind=kind, limit=limit), payload=None
+    )
+
+
+def compare_runs(left_trace_id: str, right_trace_id: str) -> JsonObject:
+    """Compare numeric measurements using exactly two keyed aggregate reads."""
+    left = factory_client.evaluation.run_measurements(left_trace_id)
+    right = factory_client.evaluation.run_measurements(right_trace_id)
+    left_values = _numeric_values(left)
+    right_values = _numeric_values(right)
+    metrics: dict[str, Any] = {}
+    for name in sorted(left_values.keys() | right_values.keys()):
+        left_value = left_values.get(name)
+        right_value = right_values.get(name)
+        metrics[name] = {
+            "left": left_value,
+            "right": right_value,
+            "delta": right_value - left_value if left_value is not None and right_value is not None else None,
+        }
+    left_costs = _cost_values(left)
+    right_costs = _cost_values(right)
+    for currency in sorted(left_costs.keys() | right_costs.keys()):
+        left_cost = left_costs.get(currency)
+        right_cost = right_costs.get(currency)
+        metrics["cost." + currency] = {
+            "left": _exact_decimal(left_cost),
+            "right": _exact_decimal(right_cost),
+            "delta": _exact_decimal(right_cost - left_cost) if left_cost is not None and right_cost is not None else None,
+        }
+    return {
+        "left": left,
+        "right": right,
+        "metrics": metrics,
+        "changed": left_values != right_values or left_costs != right_costs,
+    }
+
+
+def evaluation_set_list() -> JsonObject:
+    """List evaluation data sets."""
+    return factory_client.evaluation.request("GET", "/api/sets", params=None, payload=None)
+
+
+def evaluation_set_get(set_id: str) -> JsonObject:
+    """Return one evaluation set and its recorded cases."""
+    return factory_client.evaluation.request("GET", f"/api/sets/{_single_id(set_id)}", params=None, payload=None)
+
+
+def evaluation_set_create(definition: dict[str, Any]) -> JsonObject:
+    """Create an evaluation set from complete case definitions."""
+    return factory_client.evaluation.request("POST", "/api/sets", params=None, payload=definition)
+
+
+def evaluation_set_update(set_id: str, definition: dict[str, Any]) -> JsonObject:
+    """Update an evaluation set's case selection and metadata."""
+    return factory_client.evaluation.request("PUT", f"/api/sets/{_single_id(set_id)}", params=None, payload=definition)
+
+
+def schedule_list() -> JsonObject:
+    """List configured workflow schedules."""
+    return orchestrator.automation("schedules", "list", "", None)
+
+
+def schedule_get(schedule_id: str) -> JsonObject:
+    """Return one workflow schedule."""
+    return orchestrator.automation("schedules", "get", schedule_id, None)
+
+
+def schedule_create(definition: dict[str, Any]) -> JsonObject:
+    """Create a schedule with a pinned workflow target."""
+    return orchestrator.automation("schedules", "create", "", definition)
+
+
+def schedule_update(schedule_id: str, definition: dict[str, Any]) -> JsonObject:
+    """Replace one schedule definition."""
+    return orchestrator.automation("schedules", "update", schedule_id, definition)
+
+
+def schedule_delete(schedule_id: str) -> JsonObject:
+    """Delete one workflow schedule."""
+    return orchestrator.automation("schedules", "delete", schedule_id, None)
+
+
+def schedule_run(schedule_id: str) -> JsonObject:
+    """Start one scheduled workflow immediately."""
+    return orchestrator.automation("schedules", "run", schedule_id, None)
+
+
+def binding_list() -> JsonObject:
+    """List event Intake bindings."""
+    return orchestrator.automation("intake/bindings", "list", "", None)
+
+
+def binding_get(binding_id: str) -> JsonObject:
+    """Return one event Intake binding."""
+    return orchestrator.automation("intake/bindings", "get", binding_id, None)
+
+
+def binding_create(definition: dict[str, Any]) -> JsonObject:
+    """Create an event Intake binding with a pinned workflow target."""
+    return orchestrator.automation("intake/bindings", "create", "", definition)
+
+
+def binding_update(binding_id: str, definition: dict[str, Any]) -> JsonObject:
+    """Replace one event Intake binding."""
+    return orchestrator.automation("intake/bindings", "update", binding_id, definition)
+
+
+def binding_delete(binding_id: str) -> JsonObject:
+    """Delete one event Intake binding."""
+    return orchestrator.automation("intake/bindings", "delete", binding_id, None)
+
+
+def _policy_files(content: object) -> dict[str, str]:
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("content must be non-empty policy Markdown")
+    return {"policy.md": content}
+
+
+def _configuration_get(kind: str, name: str, version: str) -> JsonObject:
+    if kind == "agent":
+        return agents.fetch(name, version)
+    if kind == "skill":
+        return skills.fetch(name, version)
+    if kind == "policy":
+        return policies.fetch(name, version)
+    if kind == "workflow":
+        try:
+            workflow_version = int(version.removeprefix("v"))
+        except ValueError as exc:
+            raise ValueError("workflow versions are positive integers") from exc
+        return orchestrator.get_workflow(name, workflow_version)
+    raise ValueError("kind must be agent, skill, policy, or workflow")
+
+
+def _single_id(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
+        raise ValueError(f"invalid resource id {value!r}")
+    return value
+
+
+def _query(trace_id: str, kind: str, limit: int) -> dict[str, str | int]:
+    if isinstance(limit, bool) or not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+    result: dict[str, str | int] = {"limit": limit}
+    if trace_id:
+        result["trace_id"] = trace_id
+    if kind:
+        if kind not in {"usage", "execution", "judge"}:
+            raise ValueError("kind must be usage, execution, or judge")
+        result["kind"] = kind
+    return result
+
+
+def _numeric_values(aggregate: object) -> dict[str, float]:
+    if not isinstance(aggregate, dict):
+        raise RuntimeError("evaluation returned an invalid run measurement aggregate")
+    data = cast(dict[str, object], aggregate)
+    if "values" not in data:
+        raise RuntimeError("evaluation returned an invalid run measurement aggregate")
+    raw_values = data["values"]
+    if not isinstance(raw_values, dict):
+        raise RuntimeError("evaluation returned an invalid run measurement aggregate")
+    values: dict[str, float] = {}
+    for name, value in cast(dict[object, object], raw_values).items():
+        if not isinstance(name, str) or isinstance(value, bool) or not isinstance(value, int | float):
+            raise RuntimeError("evaluation returned a non-numeric run measurement")
+        values[name] = float(value)
+    return values
+
+
+def _cost_values(aggregate: object) -> dict[str, Fraction | None]:
+    if not isinstance(aggregate, dict):
+        raise RuntimeError("evaluation returned an invalid run measurement aggregate")
+    data = cast(dict[str, object], aggregate)
+    if "costs" not in data or not isinstance(data["costs"], dict):
+        raise RuntimeError("evaluation returned an invalid run cost aggregate")
+    costs: dict[str, Fraction | None] = {}
+    for currency, raw_cost in cast(dict[object, object], data["costs"]).items():
+        if not isinstance(currency, str) or not isinstance(raw_cost, dict):
+            raise RuntimeError("evaluation returned an invalid run cost aggregate")
+        cost = cast(dict[str, object], raw_cost)
+        if cost.get("missing") is True:
+            costs[currency] = None
+            continue
+        numerator, denominator = cost.get("amount_numerator"), cost.get("amount_denominator")
+        if not isinstance(numerator, str) or not isinstance(denominator, str):
+            raise RuntimeError("evaluation returned an invalid exact run cost")
+        try:
+            costs[currency] = Fraction(int(numerator), int(denominator))
+        except (ValueError, ZeroDivisionError) as exc:
+            raise RuntimeError("evaluation returned an invalid exact run cost") from exc
+    return costs
+
+
+def _exact_decimal(value: Fraction | None) -> str | None:
+    if value is None:
+        return None
+    sign = "-" if value < 0 else ""
+    scaled = abs(value.numerator) * 10**18 // value.denominator
+    digits = str(scaled).rjust(19, "0")
+    whole, fraction = digits[:-18], digits[-18:].rstrip("0")
+    return sign + whole + ("." + fraction if fraction else "")
+
+
 def _agent_files(system_prompt: object, settings: object) -> dict[str, Any]:
     if not isinstance(system_prompt, str):
         raise ValueError("system_prompt must be a string")
@@ -213,24 +586,30 @@ def get_artifact(object_id: str) -> str:
     return blobstore.get(object_id)
 
 
-def put_artifact(object_id: str, content: str, creator: str = "tool-gateway", trace_id: str = "") -> str:
+def put_artifact(object_id: str, content: str) -> str:
     """Store text content in the blobstore under object_id and return the object_id.
 
-    object_id is a slash-separated path such as "runs/42/plan.md"; an existing
-    artifact with that ID is replaced. creator names who produced the content
-    and trace_id links it to a workflow run; both are stored as metadata.
+    Use runs/<trace>/artifacts/<name> with the trace returned by list_artifacts.
+    Existing objects cannot be overwritten. The assignment supplies creator and trace.
     """
-    blobstore.put(object_id, content, creator, trace_id)
+    import runtime
+
+    assignment = runtime.current.get()
+    blobstore.put(object_id, content, assignment["agent"], assignment["trace"], create_only=True)
     return object_id
 
 
 def list_artifacts(prefix: str = "") -> JsonObject:
     """List the immediate children of a prefix in the blobstore.
 
-    prefix is a slash-separated directory such as "runs/42", or "" for the top
-    level. Returns {"prefix", "directories": [names], "objects": [{"id", "size",
+    Omit prefix to list the current run. Subdirectories must belong to that run.
+    Returns {"prefix", "directories": [names], "objects": [{"id", "size",
     "created", "creator", "trace_id"}]}. Fails if the prefix does not exist.
     """
+    if not prefix:
+        import runtime
+
+        prefix = f"runs/{runtime.current.get()['trace']}"
     return blobstore.list(prefix)
 
 
@@ -380,7 +759,7 @@ def write_session_file(session: str, name: str, content: str) -> str:
     write_session_file(session="teams/t1/build", name="main.py", content="print(1)").
     """
     object_id = _session_file(session, name)
-    blobstore.put(object_id, content, "tool-gateway", session.split("/")[1])
+    blobstore.put(object_id, content, "tool-gateway", session.split("/")[1], False)
     return object_id
 
 
@@ -483,7 +862,7 @@ def finish_team(team: str, member: str, files: list[str], summary: str) -> str:
         )
     finished = {"summary": summary, "files": files, "finished_at": _now()}
     raw_trace = info.get("trace_id")
-    blobstore.put(f"{team}/finished.json", json.dumps(finished), "tool-gateway", raw_trace if isinstance(raw_trace, str) else "")
+    blobstore.put(f"{team}/finished.json", json.dumps(finished), "tool-gateway", raw_trace if isinstance(raw_trace, str) else "", False)
     return f"Team finished. Result files: {', '.join(files)}."
 
 

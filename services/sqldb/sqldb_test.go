@@ -89,6 +89,9 @@ func TestLoadConfig(t *testing.T) {
 	if resolved.Measurements.DefaultPageSize != 100 || resolved.Measurements.MaxPageSize != 1000 {
 		t.Fatalf("measurement limits = %+v", resolved.Measurements)
 	}
+	if resolved.Configurations.DefaultPageSize != 100 || resolved.Configurations.MaxPageSize != 1000 {
+		t.Fatalf("configuration limits = %+v", resolved.Configurations)
+	}
 	if resolved.Server.ReadHeaderTimeout != 10*time.Second || resolved.Server.IdleTimeout != 60*time.Second || resolved.Server.ShutdownTimeout != 10*time.Second || resolved.Server.MaxBodyBytes != 4<<20 {
 		t.Fatalf("server config = %+v", resolved.Server)
 	}
@@ -97,15 +100,16 @@ func TestLoadConfig(t *testing.T) {
 	}
 
 	validExtra := "server:\n  read_header_timeout_seconds: 10\n  idle_timeout_seconds: 60\n  shutdown_timeout_seconds: 10\n  max_body_bytes: 4194304\nbackfill:\n  retry_interval_seconds: 3\n  http_timeout_seconds: 30\n  max_list_bytes: 16777216\n  max_blob_bytes: 4194304\n"
-	validBase := "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n"
+	validBase := "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\nconfigurations:\n  default_page_size: 10\n  max_page_size: 20\n"
 	for _, test := range []struct {
 		name       string
 		body       string
 		missingKey string
 	}{
-		{"missing runs", "measurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "runs.default_limit"},
+		{"missing runs", "measurements:\n  default_page_size: 10\n  max_page_size: 20\nconfigurations:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "runs.default_limit"},
 		{"missing run max", "runs:\n  default_limit: 10\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "runs.max_limit"},
-		{"missing measurements", "runs:\n  default_limit: 10\n  max_limit: 20\n" + validExtra, "measurements.default_page_size"},
+		{"missing measurements", "runs:\n  default_limit: 10\n  max_limit: 20\nconfigurations:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "measurements.default_page_size"},
+		{"missing configurations", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, "configurations.default_page_size"},
 		{"missing measurement max", "runs:\n  default_limit: 10\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n" + validExtra, "measurements.max_page_size"},
 		{"zero run default", "runs:\n  default_limit: 0\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, ""},
 		{"inverted run limits", "runs:\n  default_limit: 21\n  max_limit: 20\nmeasurements:\n  default_page_size: 10\n  max_page_size: 20\n" + validExtra, ""},
@@ -186,6 +190,252 @@ func TestOpenDBOnDiskAndHelpers(t *testing.T) {
 	}
 }
 
+func TestConfigReferencesReplaceAndQueryByExactTarget(t *testing.T) {
+	srv := newTestServer(t, "")
+	source := ConfigIdentity{Kind: "agent", Name: "reviewer", Version: "v2"}
+	skill := ConfigIdentity{Kind: "skill", Name: "git", Version: "v3"}
+	policy := ConfigIdentity{Kind: "policy", Name: "security", Version: "v1"}
+	for _, identity := range []ConfigIdentity{source, skill, policy} {
+		if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", ConfigVersionRow{ConfigIdentity: identity}); status != http.StatusOK {
+			t.Fatalf("index %+v = %d %s", identity, status, raw)
+		}
+	}
+	status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: source, Targets: []ConfigIdentity{skill, policy, skill}})
+	if status != http.StatusOK || !strings.Contains(string(raw), `"targets":2`) {
+		t.Fatalf("put = %d %s", status, raw)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-dependents?kind=skill&name=git&version=v3", nil)
+	if status != http.StatusOK {
+		t.Fatalf("get = %d %s", status, raw)
+	}
+	var got struct {
+		References []ConfigReference `json:"references"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.References) != 1 || got.References[0].Source != source || got.References[0].Target != skill {
+		t.Fatalf("references = %+v", got.References)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-dependencies?kind=agent&name=reviewer&version=v2", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"target":{"kind":"policy","name":"security","version":"v1"}`) || !strings.Contains(string(raw), `"target":{"kind":"skill","name":"git","version":"v3"}`) {
+		t.Fatalf("dependencies = %d %s", status, raw)
+	}
+	if status, raw = doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: source, Targets: []ConfigIdentity{policy}}); status != http.StatusOK {
+		t.Fatalf("replace = %d %s", status, raw)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-dependents?kind=skill&name=git&version=v3", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"references":[]`) {
+		t.Fatalf("removed edge = %d %s", status, raw)
+	}
+}
+
+func TestMutableSourcesReferenceOnlyActiveImmutableTargets(t *testing.T) {
+	srv := newTestServer(t, "")
+	target := ConfigIdentity{Kind: "workflow", Name: "review", Version: "v1"}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", ConfigVersionRow{ConfigIdentity: target}); status != http.StatusOK {
+		t.Fatalf("index = %d %s", status, raw)
+	}
+	for _, kind := range []string{"run", "schedule", "binding"} {
+		source := ConfigIdentity{Kind: kind, Name: kind + "-1", Version: "v1"}
+		if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: source, Targets: []ConfigIdentity{target}}); status != http.StatusOK {
+			t.Fatalf("%s source = %d %s", kind, status, raw)
+		}
+	}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: ConfigIdentity{Kind: "run", Name: "r", Version: "v1"}, Targets: []ConfigIdentity{{Kind: "schedule", Name: "s", Version: "v1"}}}); status != http.StatusBadRequest {
+		t.Fatalf("mutable target = %d %s", status, raw)
+	}
+}
+
+func TestConfigReferencesRejectInvalidIdentitiesWithoutMutation(t *testing.T) {
+	srv := newTestServer(t, "")
+	valid := ConfigIdentity{Kind: "agent", Name: "reviewer", Version: "v1"}
+	for name, body := range map[string]configReferencesRequest{
+		"source": {Source: ConfigIdentity{Kind: "unknown", Name: "x", Version: "v1"}},
+		"target": {Source: valid, Targets: []ConfigIdentity{{Kind: "skill", Name: "", Version: "v1"}}},
+		"self":   {Source: valid, Targets: []ConfigIdentity{valid}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", body); status != http.StatusBadRequest {
+				t.Fatalf("put = %d %s", status, raw)
+			}
+		})
+	}
+	for _, query := range []string{"", "?kind=skill&name=git", "?kind=bad&name=git&version=v1"} {
+		if status, raw := doJSON(t, http.MethodGet, srv.URL+"/api/config-dependents"+query, nil); status != http.StatusBadRequest {
+			t.Fatalf("query %q = %d %s", query, status, raw)
+		}
+	}
+}
+
+func TestConfigVersionIndexReturnsBoundedEntryPages(t *testing.T) {
+	srv := newTestServer(t, "")
+	for _, row := range []ConfigVersionRow{
+		{ConfigIdentity: ConfigIdentity{Kind: "agent", Name: "alpha", Version: "v1"}, Created: "2026-01-01T00:00:00Z", Creator: "seed"},
+		{ConfigIdentity: ConfigIdentity{Kind: "agent", Name: "alpha", Version: "v2"}, Created: "2026-01-02T00:00:00Z", Creator: "tool-gateway"},
+		{ConfigIdentity: ConfigIdentity{Kind: "agent", Name: "beta", Version: "v1"}},
+		{ConfigIdentity: ConfigIdentity{Kind: "agent", Name: "gamma", Version: "v1"}},
+		{ConfigIdentity: ConfigIdentity{Kind: "skill", Name: "alpha", Version: "v1"}},
+	} {
+		if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", row); status != http.StatusOK {
+			t.Fatalf("put %+v = %d %s", row, status, raw)
+		}
+	}
+	status, raw := doJSON(t, http.MethodGet, srv.URL+"/api/config-entries?kind=agent&limit=2", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"next_cursor":"beta"`) || !strings.Contains(string(raw), `"latest":"v2"`) || strings.Contains(string(raw), `"name":"gamma"`) {
+		t.Fatalf("first page = %d %s", status, raw)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-entries?kind=agent&limit=2&cursor=beta", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"name":"gamma"`) || !strings.Contains(string(raw), `"query_complete":true`) {
+		t.Fatalf("second page = %d %s", status, raw)
+	}
+	if status, raw = doJSON(t, http.MethodDelete, srv.URL+"/api/config-versions?kind=agent&name=alpha&version=v2", nil); status != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", status, raw)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-entries?kind=agent&limit=1", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"latest":"v1"`) {
+		t.Fatalf("after delete = %d %s", status, raw)
+	}
+	for _, query := range []string{"?kind=bad", "?kind=agent&limit=0", "?kind=agent&limit=1001"} {
+		if status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-entries"+query, nil); status != http.StatusBadRequest {
+			t.Fatalf("invalid %s = %d %s", query, status, raw)
+		}
+	}
+}
+
+func TestConfigRetirementIsAllOrNothingAndPreservesVersionHead(t *testing.T) {
+	srv := newTestServer(t, "")
+	v1 := ConfigIdentity{Kind: "agent", Name: "reviewer", Version: "v1"}
+	v2 := ConfigIdentity{Kind: "agent", Name: "reviewer", Version: "v2"}
+	for _, identity := range []ConfigIdentity{v1, v2} {
+		if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", ConfigVersionRow{ConfigIdentity: identity}); status != http.StatusOK {
+			t.Fatalf("index %+v = %d %s", identity, status, raw)
+		}
+	}
+	run := ConfigIdentity{Kind: "run", Name: "trace", Version: "execution"}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: run, Targets: []ConfigIdentity{v2}}); status != http.StatusOK {
+		t.Fatalf("reference = %d %s", status, raw)
+	}
+	retirement := configRetirementRequest{RetirementID: "retire-1", Versions: []ConfigIdentity{v1, v2}}
+	if status, raw := doJSON(t, http.MethodPost, srv.URL+"/api/config-retirements/prepare", retirement); status != http.StatusConflict {
+		t.Fatalf("referenced prepare = %d %s", status, raw)
+	}
+	for _, identity := range []ConfigIdentity{v1, v2} {
+		status, raw := doJSON(t, http.MethodGet, srv.URL+"/api/config-version-state?kind=agent&name=reviewer&version="+identity.Version, nil)
+		if status != http.StatusOK || !strings.Contains(string(raw), `"state":"active"`) {
+			t.Fatalf("state after refused batch = %d %s", status, raw)
+		}
+	}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: run, Targets: []ConfigIdentity{}}); status != http.StatusOK {
+		t.Fatalf("clear reference = %d %s", status, raw)
+	}
+	if status, raw := doJSON(t, http.MethodPost, srv.URL+"/api/config-retirements/prepare", retirement); status != http.StatusOK {
+		t.Fatalf("prepare = %d %s", status, raw)
+	}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-references", configReferencesRequest{Source: run, Targets: []ConfigIdentity{v1}}); status != http.StatusConflict {
+		t.Fatalf("reference while retiring = %d %s", status, raw)
+	}
+	if status, raw := doJSON(t, http.MethodPost, srv.URL+"/api/config-retirements/commit", retirement); status != http.StatusOK {
+		t.Fatalf("commit = %d %s", status, raw)
+	}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", ConfigVersionRow{ConfigIdentity: v2}); status != http.StatusConflict {
+		t.Fatalf("retired rewrite = %d %s", status, raw)
+	}
+	status, raw := doJSON(t, http.MethodGet, srv.URL+"/api/config-version-head?kind=agent&name=reviewer", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"head":2`) {
+		t.Fatalf("head = %d %s", status, raw)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-versions?kind=agent&name=reviewer", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"versions":[]`) {
+		t.Fatalf("active versions = %d %s", status, raw)
+	}
+}
+
+func TestConfigRetirementAbortRestoresAllVersions(t *testing.T) {
+	srv := newTestServer(t, "")
+	version := ConfigIdentity{Kind: "skill", Name: "git", Version: "v4"}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", ConfigVersionRow{ConfigIdentity: version}); status != http.StatusOK {
+		t.Fatalf("index = %d %s", status, raw)
+	}
+	retirement := configRetirementRequest{RetirementID: "retire-abort", Versions: []ConfigIdentity{version}}
+	if status, raw := doJSON(t, http.MethodPost, srv.URL+"/api/config-retirements/prepare", retirement); status != http.StatusOK {
+		t.Fatalf("prepare = %d %s", status, raw)
+	}
+	if status, raw := doJSON(t, http.MethodPost, srv.URL+"/api/config-retirements/abort", retirement); status != http.StatusOK {
+		t.Fatalf("abort = %d %s", status, raw)
+	}
+	status, raw := doJSON(t, http.MethodGet, srv.URL+"/api/config-version-state?kind=skill&name=git&version=v4", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"state":"active"`) {
+		t.Fatalf("state = %d %s", status, raw)
+	}
+}
+
+func TestReferenceRegistrationRacesRetirementWithoutBreakingIntegrity(t *testing.T) {
+	srv := newTestServer(t, "")
+	target := ConfigIdentity{Kind: "workflow", Name: "review", Version: "v1"}
+	if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/config-versions", ConfigVersionRow{ConfigIdentity: target}); status != http.StatusOK {
+		t.Fatalf("index = %d %s", status, raw)
+	}
+	retirement := configRetirementRequest{RetirementID: "race-retirement", Versions: []ConfigIdentity{target}}
+	reference := configReferencesRequest{Source: ConfigIdentity{Kind: "run", Name: "race-run", Version: "execution"}, Targets: []ConfigIdentity{target}}
+	start := make(chan struct{})
+	results := make(chan int, 2)
+	request := func(path string, body any) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			results <- 0
+			return
+		}
+		<-start
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+		if err != nil {
+			results <- 0
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			results <- 0
+			return
+		}
+		status := resp.StatusCode
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			results <- 0
+			return
+		}
+		results <- status
+	}
+	go request("/api/config-retirements/prepare", retirement)
+	go func() {
+		raw, err := json.Marshal(reference)
+		if err != nil {
+			results <- 0
+			return
+		}
+		<-start
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/api/config-references", bytes.NewReader(raw))
+		if err != nil {
+			results <- 0
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			results <- 0
+			return
+		}
+		status := resp.StatusCode
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			results <- 0
+			return
+		}
+		results <- status
+	}()
+	close(start)
+	first, second := <-results, <-results
+	if (first == http.StatusOK) == (second == http.StatusOK) || (first != http.StatusConflict && second != http.StatusConflict) {
+		t.Fatalf("race statuses = %d, %d; want one success and one conflict", first, second)
+	}
+}
+
 func TestRunsLifecycleAndFilters(t *testing.T) {
 	srv := newTestServer(t, "")
 
@@ -209,7 +459,7 @@ func TestRunsLifecycleAndFilters(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("put finish = %d", code)
 	}
-	code, data := doJSON(t, http.MethodGet, srv.URL+"/api/runs?since=2026-11-27T00:00:00Z&workflow=demo/build&status=completed&limit=10", nil)
+	code, data := doJSON(t, http.MethodGet, srv.URL+"/api/runs?started_after=2026-11-27T00:00:00Z&started_before=2026-11-27T02:00:00Z&workflow=demo/build&version=2&status=completed&limit=10", nil)
 	if code != http.StatusOK {
 		t.Fatalf("list runs = %d %s", code, data)
 	}
@@ -225,6 +475,19 @@ func TestRunsLifecycleAndFilters(t *testing.T) {
 	if badCode, _ := doJSON(t, http.MethodGet, srv.URL+"/api/runs?limit=0", nil); badCode != http.StatusBadRequest {
 		t.Fatalf("bad limit = %d", badCode)
 	}
+	if badCode, _ := doJSON(t, http.MethodGet, srv.URL+"/api/runs?version=0", nil); badCode != http.StatusBadRequest {
+		t.Fatalf("bad version = %d", badCode)
+	}
+	for _, query := range []string{
+		"?started_after=not-a-time",
+		"?started_before=not-a-time",
+		"?since=2026-11-27T00:00:00Z&started_after=2026-11-27T00:00:00Z",
+		"?started_after=2026-11-28T00:00:00Z&started_before=2026-11-27T00:00:00Z",
+	} {
+		if badCode, body := doJSON(t, http.MethodGet, srv.URL+"/api/runs"+query, nil); badCode != http.StatusBadRequest {
+			t.Fatalf("bad time query %s = %d %s", query, badCode, body)
+		}
+	}
 
 	// Delete hides from GET /api/runs but preserves status for Metrics outcome joins.
 	if delCode, _ := doJSON(t, http.MethodDelete, srv.URL+"/api/runs/t1", nil); delCode != http.StatusNoContent {
@@ -237,6 +500,26 @@ func TestRunsLifecycleAndFilters(t *testing.T) {
 	_ = json.Unmarshal(data, &listed)
 	if len(listed.Runs) != 0 {
 		t.Fatalf("deleted run still listed: %+v", listed.Runs)
+	}
+}
+
+func TestConfigReferenceRunMigrationUsesStableBoundedPages(t *testing.T) {
+	srv := newTestServer(t, "")
+	for _, trace := range []string{"trace-c", "trace-a", "trace-b"} {
+		if status, raw := doJSON(t, http.MethodPut, srv.URL+"/api/runs/"+trace, RunRow{Workflow: "review", WorkflowVersion: 1, Started: "2026-01-01T00:00:00Z"}); status != http.StatusOK {
+			t.Fatalf("put %s = %d %s", trace, status, raw)
+		}
+	}
+	status, raw := doJSON(t, http.MethodGet, srv.URL+"/api/config-reference-migration/runs?limit=2", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"trace_id":"trace-a"`) || !strings.Contains(string(raw), `"trace_id":"trace-b"`) || !strings.Contains(string(raw), `"next_cursor":"trace-b"`) || strings.Contains(string(raw), `"trace_id":"trace-c"`) {
+		t.Fatalf("first page = %d %s", status, raw)
+	}
+	status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-reference-migration/runs?limit=2&cursor=trace-b", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"trace_id":"trace-c"`) || !strings.Contains(string(raw), `"next_cursor":""`) {
+		t.Fatalf("second page = %d %s", status, raw)
+	}
+	if status, raw = doJSON(t, http.MethodGet, srv.URL+"/api/config-reference-migration/runs?limit=0", nil); status != http.StatusBadRequest {
+		t.Fatalf("bad limit = %d %s", status, raw)
 	}
 }
 
@@ -436,6 +719,8 @@ func TestBackfillFromBlobstore(t *testing.T) {
 		"workflow-executions/exec-removed.json":       `{"trace_id":"r-old","workflow":"demo/a","workflow_version":1,"started_at":"2026-11-26T01:00:00Z","closed_at":"2026-11-26T01:02:00Z","status":"failed"}`,
 		"measurement-config/conversions/usd-eur.json": `{"from_currency":"USD","to_currency":"EUR","rate":"0.9"}`,
 		"measurements/usage/u1.json":                  `{"id":"u1","kind":"usage","trace_id":"r1","workflow":"demo/a","model":"m1","occurred_at":"2026-11-27T01:01:00Z","input_tokens":10,"output_tokens":5,"status":"reported"}`,
+		"measurements/execution/e-old.json":           `{"id":"e-old","kind":"execution","trace_id":"01900000000070008000000000000009","workflow":"demo/a","occurred_at":"2026-11-27T01:01:00Z","duration_ms":7,"status":"reported"}`,
+		"evaluation-sets/set-old.json":                `{"id":"set-old","name":"Old regression set","runs":[{"trace_id":"01900000000070008000000000000009"}]}`,
 		"measurements/execution/e1.json":              `{"id":"e1","kind":"execution","trace_id":"r1","workflow":"demo/a","occurred_at":"2026-11-27T01:02:00Z","duration_ms":1200,"status":"reported"}`,
 		"measurement-costs/u1.json":                   `{"usage_id":"u1","amount_numerator":"1","amount_denominator":"10","currency":"USD","status":"available","generation":1}`,
 	}
@@ -471,6 +756,12 @@ func TestBackfillFromBlobstore(t *testing.T) {
 	srv := newTestServer(t, blobSrv.URL)
 	if code, body := doJSON(t, http.MethodPost, srv.URL+"/api/backfill", nil); code != http.StatusOK {
 		t.Fatalf("backfill = %d %s", code, body)
+	}
+	if code, body := doJSON(t, http.MethodGet, srv.URL+"/api/run-measurements/01900000000070008000000000000009", nil); code != http.StatusOK || !strings.Contains(string(body), `"duration_ms":7`) {
+		t.Fatalf("old measurement aggregate = %d %s", code, body)
+	}
+	if code, body := doJSON(t, http.MethodGet, srv.URL+"/api/run-retention/01900000000070008000000000000009", nil); code != http.StatusOK || !strings.Contains(string(body), `"retained":true`) {
+		t.Fatalf("old evaluation set retention = %d %s", code, body)
 	}
 	code, data := doJSON(t, http.MethodGet, srv.URL+"/api/runs", nil)
 	if code != http.StatusOK || !strings.Contains(string(data), `"trace_id":"r1"`) || strings.Contains(string(data), `"r-old"`) {

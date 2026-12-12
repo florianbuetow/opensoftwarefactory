@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -18,8 +19,10 @@ import "opensoftwarefactory/orchestrator/pipeline"
 // workflows/<name>/v<N>/workflow.json, where the name may hold groups (ecc/ECC-plan). A
 // directory that holds version directories is a workflow; any other directory is a group.
 const (
-	workflowPrefix = "workflows"
-	workflowFile   = "workflow.json"
+	workflowPrefix       = "workflows"
+	workflowFile         = "workflow.json"
+	workflowAliasPrefix  = "workflow-aliases"
+	workflowOriginPrefix = "workflow-origins"
 )
 
 var versionDir = regexp.MustCompile(`^v([1-9]\d*)$`)
@@ -43,6 +46,73 @@ type workflowStore struct {
 // workflowID is the object ID of one stored workflow version.
 func workflowID(name string, version int) string {
 	return fmt.Sprintf("%s/%s/v%d/%s", workflowPrefix, name, version, workflowFile)
+}
+
+func workflowAliasID(name string) string {
+	return workflowAliasPrefix + "/" + name + ".json"
+}
+
+func workflowOriginID(name string) string {
+	return workflowOriginPrefix + "/" + name + ".json"
+}
+
+func (s *workflowStore) storeAlias(ctx context.Context, old, renamed string) error {
+	raw, err := json.Marshal(map[string]string{"name": renamed})
+	if err != nil {
+		return err
+	}
+	if putErr := s.blobs.Put(ctx, workflowAliasID(old), raw, pipeline.Meta{Creator: teamCommsCreator}); putErr != nil {
+		return putErr
+	}
+	origins, err := s.origins(ctx, old)
+	if err != nil {
+		return err
+	}
+	origins = append(origins, old)
+	originRaw, err := json.Marshal(map[string][]string{"names": origins})
+	if err != nil {
+		return err
+	}
+	return s.blobs.Put(ctx, workflowOriginID(renamed), originRaw, pipeline.Meta{Creator: teamCommsCreator})
+}
+
+func (s *workflowStore) origins(ctx context.Context, name string) ([]string, error) {
+	raw, err := s.blobs.Get(ctx, workflowOriginID(name))
+	if errors.Is(err, pipeline.ErrNotFound) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var stored struct {
+		Names []string `json:"names"`
+	}
+	if json.Unmarshal(raw, &stored) != nil {
+		return nil, fmt.Errorf("invalid workflow origins for %q", name)
+	}
+	return stored.Names, nil
+}
+
+func (s *workflowStore) resolveAlias(ctx context.Context, name string) (string, error) {
+	seen := map[string]bool{}
+	for !seen[name] {
+		seen[name] = true
+		raw, err := s.blobs.Get(ctx, workflowAliasID(name))
+		if errors.Is(err, pipeline.ErrNotFound) {
+			return name, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		var alias struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &alias) != nil || alias.Name == "" {
+			return "", fmt.Errorf("invalid workflow alias for %q", name)
+		}
+		name = alias.Name
+	}
+	return "", fmt.Errorf("workflow alias cycle for %q", name)
 }
 
 // openWorkflowStore reads every workflow version from the blobstore.

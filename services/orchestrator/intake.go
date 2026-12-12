@@ -206,6 +206,20 @@ func (s *server) acceptIntakeRun(ctx context.Context, req *intakeRunRequest) (in
 		Intake: &pipeline.IntakeInput{BindingID: req.BindingID, BindingRevision: req.BindingRevision, EventID: req.EventID, Event: req.Event, Binding: req.Binding, AcceptanceHash: hash},
 		Limits: s.limits,
 	}
+	meta, err := s.runMetadata(runCtx, cfg, &def, &RunRecord{
+		TraceID: traceID, Workflow: def.Name, WorkflowVersion: pipeline.DefinitionVersion(&def),
+		Started: s.currentTime(), StartedBy: "intake", InputArtifact: in.Inputs[0].Artifact,
+	}, nil)
+	if err != nil {
+		return intakeRunResult{}, http.StatusServiceUnavailable, err
+	}
+	in.Intake.Metadata, err = json.Marshal(meta)
+	if err != nil {
+		return intakeRunResult{}, http.StatusInternalServerError, err
+	}
+	if syncErr := s.syncConfigReferences(runCtx, configReference{Kind: "run", Name: traceID, Version: "v1"}, runConfigReferences(&meta)); syncErr != nil {
+		return intakeRunResult{}, http.StatusServiceUnavailable, syncErr
+	}
 	executionID, reused, err := starter.StartIntake(runCtx, in, hash)
 	if err != nil {
 		if errors.Is(err, errIntakeConflict) {

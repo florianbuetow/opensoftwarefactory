@@ -1,0 +1,9 @@
+rules:
+  - id: go.agent-registry-boundary
+    languages: [go]
+    severity: ERROR
+    message: Runtime configuration belongs to the private tool-gateway assignment resolver.
+    paths:
+      include: ["services/agent/**/*.go", "services/agent/*.go"]
+      exclude: ["**/*_test.go"]
+    pattern-regex: '(?i)(AGENT_REGISTRY_URL|POLICY_REGISTRY_URL|SKILL_REGISTRY_URL|FACTORY_REGISTRY_KEY|X-Factory-Registry-Key|https?://(agent|skill|policy)-registry\b|\b(Agent|Skill|Policy)?RegistryURL\b)'

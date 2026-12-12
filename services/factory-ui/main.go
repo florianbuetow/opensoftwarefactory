@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -134,7 +135,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: config.httpReadHeaderTimeout, IdleTimeout: config.httpIdleTimeout}
+	pods, err := netip.ParsePrefix(os.Getenv("FACTORY_POD_CIDR"))
+	if err != nil {
+		return fmt.Errorf("invalid FACTORY_POD_CIDR: %w", err)
+	}
+	if _, keyErr := requiredEnv("FACTORY_REGISTRY_KEY"); keyErr != nil {
+		return keyErr
+	}
+	server := &http.Server{Addr: *addr, Handler: operatorAccess(handler, pods), ReadHeaderTimeout: config.httpReadHeaderTimeout, IdleTimeout: config.httpIdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go seedDefaults(ctx, blobsURL, seedDir, config.seedTimeout, config.seedRetryInterval, logger)
@@ -316,6 +324,12 @@ func newProxy(prefix, target, replace string, logger *slog.Logger) (http.Handler
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = ""
 			pr.SetXForwarded()
+			pr.Out.Header.Del("X-Factory-Gateway-Key")
+			pr.Out.Header.Del("X-Factory-Caller")
+			pr.Out.Header.Del("X-Factory-Registry-Key")
+			if prefix == "/api/agents" || prefix == "/api/policies" || prefix == "/api/skills" || prefix == "/api/blobs" {
+				pr.Out.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if strings.HasPrefix(prefix, "/api/") {

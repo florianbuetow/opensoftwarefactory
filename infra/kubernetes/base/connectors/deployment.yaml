@@ -36,6 +36,11 @@ spec:
                 name: github-app
                 optional: true
           env:
+            - name: FACTORY_REGISTRY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: registry
             - name: NATS_URL
               value: nats://jetstream:4222
             - name: NATS_STREAM

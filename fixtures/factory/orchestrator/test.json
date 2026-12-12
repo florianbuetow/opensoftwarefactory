@@ -180,6 +180,87 @@
           "position": { "x": 200, "y": 140 }
         }
       ]
+    },
+    {
+      "name": "test/team-turn-timeout",
+      "version": 2,
+      "description": "Exercise failure attribution when the lead agent times out during its team turn.",
+      "steps": [
+        {"id": "review", "service": "team", "agent": "test/echo@v2", "agents": ["test/chat@v2"], "channels": [["echo", "chat"]], "timeout": "1ms"}
+      ]
+    },
+    {
+      "name": "test/e2e-one-step",
+      "version": 2,
+      "description": "Test workflow: one agent step. Used by the factory's own tests; runs of it are removed by the test that starts them.",
+      "steps": [
+        {"id": "answer", "service": "agent", "agent": "test/echo@v2", "position": {"x": 0, "y": 40}}
+      ]
+    },
+    {
+      "name": "test/e2e-waits-for-person",
+      "version": 2,
+      "description": "Test workflow: an agent step, an interactive step that waits for a person, and an agent step after it. Used by the factory's own tests; runs of it are removed by the test that starts them.",
+      "steps": [
+        {"id": "answer", "service": "agent", "agent": "test/echo@v2", "position": {"x": 0, "y": 40}},
+        {"id": "talk", "service": "interactive", "agent": "test/chat@v2", "depends_on": ["answer"], "position": {"x": 0, "y": 176}},
+        {"id": "after", "service": "agent", "agent": "test/echo@v2", "depends_on": ["talk"], "position": {"x": 0, "y": 312}}
+      ]
+    },
+    {
+      "name": "test/github-issue-to-pr",
+      "version": 2,
+      "description": "Test workflow: clone the triggering GitHub repository on a trace work branch, run an agent step, and inspect changes.",
+      "steps": [
+        {"id": "pod", "service": "devpod", "repository": "{event.repository}", "source_branch": "{event.source_branch}", "work_branch": "agent/{trace_id}", "position": {"x": 0, "y": 40}},
+        {"id": "implement", "service": "agent", "agent": "test/echo@v2", "depends_on": ["pod"], "position": {"x": 0, "y": 176}},
+        {"id": "stop", "service": "devpod-stop", "depends_on": ["implement"], "position": {"x": 0, "y": 312}}
+      ]
+    },
+    {
+      "name": "test/github-pr-review",
+      "version": 2,
+      "description": "Test workflow: check out a pull request head read-only without creating a work branch and run a review step.",
+      "steps": [
+        {"id": "pod", "service": "devpod", "repository": "{event.repository}", "source_branch": "{event.head_branch}", "source_commit": "{event.head_sha}", "read_only": true, "position": {"x": 0, "y": 40}},
+        {"id": "review", "service": "agent", "agent": "test/echo@v2", "depends_on": ["pod"], "position": {"x": 0, "y": 176}},
+        {"id": "stop", "service": "devpod-stop", "depends_on": ["review"], "position": {"x": 0, "y": 312}}
+      ]
+    },
+    {
+      "name": "test/devpod-timeout",
+      "version": 2,
+      "description": "Test workflow: start a repository-less dev pod with an after_start timeout and verify it auto-shuts down after expiry.",
+      "steps": [
+        {"id": "pod", "service": "devpod", "timeout_seconds": 15, "timeout_mode": "after_start", "position": {"x": 0, "y": 40}},
+        {"id": "work", "service": "agent", "agent": "test/echo@v2", "depends_on": ["pod"], "position": {"x": 0, "y": 176}}
+      ]
+    },
+    {
+      "name": "test/persistent-shutdown",
+      "version": 2,
+      "description": "Test workflow with a persistent watcher agent followed by a cleanup agent for shutdown e2e checks.",
+      "steps": [
+        {"id": "watch", "service": "agent", "agent": "test/watcher@v2", "position": {"x": 200, "y": 40}},
+        {"id": "cleanup", "service": "agent", "agent": "test/echo@v2", "depends_on": ["watch"], "position": {"x": 200, "y": 140}}
+      ]
+    },
+    {
+      "name": "test/factory-tools",
+      "version": 1,
+      "description": "A read-only Factory agent inspects a pinned version, then waits for a person.",
+      "steps": [
+        {"id": "inspect", "service": "agent", "agent": "test/catalog-reader@v1"},
+        {"id": "review", "service": "gate", "question": "Accept the catalog result?", "depends_on": ["inspect"]}
+      ]
+    },
+    {
+      "name": "test/review-run",
+      "version": 4,
+      "description": "Review a finished workflow event using its pinned graph and original trace ID.",
+      "steps": [
+        {"id": "rate", "service": "agent", "agent": "test/event-reviewer@v4"}
+      ]
     }
   ]
 }

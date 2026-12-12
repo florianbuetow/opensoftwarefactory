@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -97,6 +98,7 @@ type CompleteRequest struct {
 // compatibility and ignored; the orchestrator always derives them from the waiting session's
 // pinned agent.
 type SessionChatRequest struct {
+	Workflow                  string            `json:"workflow,omitempty"`
 	WorkflowID                string            `json:"workflow_id"`
 	TraceID                   string            `json:"trace_id"`
 	StepID                    string            `json:"step_id"`
@@ -122,6 +124,13 @@ type RunningTeam struct {
 // errRunNotFound reports an unknown trace ID.
 var errRunNotFound = errors.New("run not found")
 
+const (
+	runStatusBlocked   = "Blocked"
+	runStatusCanceled  = "Canceled"
+	runStatusCompleted = "Completed"
+	runStatusFailed    = "Failed"
+)
+
 // Runner starts, inspects, decides, completes, and removes pipeline runs.
 type Runner interface {
 	Start(ctx context.Context, in *pipeline.Input) error
@@ -144,27 +153,34 @@ type runObjects interface {
 }
 
 type server struct {
-	workflows *workflowStore
-	blobs     pipeline.Store
-	runner    Runner
-	comms     pipeline.TeamComms
-	// agents reads the settings of a pinned agent for the run metadata. It may be nil.
+	workerKey             string
+	blobs                 pipeline.Store
+	comms                 pipeline.TeamComms
+	runner                Runner
+	scheduler             *schedulerService
+	now                   func() time.Time
+	assignments           map[string]workerAssignment
+	registryURLs          map[string]string
+	httpClient            *http.Client
 	agents                func(ctx context.Context, ref string) (AgentSettings, error)
+	agentsWithPolicies    func(ctx context.Context, ref string, policies *replayPolicyPins) (AgentSettings, error)
 	logger                *slog.Logger
 	events                *eventService
-	scheduler             *schedulerService
+	workflows             *workflowStore
 	intake                *intakeService
-	now                   func() time.Time
-	httpClient            *http.Client
+	gatewayKey            string
+	registryKey           string
 	agentURL              string
+	evaluationURL         string
 	sqldbURL              string
+	limits                pipeline.OperationalLimits
+	commsConfig           teamCommsSettings
+	recalculation         recalculationSettings
 	maxBodyBytes          int64
 	metadataSchemaVersion int
 	sqldbTimeout          time.Duration
 	registryTimeout       time.Duration
-	recalculation         recalculationSettings
-	limits                pipeline.OperationalLimits
-	commsConfig           teamCommsSettings
+	assignmentMu          sync.Mutex
 }
 
 func (s *server) withScheduler(fn func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -189,11 +205,14 @@ func (s *server) withIntake(fn func(*intakeService, http.ResponseWriter, *http.R
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
+	s.registerAssignments(mux)
+	s.registerConfigMigration(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/workflows", s.getWorkflows)
 	mux.HandleFunc("GET /api/workflows/{name}/versions/{version}", s.getWorkflowVersion)
+	mux.HandleFunc("POST /api/workflows/{name}/validate", s.validateWorkflow)
 	mux.HandleFunc("PATCH /api/workflows/{name}/versions/{version}/description", s.patchWorkflowDescription)
 	mux.HandleFunc("POST /api/workflows/{name}/versions", s.postWorkflowVersion)
 	mux.HandleFunc("POST /api/workflows/{name}/rename", s.renameWorkflow)
@@ -217,6 +236,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/measurement-recalculations", s.startMeasurementRecalculation)
 	mux.HandleFunc("GET /api/workflow-events/status", s.workflowEventStatus)
 	mux.HandleFunc("GET /api/runs/{trace}", s.getRun)
+	mux.HandleFunc("GET /api/runs", s.listRuns)
+	mux.HandleFunc("POST /api/runs/{trace}/rerun", s.rerun)
+	mux.HandleFunc("POST /api/runs/{trace}/backtest", s.backtest)
 	mux.HandleFunc("DELETE /api/runs/{trace}", s.deleteRun)
 	mux.HandleFunc("GET /api/artifacts/{id...}", s.getArtifact)
 	mux.HandleFunc("GET /api/decisions", s.getDecisions)
@@ -234,6 +256,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/chats", s.getChats)
 	mux.HandleFunc("POST /api/runs/{trace}/shutdown", s.shutdownRun)
 	mux.HandleFunc("POST /api/runs/{trace}/steps/{step}/shutdown", s.shutdownStep)
+	mux.HandleFunc("GET /api/configuration/{kind}/{path...}", s.configurationReferences)
 	return mux
 }
 
@@ -256,6 +279,10 @@ func (s *server) config() (Config, error) {
 // and starts the configured workflow under that ID. The version parameter
 // selects a stored version; without it the newest version runs.
 func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
+	caller, authorized := s.requireFactoryCaller(w, r, "factory/workflow_start")
+	if !authorized {
+		return
+	}
 	c, err := s.config()
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
@@ -275,6 +302,10 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.fail(w, http.StatusNotFound, errors.New("unknown workflow"))
+		return
+	}
+	if err = s.callerMayRun(r.Context(), caller, c, &def); err != nil {
+		s.fail(w, http.StatusForbidden, err)
 		return
 	}
 	var override *pipeline.DevPodOverride
@@ -351,17 +382,39 @@ func (s *server) deleteObligation(ctx context.Context, obligationID string) erro
 }
 
 func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.Definition, traceID string, body []byte, startedBy, source, triggerKind string, scheduledDueAt *time.Time, devPodOverride *pipeline.DevPodOverride) (RunRecord, error) {
+	return s.launchWorkflowRunPinned(ctx, c, def, traceID, body, startedBy, source, triggerKind, scheduledDueAt, devPodOverride, nil)
+}
+
+func (s *server) launchWorkflowRunPinned(ctx context.Context, c Config, def *pipeline.Definition, traceID string, body []byte, startedBy, source, triggerKind string, scheduledDueAt *time.Time, devPodOverride *pipeline.DevPodOverride, pinnedPolicies *replayPolicyPins) (RunRecord, error) {
 	runCtx, span := startRunSpan(ctx, "orchestrator.start_run", traceID, def.Name)
 	defer span.End()
 	prefix := pipeline.RunPrefix(traceID)
 	input := pipeline.ArtifactID(prefix, pipeline.InputSource)
-	if err := s.blobs.Put(runCtx, input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); err != nil {
-		return RunRecord{}, err
-	}
 	// The run record lets the UI name runs by workflow and time instead of trace ID.
 	run := RunRecord{
 		TraceID: traceID, Workflow: def.Name, WorkflowVersion: def.Version, Started: s.currentTime(), StartedBy: startedBy,
 		InputArtifact: input, Source: source, TriggerKind: triggerKind, ScheduledDueAt: scheduledDueAt, DevPodOverride: devPodOverride,
+	}
+	// Resolve and index every immutable dependency before persisting or starting the run.
+	// Registry deletion guards depend on this write, so an unavailable index blocks starts.
+	runMeta, err := s.runMetadata(runCtx, c, def, &run, pinnedPolicies)
+	if err != nil {
+		return RunRecord{}, fmt.Errorf("resolving exact run configuration: %w", err)
+	}
+	referenceSource := configReference{Kind: "run", Name: traceID, Version: "v1"}
+	if syncErr := s.syncConfigReferences(runCtx, referenceSource, runConfigReferences(&runMeta)); syncErr != nil {
+		return RunRecord{}, fmt.Errorf("indexing run configuration references: %w", syncErr)
+	}
+	referencesCommitted, runStarted := true, false
+	defer func() {
+		if referencesCommitted && !runStarted {
+			if cleanupErr := s.syncConfigReferences(context.WithoutCancel(runCtx), referenceSource, nil); cleanupErr != nil && s.logger != nil {
+				s.logger.Warn("rolling back run configuration references failed", "trace_id", traceID, "error", cleanupErr)
+			}
+		}
+	}()
+	if putErr := s.blobs.Put(runCtx, input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); putErr != nil {
+		return RunRecord{}, putErr
 	}
 	record, err := json.MarshalIndent(run, "", "  ")
 	if err != nil {
@@ -371,7 +424,6 @@ func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.
 		return RunRecord{}, putErr
 	}
 	// The metadata records what produces the run, so the run can be evaluated later.
-	runMeta := s.runMetadata(runCtx, c, def, &run)
 	metadata, err := json.MarshalIndent(runMeta, "", "  ")
 	if err != nil {
 		return RunRecord{}, err
@@ -397,6 +449,7 @@ func (s *server) launchWorkflowRun(ctx context.Context, c Config, def *pipeline.
 	if err != nil {
 		return RunRecord{}, errors.Join(err, s.deleteObligation(runCtx, obligationID))
 	}
+	runStarted = true
 	s.syncRunStart(runCtx, &run)
 	if run.ExecutionID != "" {
 		finalized := true
@@ -457,7 +510,7 @@ func (s *server) getRun(w http.ResponseWriter, r *http.Request) {
 		// The run history is kept only for a while; a finished run is then answered from its metadata.
 		if stored, ok := s.storedStatus(r.Context(), trace); ok {
 			s.addPod(r.Context(), &stored)
-			writeJSON(w, http.StatusOK, stored)
+			s.writeRunDetail(w, r, &stored)
 			return
 		}
 		s.fail(w, http.StatusNotFound, err)
@@ -468,7 +521,7 @@ func (s *server) getRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.addPod(r.Context(), &st)
-	writeJSON(w, http.StatusOK, st)
+	s.writeRunDetail(w, r, &st)
 }
 
 // addPod adds the run's dev pod, which the metadata records, and the object ID of its pull
@@ -503,6 +556,30 @@ func (s *server) deleteRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, errors.New("trace id must be 32 lowercase hex characters"))
 		return
 	}
+	caller, authorized := s.requireFactoryCaller(w, r, "factory/run_delete")
+	if !authorized {
+		return
+	}
+	if caller != nil {
+		status, statusErr := s.runner.Status(r.Context(), trace)
+		if statusErr == nil && status.Status != runStatusCompleted && status.Status != runStatusFailed && status.Status != runStatusCanceled && status.Status != runStatusBlocked {
+			s.fail(w, http.StatusConflict, errors.New("an active run cannot be deleted by a Factory tool"))
+			return
+		}
+		if statusErr != nil && !errors.Is(statusErr, errRunNotFound) {
+			s.fail(w, http.StatusBadGateway, statusErr)
+			return
+		}
+		retention, retentionErr := s.runRetention(r.Context(), trace)
+		if retentionErr != nil {
+			s.fail(w, http.StatusServiceUnavailable, retentionErr)
+			return
+		}
+		if retention.Retained {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "run is retained by evaluation sets", "evaluation_sets": retention.EvaluationSets})
+			return
+		}
+	}
 	if err := s.runner.Remove(r.Context(), trace); err != nil && !errors.Is(err, errRunNotFound) {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -525,6 +602,17 @@ func (s *server) deleteRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.syncRunDelete(r.Context(), trace)
+	if s.sqldbURL != "" {
+		if referenceErr := s.syncConfigReferences(r.Context(), configReference{Kind: "run", Name: trace, Version: "v1"}, nil); referenceErr != nil {
+			if caller != nil {
+				s.fail(w, http.StatusServiceUnavailable, referenceErr)
+				return
+			}
+			if s.logger != nil {
+				s.logger.Warn("clearing deleted run references failed", "trace_id", trace, "error", referenceErr)
+			}
+		}
+	}
 	s.logger.Info("run removed", "trace_id", trace)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -688,6 +776,7 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 		settings = pipeline.AgentExecutionSettings{Skills: waiting.Skills, TimeoutSeconds: waiting.TimeoutSeconds, SkillScriptTimeoutSeconds: waiting.SkillScriptTimeoutSeconds}
 	}
 	out := struct {
+		Workflow                  string            `json:"workflow"`
 		TraceID                   string            `json:"trace_id"`
 		StepID                    string            `json:"step_id"`
 		Session                   string            `json:"session"`
@@ -700,7 +789,7 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 		SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 	}{
-		TraceID: waiting.TraceID, StepID: waiting.Step, Session: waiting.Session, Tab: req.Tab,
+		Workflow: s.recordedWorkflowRef(r.Context(), waiting.TraceID, waiting.Workflow), TraceID: waiting.TraceID, StepID: waiting.Step, Session: waiting.Session, Tab: req.Tab,
 		Agent: req.Agent, Message: req.Message, CreatedBy: req.CreatedBy, DevPod: waiting.DevPod,
 		Skills: settings.Skills, TimeoutSeconds: settings.TimeoutSeconds, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 	}
@@ -720,6 +809,7 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forward.Header.Set("Content-Type", "application/json")
+	forward.Header.Set("Authorization", "Bearer "+s.workerKey)
 	client := s.httpClient
 	if client == nil {
 		client = http.DefaultClient

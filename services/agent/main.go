@@ -1,6 +1,6 @@
 // Command agent is the step service on Temporal task queue "agent". It runs
-// one pinned agent definition from the agent registry against the LLM
-// gateway and executes tool calls through the MCP gateway.
+// one pinned assignment from tool-gateway against the LLM gateway. Only
+// external tool calls go through mcp-gateway.
 package main
 
 import (
@@ -56,12 +56,10 @@ func run() error {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
 		}
 	}()
-	var blobURL, registryURL, policyRegistryURL, skillRegistryURL, llmURL, evaluationURL, toolGatewayURL, mcpGatewayURL, chatAddr string
+	var blobURL, workerKey, llmURL, evaluationURL, toolGatewayURL, mcpGatewayURL, chatAddr string
 	if loadErr := loadRequiredEnv([]envBinding{
 		{&blobURL, "BLOB_URL"},
-		{&registryURL, "AGENT_REGISTRY_URL"},
-		{&policyRegistryURL, "POLICY_REGISTRY_URL"},
-		{&skillRegistryURL, "SKILL_REGISTRY_URL"},
+		{&workerKey, "FACTORY_WORKER_KEY"},
 		{&llmURL, "LLM_URL"},
 		{&evaluationURL, "EVALUATION_URL"},
 		{&toolGatewayURL, "TOOL_GATEWAY_URL"},
@@ -72,17 +70,15 @@ func run() error {
 	}
 	tracedHTTP := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	svc := &Service{
-		Settings:          settings,
-		Store:             HTTPStore{BaseURL: blobURL, Client: tracedHTTP, MaxListBytes: settings.MaxBlobListBytes},
-		RegistryURL:       registryURL,
-		PolicyRegistryURL: policyRegistryURL,
-		SkillRegistryURL:  skillRegistryURL,
-		LLMURL:            llmURL,
-		EvaluationURL:     evaluationURL,
-		ToolGatewayURL:    toolGatewayURL,
-		MCPGatewayURL:     mcpGatewayURL,
-		HTTP:              tracedHTTP,
-		Logger:            logger,
+		Settings:       settings,
+		Store:          HTTPStore{BaseURL: blobURL, Client: tracedHTTP, MaxListBytes: settings.MaxBlobListBytes},
+		WorkerKey:      workerKey,
+		LLMURL:         llmURL,
+		EvaluationURL:  evaluationURL,
+		ToolGatewayURL: toolGatewayURL,
+		MCPGatewayURL:  mcpGatewayURL,
+		HTTP:           tracedHTTP,
+		Logger:         logger,
 	}
 	// The chat API serves interactive sessions next to the worker and stops with it.
 	chatServer := &http.Server{Addr: chatAddr, Handler: otelhttp.NewHandler(svc.routes(), "agent.http"), ReadHeaderTimeout: settings.HTTPReadHeaderTimeout, IdleTimeout: settings.HTTPIdleTimeout}

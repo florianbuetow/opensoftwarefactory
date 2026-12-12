@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -22,7 +23,10 @@ type WorkflowVersion struct {
 // AgentSettings are the settings of an agent that shape its output, as the agent registry
 // held them when the run started. Temperature is left out when the agent sets none.
 type AgentSettings struct {
+	Commands                  []string          `json:"commands,omitempty"`
+	DelegableSkills           []string          `json:"delegable_skills,omitempty"`
 	Skills                    map[string]string `json:"skills,omitempty"`
+	PolicyVersions            map[string]string `json:"policies,omitempty"`
 	Temperature               *float64          `json:"temperature,omitempty"`
 	Model                     string            `json:"model"`
 	Effort                    string            `json:"effort"`
@@ -52,21 +56,30 @@ type RunMetadata struct {
 	InputArtifact     string          `json:"input_artifact"`
 	// Agents maps an agent reference to its AgentSettings, or to an agentError.
 	Agents map[string]any `json:"agents"`
+	// Policies summarizes pins shared by all consumers. Each agent records its own exact pins.
+	Policies map[string]string `json:"policies,omitempty"`
 	// DevPod is the run's dev pod. The pipeline adds it when a devpod step created the pod.
 	DevPod        *pipeline.DevPod  `json:"dev_pod,omitempty"`
 	Workflows     []WorkflowVersion `json:"workflows"`
 	SchemaVersion int               `json:"schema_version"`
 }
 
+// A candidate may introduce new agent versions. Only the original agent
+// references inherit the baseline policy versions.
+type replayPolicyPins struct {
+	OriginalAgents map[string]AgentSettings
+	Candidate      bool
+}
+
 // runMetadata collects what produces a run: the workflow version, the nested workflow
 // versions it reaches through pinned references, and the settings of every agent they name.
 // The workflow a route step starts is chosen during the run and is not listed.
-func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Definition, record *RunRecord) RunMetadata {
+func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Definition, record *RunRecord, pinnedPolicies *replayPolicyPins) (RunMetadata, error) {
 	meta := RunMetadata{
 		SchemaVersion: s.metadataSchemaVersion, TraceID: record.TraceID, ExecutionID: record.ExecutionID, ParentExecutionID: record.ParentExecutionID,
 		Workflow:  WorkflowVersion{Name: def.Name, Version: pipeline.DefinitionVersion(def)},
 		Workflows: []WorkflowVersion{}, Started: record.Started.Format(time.RFC3339), StartedBy: record.StartedBy,
-		InputArtifact: record.InputArtifact, Agents: map[string]any{},
+		InputArtifact: record.InputArtifact, Agents: map[string]any{}, Policies: map[string]string{},
 	}
 	// A registry that does not answer must not hold up the start of the run for long.
 	ctx, cancel := context.WithTimeout(ctx, s.registryTimeout)
@@ -75,23 +88,47 @@ func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Defini
 	for i := range nested {
 		meta.Workflows = append(meta.Workflows, WorkflowVersion{Name: nested[i].Name, Version: pipeline.DefinitionVersion(&nested[i])})
 	}
+	mixed := map[string]bool{}
 	for _, ref := range pipeline.AgentRefs(append([]pipeline.Definition{*def}, nested...)...) {
 		if s.agents == nil {
 			meta.Agents[ref] = agentError{Error: "the agent registry is not configured"}
 			continue
 		}
-		settings, err := s.agents(ctx, ref)
+		var settings AgentSettings
+		var err error
+		if pinnedPolicies != nil {
+			if s.agentsWithPolicies == nil {
+				return meta, errors.New("exact policy resolver is unavailable")
+			}
+			settings, err = s.agentsWithPolicies(ctx, ref, pinnedPolicies)
+		} else {
+			settings, err = s.agents(ctx, ref)
+		}
 		if err != nil {
+			if pinnedPolicies != nil {
+				return meta, err
+			}
 			meta.Agents[ref] = agentError{Error: err.Error()}
 			continue
 		}
 		meta.Agents[ref] = settings
+		for id, version := range settings.PolicyVersions {
+			if previous, exists := meta.Policies[id]; exists && previous != version {
+				mixed[id] = true
+				delete(meta.Policies, id)
+			}
+			if !mixed[id] {
+				meta.Policies[id] = version
+			}
+		}
 	}
-	return meta
+	return meta, nil
 }
 
 // agentDefinition is the part of an agent's agent.json the orchestrator reads.
 type agentDefinition struct {
+	Commands                  []string `json:"commands,omitempty"`
+	DelegableSkills           []string `json:"delegable_skills,omitempty"`
 	Temperature               *float64 `json:"temperature"`
 	Description               string   `json:"description"`
 	Effort                    string   `json:"effort"`
@@ -107,14 +144,21 @@ type agentDefinition struct {
 	PingIntervalSeconds       int      `json:"ping_interval_seconds"`
 }
 
-// agentRegistry reads pinned agents from the agent registry.
-type agentRegistry struct {
-	client    *http.Client
-	base      string
-	skillBase string
+type agentEntry struct {
+	SystemPrompt string
+	Definition   agentDefinition
 }
 
-// newAgentRegistry uses the registries at AGENT_REGISTRY_URL and SKILL_REGISTRY_URL.
+// agentRegistry reads pinned agents from the agent registry.
+type agentRegistry struct {
+	client     *http.Client
+	base       string
+	skillBase  string
+	policyBase string
+}
+
+// newAgentRegistry uses trusted registry connections to resolve an immutable execution
+// assignment before an agent starts. Agents do not receive these registry addresses.
 func newAgentRegistry(client *http.Client) (agentRegistry, error) {
 	base, err := requiredEnv("AGENT_REGISTRY_URL")
 	if err != nil {
@@ -124,14 +168,23 @@ func newAgentRegistry(client *http.Client) (agentRegistry, error) {
 	if err != nil {
 		return agentRegistry{}, err
 	}
-	return agentRegistry{base: strings.TrimRight(base, "/"), skillBase: strings.TrimRight(skillBase, "/"), client: client}, nil
+	policyBase, err := requiredEnv("POLICY_REGISTRY_URL")
+	if err != nil {
+		return agentRegistry{}, err
+	}
+	return agentRegistry{base: strings.TrimRight(base, "/"), skillBase: strings.TrimRight(skillBase, "/"), policyBase: strings.TrimRight(policyBase, "/"), client: client}, nil
 }
 
 // definition reads the agent.json of a pinned agent such as demo/coder@v1.
 func (r agentRegistry) definition(ctx context.Context, ref string) (def agentDefinition, err error) {
+	entry, err := r.entry(ctx, ref)
+	return entry.Definition, err
+}
+
+func (r agentRegistry) entry(ctx context.Context, ref string) (out agentEntry, err error) {
 	name, version, ok := strings.Cut(ref, "@")
 	if !ok {
-		return agentDefinition{}, fmt.Errorf("agent %q is not pinned to a version", ref)
+		return agentEntry{}, fmt.Errorf("agent %q is not pinned to a version", ref)
 	}
 	segments := strings.Split(name, "/")
 	for i, segment := range segments {
@@ -139,41 +192,48 @@ func (r agentRegistry) definition(ctx context.Context, ref string) (def agentDef
 	}
 	baseURL, err := url.Parse(r.base)
 	if err != nil {
-		return agentDefinition{}, err
+		return agentEntry{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL.String(), http.NoBody)
 	if err != nil {
-		return agentDefinition{}, err
+		return agentEntry{}, err
 	}
 	req.URL.Path = strings.TrimRight(baseURL.Path, "/") + "/agents/" + strings.Join(segments, "/") + "/" + url.PathEscape(version)
+	req.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return agentDefinition{}, errors.New("the agent registry is not reachable")
+		return agentEntry{}, errors.New("the agent registry is not reachable")
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode == http.StatusNotFound {
-		return agentDefinition{}, errors.New("the agent registry does not know this agent")
+		return agentEntry{}, errors.New("the agent registry does not know this agent")
 	}
 	if resp.StatusCode/100 != 2 {
-		return agentDefinition{}, fmt.Errorf("the agent registry answered %s", resp.Status)
+		return agentEntry{}, fmt.Errorf("the agent registry answered %s", resp.Status)
 	}
 	var entry struct {
 		Files struct {
-			Definition agentDefinition `json:"agent.json"`
+			SystemPrompt string          `json:"systemprompt.md"`
+			Definition   agentDefinition `json:"agent.json"`
 		} `json:"files"`
 	}
 	if err = json.NewDecoder(resp.Body).Decode(&entry); err != nil {
-		return agentDefinition{}, errors.New("the agent registry returned an agent.json that cannot be read")
+		return agentEntry{}, errors.New("the agent registry returned an agent definition that cannot be read")
 	}
-	return entry.Files.Definition, nil
+	return agentEntry{Definition: entry.Files.Definition, SystemPrompt: entry.Files.SystemPrompt}, nil
 }
 
 // settings returns the settings of a pinned agent for the run metadata.
 func (r agentRegistry) settings(ctx context.Context, ref string) (AgentSettings, error) {
-	def, err := r.definition(ctx, ref)
+	return r.settingsWithPolicyVersions(ctx, ref, nil)
+}
+
+func (r agentRegistry) settingsWithPolicyVersions(ctx context.Context, ref string, pinnedPolicies *replayPolicyPins) (AgentSettings, error) {
+	entry, err := r.entry(ctx, ref)
 	if err != nil {
 		return AgentSettings{}, err
 	}
+	def := entry.Definition
 	// The turns the agent service gives the agent: max_turns, or for a version stored before
 	// it, one more than max_retries.
 	turns := def.MaxTurns
@@ -184,6 +244,7 @@ func (r agentRegistry) settings(ctx context.Context, ref string) (AgentSettings,
 		return AgentSettings{}, invalidAgentError{ref: ref, text: fmt.Sprintf("agent %q has no positive timeout_seconds", ref)}
 	}
 	out := AgentSettings{
+		Commands: def.Commands, DelegableSkills: def.DelegableSkills,
 		Effort: def.Effort, Temperature: def.Temperature, Tools: def.Tools, MaxTurns: turns,
 		TimeoutSeconds: def.TimeoutSeconds, SkillScriptTimeoutSeconds: def.SkillScriptTimeoutSeconds,
 		PingPrompt: def.PingPrompt, PingIntervalSeconds: def.PingIntervalSeconds, PingMode: def.PingMode,
@@ -207,7 +268,111 @@ func (r agentRegistry) settings(ctx context.Context, ref string) (AgentSettings,
 		}
 		out.Skills[name] = version
 	}
+	var baseline AgentSettings
+	var original bool
+	if pinnedPolicies != nil {
+		baseline, original = pinnedPolicies.OriginalAgents[ref]
+	}
+	for _, policyID := range policyReferences(entry.SystemPrompt) {
+		version := ""
+		var policyErr error
+		if pinnedPolicies == nil || pinnedPolicies.Candidate && !original {
+			version, policyErr = r.policyVersion(ctx, policyID)
+		} else {
+			version = baseline.PolicyVersions[policyID]
+			if version == "" {
+				return AgentSettings{}, fmt.Errorf("recorded run has no exact version for policy %q", policyID)
+			}
+			policyErr = r.policyVersionExists(ctx, policyID, version)
+		}
+		if policyErr != nil {
+			return AgentSettings{}, policyErr
+		}
+		if out.PolicyVersions == nil {
+			out.PolicyVersions = map[string]string{}
+		}
+		out.PolicyVersions[policyID] = version
+	}
 	return out, nil
+}
+
+func (r agentRegistry) policyVersionExists(ctx context.Context, id, version string) (err error) {
+	segments := strings.Split(id, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	u := r.policyBase + "/policies/" + strings.Join(segments, "/") + "/" + url.PathEscape(version)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return errors.New("the policy registry is not reachable")
+	}
+	defer func() { err = closeAfter(err, resp.Body) }()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("the policy registry does not know %q at %s", id, version)
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("the policy registry answered %s", resp.Status)
+	}
+	return nil
+}
+
+func policyReferences(prompt string) []string {
+	const open = "{{policy::"
+	seen := map[string]bool{}
+	var out []string
+	for offset := 0; ; {
+		relative := strings.Index(prompt[offset:], open)
+		if relative < 0 {
+			return out
+		}
+		start := offset + relative + len(open)
+		closeRelative := strings.Index(prompt[start:], "}}")
+		if closeRelative < 0 {
+			return out
+		}
+		id := prompt[start : start+closeRelative]
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+		offset = start + closeRelative + 2
+	}
+}
+
+func (r agentRegistry) policyVersion(ctx context.Context, id string) (version string, err error) {
+	segments := strings.Split(id, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	u := r.policyBase + "/policies/" + strings.Join(segments, "/") + "/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", errors.New("the policy registry is not reachable")
+	}
+	defer func() { err = closeAfter(err, resp.Body) }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("the policy registry does not know %q", id)
+	}
+	if resp.StatusCode/100 != 2 {
+		return "", fmt.Errorf("the policy registry answered %s", resp.Status)
+	}
+	var entry struct {
+		Version string `json:"version"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&entry) != nil || entry.Version == "" {
+		return "", errors.New("the policy registry returned a policy version that cannot be read")
+	}
+	return entry.Version, nil
 }
 
 // unknownSkillVersionError marks a pinned skill version that cannot be loaded. A workflow must
@@ -234,6 +399,7 @@ func (r agentRegistry) skillExists(ctx context.Context, name, version string) (e
 	if err != nil {
 		return err
 	}
+	req.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return errors.New("the skill registry is not reachable")

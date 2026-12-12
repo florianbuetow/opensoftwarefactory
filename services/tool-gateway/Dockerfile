@@ -8,7 +8,7 @@ RUN uv sync --locked --no-dev --no-install-project
 FROM python:3.13-alpine
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
-COPY server.py factory.py ./
+COPY server.py runtime.py factory.py ./
 COPY tools/ /tools/
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER 1000:1000

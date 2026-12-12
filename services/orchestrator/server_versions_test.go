@@ -406,7 +406,7 @@ func TestStartRunWritesMetadata(t *testing.T) {
 		case "demo/coder@v1":
 			return AgentSettings{
 				Model: "qwen3.5-9b-mlx", Effort: "low", Temperature: &temperature, Tools: []string{"factory/send_message"}, MaxTurns: 10,
-				Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 600, SkillScriptTimeoutSeconds: 300,
+				Skills: map[string]string{"git": "v3"}, PolicyVersions: map[string]string{"coding": "v4"}, TimeoutSeconds: 600, SkillScriptTimeoutSeconds: 300,
 			}, nil
 		case "demo/triage@v1":
 			return AgentSettings{}, errors.New("the agent registry does not know this agent")
@@ -428,6 +428,7 @@ func TestStartRunWritesMetadata(t *testing.T) {
 		StartedBy     string          `json:"started_by"`
 		InputArtifact string          `json:"input_artifact"`
 		Agents        map[string]map[string]any
+		Policies      map[string]string
 		Finished      *string           `json:"finished"`
 		Status        *string           `json:"status"`
 		Workflows     []WorkflowVersion `json:"workflows"`
@@ -449,8 +450,11 @@ func TestStartRunWritesMetadata(t *testing.T) {
 	if len(meta.Agents) != 4 || meta.Agents["demo/writer@v2"] != nil {
 		t.Fatalf("agents %v", meta.Agents)
 	}
+	if meta.Policies["coding"] != "v4" {
+		t.Fatalf("policies %v", meta.Policies)
+	}
 	coder, _ := json.Marshal(meta.Agents["demo/coder@v1"])
-	if string(coder) != `{"effort":"low","max_turns":10,"model":"qwen3.5-9b-mlx","skill_script_timeout_seconds":300,"skills":{"git":"v3"},"temperature":0.2,"timeout_seconds":600,"tools":["factory/send_message"]}` {
+	if string(coder) != `{"effort":"low","max_turns":10,"model":"qwen3.5-9b-mlx","policies":{"coding":"v4"},"skill_script_timeout_seconds":300,"skills":{"git":"v3"},"temperature":0.2,"timeout_seconds":600,"tools":["factory/send_message"]}` {
 		t.Errorf("coder %s", coder)
 	}
 	// Temperature is left out when the agent sets none.
@@ -514,9 +518,11 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/agents/demo/coder/v1":
-			_, _ = w.Write([]byte(`{"files":{"agent.json":{"description":"Writes code.","models":["first","second"],"effort":"low","temperature":0,"tools":["factory/send_message"],"max_retries":10,"skills":["git@v3"],"timeout_seconds":600,"skill_script_timeout_seconds":300}}}`))
+			_, _ = w.Write([]byte(`{"files":{"agent.json":{"description":"Writes code.","models":["first","second"],"effort":"low","temperature":0,"tools":["factory/send_message"],"max_retries":10,"skills":["git@v3"],"timeout_seconds":600,"skill_script_timeout_seconds":300},"systemprompt.md":"Follow {{policy::coding}}."}}`))
 		case "/skills/git/v3":
 			_, _ = w.Write([]byte(`{"files":{"SKILL.md":"---\nname: git\ndescription: Git procedures\n---\n"}}`))
+		case "/policies/coding/latest":
+			_, _ = w.Write([]byte(`{"version":"v4","files":{"policy.md":"Be precise."}}`))
 		case "/agents/plain/v2":
 			_, _ = w.Write([]byte(`{"files":{"agent.json":{"models":["only"],"timeout_seconds":120}}}`))
 		case "/agents/missing-skill/v1":
@@ -532,6 +538,7 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	defer registry.Close()
 	t.Setenv("AGENT_REGISTRY_URL", registry.URL+"/")
 	t.Setenv("SKILL_REGISTRY_URL", registry.URL+"/")
+	t.Setenv("POLICY_REGISTRY_URL", registry.URL+"/")
 	agents, err := newAgentRegistry(http.DefaultClient)
 	if err != nil {
 		t.Fatal(err)
@@ -543,7 +550,7 @@ func TestAgentRegistryReadsTheSettingsOfAnAgent(t *testing.T) {
 	}
 	// A temperature of 0 is set, so it is recorded.
 	data, _ := json.Marshal(coder)
-	if string(data) != `{"skills":{"git":"v3"},"temperature":0,"model":"first","effort":"low","tools":["factory/send_message"],"max_turns":11,"timeout_seconds":600,"skill_script_timeout_seconds":300}` {
+	if string(data) != `{"skills":{"git":"v3"},"policies":{"coding":"v4"},"temperature":0,"model":"first","effort":"low","tools":["factory/send_message"],"max_turns":11,"timeout_seconds":600,"skill_script_timeout_seconds":300}` {
 		t.Errorf("coder %s", data)
 	}
 	plain, err := agents.settings(ctx, "plain@v2")

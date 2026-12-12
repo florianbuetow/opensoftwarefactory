@@ -33,7 +33,8 @@ def rpc(client: TestClient, method: str, params: dict[str, Any] | None = None, i
     body: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params or {}}
     if id is not None:
         body["id"] = id
-    return client.post(f"/mcp/{namespace}", json=body, headers=HEADERS)
+    headers = {**HEADERS, "Authorization": "Bearer test"} if method == "tools/call" else HEADERS
+    return client.post(f"/mcp/{namespace}", json=body, headers=headers)
 
 
 def test_loader_registers_public_functions_only(tmp_path: Path) -> None:
@@ -58,6 +59,7 @@ def test_empty_directory_is_unready(tmp_path: Path) -> None:
         assert client.get("/api/namespaces").json() == {"namespaces": []}
 
 
+@pytest.mark.usefixtures("granted_calls")
 def test_mcp_stateless_json(tmp_path: Path) -> None:
     write(tmp_path, TOOLS, "alpha.py")
     write(tmp_path, 'def ping() -> str:\n    """Ping."""\n    return "pong"\n', "beta.py")
@@ -130,6 +132,7 @@ def works(member: str) -> dict:
 '''
 
 
+@pytest.mark.usefixtures("granted_calls")
 def test_a_failed_tool_call_returns_the_message_the_tool_raised(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write(tmp_path, FAILING_TOOLS)
     with TestClient(build_app(tmp_path)) as client:

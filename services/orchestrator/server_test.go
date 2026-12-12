@@ -26,6 +26,7 @@ type fakeRunner struct {
 	completion     error
 	failSessionErr error
 	shutdownErr    error
+	statusOverride *RunStatus
 	started        []pipeline.Input
 	pending        []PendingDecision
 	sessions       []WaitingSession
@@ -71,6 +72,11 @@ func (f *fakeRunner) StartExecution(_ context.Context, in *pipeline.Input) (stri
 }
 
 func (f *fakeRunner) Status(_ context.Context, trace string) (RunStatus, error) {
+	if f.statusOverride != nil {
+		out := *f.statusOverride
+		out.TraceID = trace
+		return out, nil
+	}
 	for i := range f.started {
 		in := &f.started[i]
 		if in.TraceID == trace {

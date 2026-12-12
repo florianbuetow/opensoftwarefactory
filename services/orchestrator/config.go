@@ -42,9 +42,7 @@ func parseConfig(data []byte, limits *pipeline.OperationalLimits) (Config, error
 	return c, c.validate(limits)
 }
 
-// seedWorkflows adds bundled workflow names that are wholly absent from the stored
-// workflows. Existing names, including all their versions, always win. Seed files are read
-// in name order and must each contain a valid workflow configuration.
+// seedWorkflows adds missing versions while preserving every stored version.
 func seedWorkflows(ctx context.Context, store *workflowStore, seedDir string) (int, error) {
 	if seedDir == "" {
 		return 0, nil
@@ -77,10 +75,10 @@ func seedWorkflows(ctx context.Context, store *workflowStore, seedDir string) (i
 	err = store.update(ctx, func(stored *Config) error {
 		existing := make(map[string]bool, len(stored.Workflows))
 		for _, workflow := range stored.Workflows {
-			existing[strings.ToLower(workflow.Name)] = true
+			existing[pipeline.WorkflowRef(strings.ToLower(workflow.Name), workflow.Version)] = true
 		}
 		for _, workflow := range seeded {
-			if !existing[strings.ToLower(workflow.Name)] {
+			if !existing[pipeline.WorkflowRef(strings.ToLower(workflow.Name), workflow.Version)] {
 				stored.Workflows = append(stored.Workflows, workflow)
 				added++
 			}

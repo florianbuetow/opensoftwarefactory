@@ -307,6 +307,7 @@ help:
     @printf "  %-38s %s\n" "just observe" "Open OpenObserve at localhost:5080"
     @printf "  %-38s %s\n" "just temporal" "Open the Temporal UI at localhost:8233"
     @printf "  %-38s %s\n" "just render" "Render the central Kubernetes configuration"
+    @printf "  %-38s %s\n" "just migrate-registry-index" "Index existing registry versions before rollout"
     @echo ""
     @printf "\033[0;33mCode Quality:\033[0m\n"
     @printf "  %-38s %s\n" "just code-format" "Auto-fix Go and Python formatting and Ruff findings"
@@ -430,6 +431,18 @@ _event-storage:
     kubectl --context {{context}} apply -f infra/kubernetes/overlays/local/factory/namespace.yaml
     kubectl --context {{context}} apply -f scratch/measurements/jetstream/secret.json
 
+# Separate worker and gateway credentials. Keep existing keys across deployments.
+_assignment-keys:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cluster=(kubectl --context {{context}} --namespace {{namespace}})
+    cidr=$("${cluster[@]}" get node {{cluster}}-control-plane -o jsonpath='{.spec.podCIDR}')
+    test -n "$cidr"
+    "${cluster[@]}" create configmap factory-network --from-literal=pod-cidr="$cidr" --dry-run=client -o yaml | "${cluster[@]}" apply -f -
+    if [[ -z "$("${cluster[@]}" get secret factory-assignments --ignore-not-found -o name)" ]]; then
+        printf 'worker=%s\ngateway=%s\nregistry=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" | "${cluster[@]}" create secret generic factory-assignments --from-env-file=/dev/stdin
+    fi
+
 # Deploy already-built local images and manifests to the running project cluster.
 deploy:
     #!/usr/bin/env bash
@@ -461,6 +474,7 @@ deploy:
     just init
     just sync-seeds
     just _event-storage
+    just _assignment-keys
     kind load docker-image "${images[@]}" --name {{cluster}}
     existing=""
     if kubectl --context {{context}} --namespace {{namespace}} get namespace {{namespace}} >/dev/null 2>&1; then
@@ -506,6 +520,14 @@ _prune-image-cache:
 # Clear unused rebuildable builder cache after builds, without deleting images or data.
 _prune-build-cache:
     docker builder prune -f --keep-storage 512MB
+
+# Build a matched worker, issuer and resolver before rolling out assignment changes.
+_build-assignment-images:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for service in agent orchestrator tool-gateway; do
+        docker build --tag "opensoftwarefactory-$service:local" "services/$service"
+    done
 
 # Rebuild the measurement backend after a focused integration correction.
 _build-evaluation:
@@ -1199,6 +1221,11 @@ test-coverage:
     ./scripts/ci-python.sh coverage
     printf "\033[0;32m✓ test-coverage passed\033[0m\n"
 
+# Explicitly index existing registry versions. Run after deploying the new sqldb and registry
+# images and before exposing paginated collection reads.
+migrate-registry-index:
+    KUBE_CONTEXT={{context}} FACTORY_NAMESPACE={{namespace}} ./scripts/migrate-registry-index.sh
+
 ci-checks := "check init code-format code-style code-typecheck code-security code-deptry code-spell code-semgrep code-docs code-binaries code-audit test integration code-architecture code-lint code-lspchecks test-coverage"
 
 # Run the guardrail recipes quietly; show each recipe's own result line and the first failure's output.
@@ -1225,3 +1252,7 @@ ci-verbose:
         just "$check"
     done
     printf '\nAll CI checks passed\n'
+
+# Prove live isolation from disposable agent and dev-pod contexts without model calls.
+_verify-registry-isolation:
+    KUBE_CONTEXT={{context}} FACTORY_NAMESPACE={{namespace}} DEVPOD_NAMESPACE={{namespace}}-devpods PROBE_JOB_TIMEOUT=90s PROBE_HTTP_TIMEOUT_SECONDS=3 ./scripts/verify-registry-isolation.sh

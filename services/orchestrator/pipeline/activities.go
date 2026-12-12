@@ -347,22 +347,12 @@ func (a *Activities) InitializeIntake(ctx context.Context, req *InitializeIntake
 	if err = a.Store.Put(ctx, ArtifactID(prefix, "run.json"), runData, Meta{Creator: sessionCreator, TraceID: req.TraceID}); err != nil {
 		return InitializeIntakeResult{}, fmt.Errorf("persisting intake run record: %w", err)
 	}
-	metadata := struct {
-		TraceID       string         `json:"trace_id"`
-		ExecutionID   string         `json:"execution_id"`
-		Workflow      map[string]any `json:"workflow"`
-		Started       string         `json:"started"`
-		StartedBy     string         `json:"started_by"`
-		InputArtifact string         `json:"input_artifact"`
-		Agents        map[string]any `json:"agents"`
-		Workflows     []any          `json:"workflows"`
-		SchemaVersion int            `json:"schema_version"`
-	}{
-		SchemaVersion: 1, TraceID: req.TraceID, ExecutionID: req.ExecutionID,
-		Workflow:  map[string]any{"name": req.Definition.Name, "version": DefinitionVersion(&req.Definition)},
-		Workflows: []any{}, Started: runRecord.Started.Format(time.RFC3339), StartedBy: sessionCreator,
-		InputArtifact: ArtifactID(prefix, InputSource), Agents: map[string]any{},
+	var metadata map[string]any
+	if err = json.Unmarshal(req.Intake.Metadata, &metadata); err != nil || metadata == nil {
+		return InitializeIntakeResult{}, temporal.NewNonRetryableApplicationError("missing or malformed intake assignment metadata", "InvalidIntakeMetadata", err)
 	}
+	metadata["execution_id"] = req.ExecutionID
+	metadata["started"] = runRecord.Started.Format(time.RFC3339)
 	metadataData, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		return InitializeIntakeResult{}, err

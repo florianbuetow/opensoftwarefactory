@@ -1,6 +1,7 @@
 // Real JetStream + Temporal + Factory binaries (blobstore, evaluation, registry, llm-gateway,
 // orchestrator, agent, connectors, mcp-gateway) exercised against an in-process fake GitHub API,
 // smart-HTTP Git info/refs server, and streamable-http github-mcp-server.
+import { startToolGateway } from "./integration-tools.js";
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
@@ -27,6 +28,7 @@ async function freePort() {
 }
 
 async function api(base, method, route, body, expected = 200, headers = {}) {
+  if (/^\/(agents|skills|policies)\//.test(route)) headers["X-Factory-Registry-Key"] = "fixture-registry";
   const response = await fetch(base + route, {
     method,
     headers: { "Content-Type": "application/json", "X-Creator": "integration-test", ...headers },
@@ -101,7 +103,7 @@ try {
   }
   await access(temporal);
 
-  for (const service of ["blobstore", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "connectors", "mcp-gateway"]) {
+  for (const service of ["blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "connectors", "mcp-gateway"]) {
     execFileSync("go", ["build", "-o", path.join(dir, service), "."], { cwd: path.join(root, "services", service), stdio: "inherit" });
   }
 
@@ -110,7 +112,7 @@ try {
   const webhookSecret = "integration-webhook-secret";
 
   const ports = {};
-  for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "blobstore", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "connectors", "mcp-gateway", "provider", "fakeKube", "fakeGitHub", "fakeMCP"]) {
+  for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "tools", "blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "connectors", "mcp-gateway", "provider", "fakeKube", "fakeGitHub", "fakeMCP"]) {
     ports[name] = await freePort();
   }
   const url = (name) => `http://127.0.0.1:${ports[name]}`;
@@ -280,9 +282,10 @@ try {
   const kubeTokenFile = path.join(dir, "kube-token");
   await writeFile(kubeTokenFile, "kube-test-token\n");
   const shared = {
+    SQLDB_URL: url("sqldb"), SQLDB_PATH: path.join(dir, "factory.db"),
     BLOBSTORE_URL: url("blobstore"), BLOB_URL: url("blobstore") + "/blobs", EVALUATION_URL: url("evaluation"),
-    ORCHESTRATOR_URL: url("orchestrator"), AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
-    SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: "http://127.0.0.1:1",
+    ORCHESTRATOR_URL: url("orchestrator"), FACTORY_REGISTRY_KEY: "fixture-registry", FACTORY_WORKER_KEY: "fixture-worker", FACTORY_GATEWAY_KEY: "fixture-gateway", AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
+    SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: url("tools"),
     CONNECTORS_URL: url("connectors"), INTEGRATIONS_URL: "http://127.0.0.1:1", AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: url("mcp-gateway"), TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`, TEMPORAL_NAMESPACE: "default",
     NATS_URL: `nats://127.0.0.1:${ports.nats}`, NATS_STREAM: "FACTORY_WORKFLOW_EVENTS",
@@ -292,6 +295,9 @@ try {
   };
 
   await ready(launch("blobstore", path.join(dir, "blobstore"), ["-config", path.join(root, "infra/kubernetes/base/blobstore/config.yaml"), "-data", path.join(dir, "blobs"), "-addr", `127.0.0.1:${ports.blobstore}`], shared), url("blobstore") + "/healthz");
+  await ready(launch("sqldb", path.join(dir, "sqldb"), [
+    "-config", path.join(root, "infra/kubernetes/base/sqldb/config.yaml"),
+  ], { ...shared, SQLDB_ADDR: `127.0.0.1:${ports.sqldb}` }), url("sqldb") + "/healthz");
   await mkdir(path.join(dir, "state"));
   await ready(launch("evaluation", path.join(dir, "evaluation"), ["-config", path.join(root, "infra/kubernetes/base/evaluation/config.yaml")], { ...shared, EVALUATION_ADDR: `127.0.0.1:${ports.evaluation}`, EVALUATION_LOCK_PATH: path.join(dir, "state/writer.lock"), EVALUATION_PROJECTION_STREAM: "factory_measurements", OPENOBSERVE_CONFIG: path.join(dir, "absent.env"), OPENOBSERVE_URL: "http://127.0.0.1:1" }), url("evaluation") + "/healthz");
   await ready(launch("registry", path.join(dir, "registry"), ["-config", path.join(root, "infra/kubernetes/base/registries/config.yaml"), "-addr", `127.0.0.1:${ports.registry}`], { ...shared, OTEL_SERVICE_NAME: "agent-registry" }), url("registry") + "/healthz");
@@ -307,7 +313,8 @@ try {
   await ready(launch("gateway", path.join(dir, "llm-gateway"), ["-config", path.join(dir, "gateway.yaml"), "-logs", path.join(dir, "gateway-logs")], { ...shared, GATEWAY_ADDR: `127.0.0.1:${ports["llm-gateway"]}` }), url("llm-gateway") + "/v1/models");
   await ready(launch("mcp-gateway", path.join(dir, "mcp-gateway"), ["-config", path.join(root, "infra/kubernetes/base/mcp-gateway/config.yaml"), "-addr", `127.0.0.1:${ports["mcp-gateway"]}`], shared), url("mcp-gateway") + "/healthz");
   await ready(launch("orchestrator", path.join(dir, "orchestrator"), ["-config", path.join(root, "infra/kubernetes/base/orchestrator/config.yaml"), "-addr", `127.0.0.1:${ports.orchestrator}`], shared), url("orchestrator") + "/healthz");
-  await ready(launch("agent", path.join(dir, "agent"), ["-config", path.join(root, "infra/kubernetes/base/agent/config.yaml")], { ...shared, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
+  const workerEnv = await startToolGateway({ root, dir, launch, ready, shared, ports, url });
+  await ready(launch("agent", path.join(dir, "agent"), ["-config", path.join(root, "infra/kubernetes/base/agent/config.yaml")], { ...workerEnv, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
   await ready(launch("connectors", path.join(dir, "connectors"), ["-config", path.join(root, "infra/kubernetes/base/connectors/config.yaml")], {
     ...shared, NATS_USER: "fixture-consumer", NATS_PASSWORD: "fixture-consumer",
     GITHUB_NATS_STREAM: "GITHUB_EVENTS",

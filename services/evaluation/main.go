@@ -214,6 +214,9 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("GET /api/sets/{id}", s.getSet)
 	mux.HandleFunc("PUT /api/sets/{id}", s.updateSet)
 	mux.HandleFunc("GET /api/sets/{id}/export", s.exportSet)
+	mux.HandleFunc("GET /api/evidence", s.readExecutionEvidence)
+	mux.HandleFunc("GET /api/evidence/artifact", s.readExecutionArtifact)
+	mux.HandleFunc("GET /api/evidence/traces", s.listWorkflowEvidenceTraces)
 	s.measurementRoutes(mux)
 	return mux
 }
@@ -412,7 +415,14 @@ func (s *service) createSet(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	set := EvaluationSet{SchemaVersion: 1, ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Description: strings.TrimSpace(in.Description), Created: now, Updated: now, CreatedBy: strings.TrimSpace(r.Header.Get("X-Creator")), Revision: 1, Runs: runs}
+	if err = s.putEvaluationSetIndex(r.Context(), &set); err != nil {
+		s.fail(w, http.StatusBadGateway, err)
+		return
+	}
 	if err = s.saveSet(r.Context(), &set); err != nil {
+		if rollbackErr := s.deleteEvaluationSetIndex(r.Context(), set.ID); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("rolling back evaluation set index: %w", rollbackErr))
+		}
 		s.fail(w, 502, err)
 		return
 	}
@@ -462,9 +472,17 @@ func (s *service) updateSet(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 422, err)
 		return
 	}
+	previous := current
 	current.Name, current.Description, current.Runs, current.Updated = strings.TrimSpace(in.Name), strings.TrimSpace(in.Description), runs, time.Now().UTC()
 	current.Revision++
+	if err = s.putEvaluationSetIndex(r.Context(), &current); err != nil {
+		s.fail(w, http.StatusBadGateway, err)
+		return
+	}
 	if err = s.saveSet(r.Context(), &current); err != nil {
+		if rollbackErr := s.putEvaluationSetIndex(r.Context(), &previous); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("rolling back evaluation set index: %w", rollbackErr))
+		}
 		s.fail(w, 502, err)
 		return
 	}

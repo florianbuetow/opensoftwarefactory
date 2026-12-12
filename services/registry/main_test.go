@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,6 +151,14 @@ func newTestSkillRegistry(t *testing.T, seed string) (*httptest.Server, *fakeBlo
 // demoFiles is a valid agent version for the tests that only need an entry to exist.
 const demoFiles = `{"files":{"systemprompt.md":"x","agent.json":{"a":1,"unpack_inputs":true,"timeout_seconds":600}}}`
 
+const (
+	testConfigReferencesPath  = "/api/config-references"
+	testConfigVersionsPath    = "/api/config-versions"
+	testConfigVersionHeadPath = "/api/config-version-head"
+	testRetirementPreparePath = "/api/config-retirements/prepare"
+	testGitSkillVersionPath   = "/skills/git/v3"
+)
+
 func call(t *testing.T, method, url, body string, headers map[string]string) (status int, response string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
@@ -221,6 +232,207 @@ func TestCreateListAndReadVersions(t *testing.T) {
 	}
 	if code, _ = call(t, http.MethodGet, srv.URL+"/agents/nobody", "", nil); code != http.StatusNotFound {
 		t.Fatalf("missing entry %d", code)
+	}
+}
+
+func TestRegistryRequiresServiceKeyExceptForHealth(t *testing.T) {
+	blobs := newFakeBlobstore()
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{
+		registryLimits: testRegistryLimits(t), prefix: agentsPrefix,
+		files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		registryKey: "factory-secret", logger: slog.New(slog.DiscardHandler),
+	}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	if code, _ := call(t, http.MethodGet, srv.URL+"/healthz", "", nil); code != http.StatusOK {
+		t.Fatalf("health = %d", code)
+	}
+	for _, headers := range []map[string]string{nil, {"X-Factory-Registry-Key": "wrong"}} {
+		if code, body := call(t, http.MethodGet, srv.URL+"/agents", "", headers); code != http.StatusUnauthorized || !strings.Contains(body, "authorization required") {
+			t.Fatalf("unauthorized = %d %s", code, body)
+		}
+	}
+	if code, body := call(t, http.MethodGet, srv.URL+"/agents", "", map[string]string{"X-Factory-Registry-Key": "factory-secret"}); code != http.StatusOK || body != "{\"entries\":[]}\n" {
+		t.Fatalf("authorized = %d %s", code, body)
+	}
+}
+
+func TestValidateChecksDefinitionWithoutWriting(t *testing.T) {
+	srv, blobs := newTestRegistry(t, "")
+	valid := `{"files":{"systemprompt.md":"prompt","agent.json":{"unpack_inputs":true,"timeout_seconds":600,"models":["m"]}}}`
+	if code, body := call(t, http.MethodPost, srv.URL+"/agents/reviewer?validate=true", valid, nil); code != http.StatusOK || body != "{\"valid\":true}\n" {
+		t.Fatalf("validate = %d %s", code, body)
+	}
+	if len(blobs.data) != 0 {
+		t.Fatalf("validation wrote objects: %v", blobs.data)
+	}
+	invalid := `{"files":{"systemprompt.md":"prompt","agent.json":{"unpack_inputs":true,"timeout_seconds":0}}}`
+	if code, body := call(t, http.MethodPost, srv.URL+"/agents/reviewer?validate=true", invalid, nil); code != http.StatusUnprocessableEntity || !strings.Contains(body, "timeout_seconds must be a positive integer") {
+		t.Fatalf("invalid = %d %s", code, body)
+	}
+	for _, query := range []string{"?validate=false", "?validate=true&create=true", "?validate=true&base_version=v1"} {
+		if code, body := call(t, http.MethodPost, srv.URL+"/agents/reviewer"+query, valid, nil); code != http.StatusBadRequest {
+			t.Errorf("query %s = %d %s", query, code, body)
+		}
+	}
+	if len(blobs.data) != 0 {
+		t.Fatalf("refused validation wrote objects: %v", blobs.data)
+	}
+}
+
+func TestIndexedCollectionPreservesRegistryContractAndPagination(t *testing.T) {
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/config-entries" || r.URL.Query().Get("kind") != "agent" || r.URL.Query().Get("cursor") != "alpha" || r.URL.Query().Get("limit") != "2" {
+			t.Errorf("unexpected index request %s", r.URL.String())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"entries":     []map[string]any{{"name": "beta", "latest": "v2", "versions": []map[string]string{{"version": "v1"}, {"version": "v2"}}}},
+			"next_cursor": "beta", "query_complete": false,
+		})
+	}))
+	t.Cleanup(index.Close)
+	reg := &registry{registryLimits: testRegistryLimits(t), prefix: agentsPrefix, files: []string{"systemprompt.md", "agent.json"}, sqldbURL: index.URL, http: index.Client(), logger: slog.New(slog.DiscardHandler)}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	code, body := call(t, http.MethodGet, srv.URL+"/agents?cursor=alpha&limit=2", "", nil)
+	if code != http.StatusOK || !strings.Contains(body, `"versions":["v1","v2"]`) || !strings.Contains(body, `"next_cursor":"beta"`) || !strings.Contains(body, `"query_complete":false`) {
+		t.Fatalf("list = %d %s", code, body)
+	}
+}
+
+func TestExplicitMigrationIndexesExistingCatalog(t *testing.T) {
+	var indexed []map[string]any
+	references := 0
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == testConfigReferencesPath {
+			references++
+			writeJSON(w, http.StatusOK, map[string]any{"targets": 0})
+			return
+		}
+		if r.Method != http.MethodPut || r.URL.Path != testConfigVersionsPath {
+			http.NotFound(w, r)
+			return
+		}
+		var row map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&row); err != nil {
+			t.Error(err)
+		}
+		indexed = append(indexed, row)
+		writeJSON(w, http.StatusOK, row)
+	}))
+	t.Cleanup(index.Close)
+	blobs := newFakeBlobstore()
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for name, content := range map[string][]byte{"systemprompt.md": []byte("prompt"), "agent.json": []byte(`{"unpack_inputs":true,"timeout_seconds":600}`)} {
+		id := "agents/demo/v1/" + name
+		blobs.data[id] = content
+		blobs.meta[id] = objectMeta{ID: id, Size: int64(len(content)), Created: created, Creator: "existing-user"}
+	}
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{
+		registryLimits: testRegistryLimits(t), prefix: agentsPrefix, files: []string{"systemprompt.md", "agent.json"},
+		blobs: blobClient{base: blobSrv.URL, client: blobSrv.Client()}, sqldbURL: index.URL, http: index.Client(), registryKey: "migration-key", logger: slog.New(slog.DiscardHandler),
+	}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	code, body := call(t, http.MethodPost, srv.URL+"/internal/migrate-index", "", map[string]string{"X-Factory-Registry-Key": "migration-key"})
+	if code != http.StatusOK || !strings.Contains(body, `"versions_indexed":1`) || len(indexed) != 1 || references != 1 || indexed[0]["name"] != "demo" || indexed[0]["creator"] != "existing-user" {
+		t.Fatalf("migration = %d %s indexed=%v", code, body, indexed)
+	}
+	code, body = call(t, http.MethodPost, srv.URL+"/internal/migrate-index", "", map[string]string{"X-Factory-Registry-Key": "migration-key"})
+	if code != http.StatusOK || len(indexed) != 2 || references != 2 {
+		t.Fatalf("repeated migration = %d %s indexed=%v references=%d", code, body, indexed, references)
+	}
+}
+
+func TestAgentDependenciesAreReadFromPinnedVersion(t *testing.T) {
+	var indexed struct {
+		Source  ConfigIdentity   `json:"source"`
+		Targets []ConfigIdentity `json:"targets"`
+	}
+	versionIndexed := false
+	dependencies := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (strings.HasPrefix(r.URL.Path, "/skills/") || strings.HasPrefix(r.URL.Path, "/policies/")) && r.Header.Get("X-Factory-Registry-Key") != "registry-secret" {
+			t.Errorf("registry key = %q", r.Header.Get("X-Factory-Registry-Key"))
+		}
+		switch r.URL.Path {
+		case testGitSkillVersionPath, "/policies/security/latest":
+			writeJSON(w, http.StatusOK, map[string]any{"version": "v3", "files": map[string]string{}})
+		case testConfigReferencesPath:
+			if err := json.NewDecoder(r.Body).Decode(&indexed); err != nil {
+				t.Error(err)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"targets": len(indexed.Targets)})
+		case testConfigVersionsPath:
+			if r.Method == http.MethodGet {
+				versions := []map[string]string{}
+				if versionIndexed {
+					versions = append(versions, map[string]string{"version": "v1"})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"versions": versions})
+			} else {
+				versionIndexed = true
+				writeJSON(w, http.StatusOK, map[string]any{"indexed": true})
+			}
+		case testConfigVersionHeadPath:
+			head := 0
+			if versionIndexed {
+				head = 1
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"head": head})
+		case "/api/config-dependencies":
+			writeJSON(w, http.StatusOK, map[string]any{"references": []ConfigReference{
+				{Source: indexed.Source, Target: ConfigIdentity{Kind: "policy", Name: "security", Version: "v3"}},
+				{Source: indexed.Source, Target: ConfigIdentity{Kind: "skill", Name: "git", Version: "v3"}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(dependencies.Close)
+	blobs := newFakeBlobstore()
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{
+		registryLimits: testRegistryLimits(t),
+		prefix:         agentsPrefix,
+		files:          []string{"systemprompt.md", "agent.json"},
+		blobs:          blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		policiesURL:    dependencies.URL,
+		skillsURL:      dependencies.URL,
+		sqldbURL:       dependencies.URL,
+		registryKey:    "registry-secret",
+		http:           dependencies.Client(),
+		logger:         slog.New(slog.DiscardHandler),
+	}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	body := `{"files":{"systemprompt.md":"{{policy::security}} then {{policy::security}}","agent.json":{"unpack_inputs":true,"timeout_seconds":600,"skills":["git@v3"]}}}`
+	if code, response := call(t, http.MethodPost, srv.URL+"/agents/reviewer", body, map[string]string{"X-Factory-Registry-Key": "registry-secret"}); code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, response)
+	}
+	if indexed.Source != (ConfigIdentity{Kind: "agent", Name: "reviewer", Version: "v1"}) || len(indexed.Targets) != 2 || indexed.Targets[1] != (ConfigIdentity{Kind: "policy", Name: "security", Version: "v3"}) {
+		t.Fatalf("indexed references = %+v", indexed)
+	}
+	code, response := call(t, http.MethodGet, srv.URL+"/agents/reviewer/v1/dependencies", "", map[string]string{"X-Factory-Registry-Key": "registry-secret"})
+	if code != http.StatusOK {
+		t.Fatalf("dependencies = %d %s", code, response)
+	}
+	var got struct {
+		Dependencies []Dependency `json:"dependencies"`
+	}
+	if err := json.Unmarshal([]byte(response), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []Dependency{{Kind: "policy", Name: "security", Version: "v3"}, {Kind: "skill", Name: "git", Version: "v3"}}
+	if !slices.Equal(got.Dependencies, want) {
+		t.Fatalf("dependencies = %+v, want %+v", got.Dependencies, want)
+	}
+	if code, _ := call(t, http.MethodGet, srv.URL+"/agents/reviewer/v2/dependencies", "", map[string]string{"X-Factory-Registry-Key": "registry-secret"}); code != http.StatusNotFound {
+		t.Fatalf("missing dependencies = %d", code)
 	}
 }
 
@@ -451,6 +663,37 @@ func TestSeedStoresMissingVersionsOnly(t *testing.T) {
 	}
 }
 
+func TestSeedNeverRecreatesRetiredIndexedVersion(t *testing.T) {
+	seed := t.TempDir()
+	dir := filepath.Join(seed, "reviewer", "v1")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "systemprompt.md"), []byte("seed prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(`{"timeout_seconds":600}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/config-version-state" {
+			t.Errorf("unexpected index request %s", r.URL.String())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"state": "retired"})
+	}))
+	t.Cleanup(index.Close)
+	blobs := newFakeBlobstore()
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{registryLimits: testRegistryLimits(t), prefix: agentsPrefix, files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: blobSrv.Client()}, sqldbURL: index.URL, http: index.Client(), logger: slog.New(slog.DiscardHandler)}
+	if err := reg.seedWithRetry(t.Context(), seed, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(blobs.data) != 0 {
+		t.Fatalf("retired seed was rewritten: %v", blobs.data)
+	}
+}
+
 func TestVersionNumber(t *testing.T) {
 	for v, want := range map[string]int{"v1": 1, "v12": 12} {
 		if n, ok := versionNumber(v); !ok || n != want {
@@ -483,6 +726,188 @@ func TestDeleteEntryRemovesEveryVersion(t *testing.T) {
 	}
 	if code, _ := call(t, http.MethodDelete, srv.URL+"/agents/demo", "", nil); code != http.StatusNotFound {
 		t.Fatalf("delete missing %d", code)
+	}
+}
+
+func TestDeleteRefusesIndexedDependent(t *testing.T) {
+	versionIndexed := false
+	sqldb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == testConfigVersionsPath {
+			versionIndexed = true
+			writeJSON(w, http.StatusOK, map[string]any{"indexed": true})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == testConfigVersionsPath {
+			versions := []map[string]string{}
+			if versionIndexed {
+				versions = append(versions, map[string]string{"version": "v1"})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"versions": versions})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == testConfigVersionHeadPath {
+			writeJSON(w, http.StatusOK, map[string]any{"head": 0})
+			return
+		}
+		if r.Method == http.MethodPut && r.URL.Path == testConfigReferencesPath {
+			writeJSON(w, http.StatusOK, map[string]any{"targets": 0})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == testRetirementPreparePath {
+			writeError(w, http.StatusConflict, "configuration version is referenced")
+			return
+		}
+		t.Errorf("unexpected index request %s %s", r.Method, r.URL.String())
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(sqldb.Close)
+	blobs := newFakeBlobstore()
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{
+		registryLimits: testRegistryLimits(t), prefix: agentsPrefix,
+		files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: http.DefaultClient},
+		sqldbURL: sqldb.URL, http: sqldb.Client(), logger: slog.New(slog.DiscardHandler),
+	}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	if code, body := call(t, http.MethodPost, srv.URL+"/agents/demo", demoFiles, nil); code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	if code, body := call(t, http.MethodDelete, srv.URL+"/agents/demo/v1", "", nil); code != http.StatusConflict || !strings.Contains(body, "cannot be retired") {
+		t.Fatalf("delete = %d %s", code, body)
+	}
+	if _, ok := blobs.data["agents/demo/v1/systemprompt.md"]; !ok {
+		t.Fatal("referenced version was deleted")
+	}
+}
+
+func TestIndexedDeletionPreflightsWholeBatchAndNeverPartiallyDeletes(t *testing.T) {
+	versions := []string{}
+	prepared := 0
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == testConfigVersionsPath:
+			rows := []map[string]string{}
+			for _, version := range versions {
+				rows = append(rows, map[string]string{"version": version})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"versions": rows})
+		case r.Method == http.MethodGet && r.URL.Path == testConfigVersionHeadPath:
+			writeJSON(w, http.StatusOK, map[string]any{"head": len(versions)})
+		case r.Method == http.MethodPut && r.URL.Path == testConfigVersionsPath:
+			versions = append(versions, "v"+strconv.Itoa(len(versions)+1))
+			writeJSON(w, http.StatusOK, map[string]any{"indexed": true})
+		case r.Method == http.MethodPut && r.URL.Path == testConfigReferencesPath:
+			writeJSON(w, http.StatusOK, map[string]any{"targets": 0})
+		case r.Method == http.MethodPost && r.URL.Path == testRetirementPreparePath:
+			var request struct {
+				Versions []ConfigIdentity `json:"versions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			prepared = len(request.Versions)
+			writeError(w, http.StatusConflict, "v2 is referenced")
+		default:
+			t.Errorf("unexpected index request %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(index.Close)
+	blobs := newFakeBlobstore()
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{registryLimits: testRegistryLimits(t), prefix: agentsPrefix, files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: blobSrv.Client()}, sqldbURL: index.URL, http: index.Client(), logger: slog.New(slog.DiscardHandler)}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	for range 2 {
+		if code, body := call(t, http.MethodPost, srv.URL+"/agents/demo", demoFiles, nil); code != http.StatusCreated {
+			t.Fatalf("create = %d %s", code, body)
+		}
+	}
+	before := len(blobs.data)
+	if code, body := call(t, http.MethodDelete, srv.URL+"/agents/demo", "", nil); code != http.StatusConflict {
+		t.Fatalf("delete = %d %s", code, body)
+	}
+	if prepared != 2 || len(blobs.data) != before {
+		t.Fatalf("prepared=%d blobs before=%d after=%d", prepared, before, len(blobs.data))
+	}
+}
+
+func TestIndexedDeletionTombstonesWithoutRewritingContentOrReusingVersions(t *testing.T) {
+	active := []string{}
+	head := 0
+	state := map[string]string{}
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == testConfigVersionsPath:
+			rows := []map[string]string{}
+			for _, version := range active {
+				rows = append(rows, map[string]string{"version": version})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"versions": rows})
+		case r.Method == http.MethodGet && r.URL.Path == testConfigVersionHeadPath:
+			writeJSON(w, http.StatusOK, map[string]any{"head": head})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/config-version-state":
+			version := r.URL.Query().Get("version")
+			value, ok := state[version]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"state": value})
+		case r.Method == http.MethodPut && r.URL.Path == testConfigVersionsPath:
+			head++
+			version := "v" + strconv.Itoa(head)
+			active = append(active, version)
+			state[version] = "active"
+			writeJSON(w, http.StatusOK, map[string]any{"indexed": true})
+		case r.Method == http.MethodPut && r.URL.Path == testConfigReferencesPath:
+			writeJSON(w, http.StatusOK, map[string]any{"targets": 0})
+		case r.Method == http.MethodPost && r.URL.Path == testRetirementPreparePath:
+			for _, version := range active {
+				state[version] = "retiring"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"prepared": len(active)})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/config-retirements/commit":
+			for _, version := range active {
+				state[version] = "retired"
+			}
+			active = []string{}
+			writeJSON(w, http.StatusOK, map[string]any{"state": "retired"})
+		default:
+			t.Errorf("unexpected index request %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(index.Close)
+	blobs := newFakeBlobstore()
+	blobSrv := httptest.NewServer(blobs)
+	t.Cleanup(blobSrv.Close)
+	reg := &registry{registryLimits: testRegistryLimits(t), prefix: agentsPrefix, files: []string{"systemprompt.md", "agent.json"}, blobs: blobClient{base: blobSrv.URL, client: blobSrv.Client()}, sqldbURL: index.URL, http: index.Client(), logger: slog.New(slog.DiscardHandler)}
+	srv := httptest.NewServer(reg.routes())
+	t.Cleanup(srv.Close)
+	for range 2 {
+		if code, body := call(t, http.MethodPost, srv.URL+"/agents/demo", demoFiles, nil); code != http.StatusCreated {
+			t.Fatalf("create = %d %s", code, body)
+		}
+	}
+	stored := maps.Clone(blobs.data)
+	if code, body := call(t, http.MethodDelete, srv.URL+"/agents/demo", "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", code, body)
+	}
+	if !reflect.DeepEqual(stored, blobs.data) {
+		t.Fatalf("tombstoning rewrote content: before=%v after=%v", stored, blobs.data)
+	}
+	if code, _ := call(t, http.MethodGet, srv.URL+"/agents/demo/v2", "", nil); code != http.StatusNotFound {
+		t.Fatalf("retired direct read = %d", code)
+	}
+	if code, body := call(t, http.MethodPost, srv.URL+"/agents/demo", demoFiles, nil); code != http.StatusCreated || !strings.Contains(body, `"version":"v3"`) {
+		t.Fatalf("post-retirement create = %d %s", code, body)
+	}
+	if _, ok := blobs.data["agents/demo/v1/agent.json"]; !ok {
+		t.Fatal("v1 content was rewritten or removed")
 	}
 }
 
@@ -701,7 +1126,7 @@ func TestAgentSkillReferencesArePinnedUniqueAndExist(t *testing.T) {
 	var requests []string
 	skills := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.URL.Path)
-		if r.URL.Path == "/skills/git/v3" {
+		if r.URL.Path == testGitSkillVersionPath {
 			writeJSON(w, http.StatusOK, map[string]any{"version": "v3", "files": map[string]string{"SKILL.md": "text"}})
 			return
 		}
@@ -728,7 +1153,7 @@ func TestAgentSkillReferencesArePinnedUniqueAndExist(t *testing.T) {
 	if code, response := post(map[string]any{"skills": []string{"git@v3"}, "skill_script_timeout_seconds": 300}); code != http.StatusCreated {
 		t.Fatalf("valid = %d %s", code, response)
 	}
-	if len(requests) != 1 || requests[0] != "/skills/git/v3" {
+	if len(requests) != 1 || requests[0] != testGitSkillVersionPath {
 		t.Fatalf("requests = %v", requests)
 	}
 	for name, agent := range map[string]map[string]any{

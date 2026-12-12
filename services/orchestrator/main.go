@@ -181,12 +181,31 @@ func run() error {
 	}
 	defer w.Stop()
 
+	workerKey, err := requiredEnv("FACTORY_WORKER_KEY")
+	if err != nil {
+		return err
+	}
+	gatewayKey, err := requiredEnv("FACTORY_GATEWAY_KEY")
+	if err != nil {
+		return err
+	}
+	registryKey, err := requiredEnv("FACTORY_REGISTRY_KEY")
+	if err != nil {
+		return err
+	}
 	s := &server{
-		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace, describeTimeout: settings.Temporal.DescribeTimeout}, comms: comms, agents: agents.settings, logger: logger,
-		agentURL: strings.TrimRight(agentURL, "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
+		workerKey: workerKey, gatewayKey: gatewayKey, registryKey: registryKey,
+		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace, describeTimeout: settings.Temporal.DescribeTimeout}, comms: comms, agents: agents.settings, agentsWithPolicies: agents.settingsWithPolicyVersions, logger: logger,
+		agentURL: strings.TrimRight(agentURL, "/"), evaluationURL: strings.TrimRight(evaluationURL, "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
 		maxBodyBytes: settings.HTTP.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
 		sqldbTimeout: settings.HTTP.SQLDBTimeout, registryTimeout: settings.HTTP.RegistryTimeout,
+		registryURLs:  map[string]string{"agent": agents.base, "skill": agents.skillBase, "policy": agents.policyBase},
 		recalculation: settings.Recalculation, limits: limits, commsConfig: settings.TeamComms,
+	}
+	if sqldbURL != "" {
+		if indexErr := s.indexStoredWorkflows(context.Background()); indexErr != nil {
+			return indexErr
+		}
 	}
 	httpServer := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(s.routes(), "orchestrator.http"), ReadHeaderTimeout: settings.HTTP.ReadHeaderTimeout, IdleTimeout: settings.HTTP.IdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -195,6 +214,7 @@ func run() error {
 	s.events = events
 	s.scheduler = newSchedulerService(s, blobs, settings.Scheduler)
 	s.intake = newIntakeService(blobs, intakeJS, s.acceptIntakeRun, logger, workflowStream, githubStream, integrationStream, settings.HTTP.MaxBodyBytes, settings.Intake)
+	s.intake.authority = s
 	go events.run(ctx)
 	go s.scheduler.run(ctx)
 	go s.intake.run(ctx)

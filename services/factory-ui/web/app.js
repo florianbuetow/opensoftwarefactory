@@ -169,14 +169,29 @@ async function api(method, path, body, headers = {}) {
     init.headers["Content-Type"] = typeof body === "string" ? "text/plain" : "application/json";
     init.body = typeof body === "string" ? body : JSON.stringify(body);
   }
-  const res = await fetch(path, init);
-  const text = await res.text();
-  if (!res.ok) {
-    const error = new Error(errorMessage(text, res));
-    error.status = res.status;
-    throw error;
+  const page = async (url) => {
+    const res = await fetch(url, init);
+    const text = await res.text();
+    if (!res.ok) {
+      const error = new Error(errorMessage(text, res));
+      error.status = res.status;
+      throw error;
+    }
+    return text ? JSON.parse(text) : {};
+  };
+  const data = await page(path);
+  if (method !== "GET" || !["/api/agents/agents", "/api/skills/skills", "/api/policies/policies"].includes(path)) return data;
+  let previous = "";
+  while (data.query_complete === false) {
+    const cursor = data.next_cursor;
+    if (!cursor || cursor <= previous) throw new Error("Invalid registry cursor");
+    previous = cursor;
+    const next = await page(path + "?cursor=" + encodeURIComponent(cursor));
+    data.entries.push(...next.entries);
+    data.next_cursor = next.next_cursor;
+    data.query_complete = next.query_complete;
   }
-  return text ? JSON.parse(text) : {};
+  return data;
 }
 
 // Factory services return either a plain error string or a gateway error with a message.

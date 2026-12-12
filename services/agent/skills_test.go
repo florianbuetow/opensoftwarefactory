@@ -22,13 +22,6 @@ const (
 func skillFakes(t *testing.T, f *fakes) *podGateway {
 	t.Helper()
 	g := &podGateway{}
-	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/skills/tools/git/v3" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"files": map[string]string{"SKILL.md": skillRootText}})
-	}))
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp/skills" {
 			http.NotFound(w, r)
@@ -71,9 +64,9 @@ func skillFakes(t *testing.T, f *fakes) *podGateway {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}))
-	t.Cleanup(registry.Close)
+
 	t.Cleanup(mcp.Close)
-	f.svc.SkillRegistryURL = registry.URL
+
 	f.svc.MCPGatewayURL = mcp.URL
 	return g
 }

@@ -181,6 +181,7 @@ type Input struct {
 
 // IntakeInput is the immutable trigger snapshot accepted by the orchestrator.
 type IntakeInput struct {
+	Metadata        json.RawMessage `json:"metadata"`
 	BindingID       string          `json:"binding_id"`
 	BindingRevision string          `json:"binding_revision"`
 	EventID         string          `json:"event_id"`
@@ -1440,7 +1441,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				team := PendingTeam{Step: s.ID, Team: TeamPath(in.Prefix, name), Pass: passes[s.ID]}
 				teams[s.ID] = team
 				teamIn := TeamInput{
-					TraceID: in.TraceID, Workflow: in.Definition.Name, Step: *s, Inputs: stepInputs, Prefix: in.Prefix,
+					TraceID: in.TraceID, Workflow: WorkflowRef(in.Definition.Name, DefinitionVersion(&in.Definition)), Step: *s, Inputs: stepInputs, Prefix: in.Prefix,
 					Artifact: output, Team: team.Team, Depth: in.Depth, Run: run, Rejection: rejections[s.ID], DevPod: podOf(s.ID),
 					Intake: in.Intake, ResolveAgentSettings: in.ResolveAgentSettings,
 					Limits: in.Limits,
@@ -1488,7 +1489,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				TraceID:                   in.TraceID,
 				ExecutionID:               in.ExecutionID,
 				ParentExecutionID:         in.ParentExecutionID,
-				Workflow:                  in.Definition.Name,
+				Workflow:                  WorkflowRef(in.Definition.Name, DefinitionVersion(&in.Definition)),
 				StepID:                    s.ID,
 				Agent:                     s.Agent,
 				Inputs:                    stepInputs,

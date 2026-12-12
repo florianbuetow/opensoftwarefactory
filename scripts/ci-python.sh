@@ -11,6 +11,7 @@ python_sources=(
 production_sources=(
     "$repo_root/services/tool-gateway/factory.py"
     "$repo_root/services/tool-gateway/server.py"
+    "$repo_root/services/tool-gateway/runtime.py"
     "$repo_root/services/tool-gateway/tools"
     "$repo_root/services/devpod/githelper.py"
     "$repo_root/services/devpod/podhttp.py"
@@ -38,7 +39,7 @@ check_style() {
 check_mypy() {
     (
         cd "$repo_root/services/tool-gateway"
-        run_ci_tool mypy --config-file "$ci_project/mypy.ini" factory.py server.py tools
+        run_ci_tool mypy --config-file "$ci_project/mypy.ini" factory.py server.py runtime.py tools
     )
     (
         cd "$repo_root/services/devpod"
@@ -91,7 +92,7 @@ check_coverage() {
     mkdir -p "$repo_root/reports/python"
     COVERAGE_FILE="$repo_root/reports/python/tool-gateway.coverage" \
         uv run --project "$repo_root/services/tool-gateway" --locked --with pytest-cov pytest -q \
-        --cov=factory --cov=server --cov="$repo_root/services/tool-gateway/tools" \
+        --cov=factory --cov=server --cov=runtime --cov="$repo_root/services/tool-gateway/tools" \
         --cov-branch --cov-report=term-missing --cov-fail-under=80 \
         "$repo_root/services/tool-gateway/tests" || failed=1
     if ! (

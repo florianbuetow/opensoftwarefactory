@@ -6,6 +6,7 @@
 //	GET    /{prefix}/{name}             the versions of one entry, newest last
 //	GET    /{prefix}/{name}/{version}   one version's files ("latest" is accepted)
 //	POST   /{prefix}/{name}             store the posted files as the next version
+//	POST   /{prefix}/{name}?validate=true validate files without storing them
 //	DELETE /{prefix}/{name}             delete the entry with every version
 //	DELETE /{prefix}/{name}/{version}   delete that one version
 //
@@ -18,6 +19,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -47,6 +51,8 @@ import (
 
 const (
 	retiredSkillVersionPrefix = ".retired-"
+	versionStateActive        = "active"
+	versionStateRetired       = "retired"
 	// latestVersion is the version name that resolves to the newest stored version.
 	latestVersion = "latest"
 )
@@ -87,6 +93,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	sqldbURL, err := requiredEnv("SQLDB_URL")
+	if err != nil {
+		return err
+	}
+	registryKey, err := requiredEnv("FACTORY_REGISTRY_KEY")
+	if err != nil {
+		return err
+	}
 	var policiesURL, skillsURL string
 	if *prefix == agentsPrefix {
 		policiesURL, err = requiredEnv("POLICY_REGISTRY_URL")
@@ -115,9 +129,11 @@ func run() error {
 		prefix:         *prefix,
 		files:          strings.Split(*files, ","),
 		openFiles:      *openFiles,
-		blobs:          blobClient{base: strings.TrimRight(blobstoreURL, "/"), client: tracedHTTP},
+		blobs:          blobClient{base: strings.TrimRight(blobstoreURL, "/"), client: tracedHTTP, key: registryKey},
 		policiesURL:    strings.TrimRight(policiesURL, "/"),
 		skillsURL:      strings.TrimRight(skillsURL, "/"),
+		sqldbURL:       strings.TrimRight(sqldbURL, "/"),
+		registryKey:    registryKey,
 		http:           tracedHTTP,
 		logger:         logger,
 	}
@@ -158,6 +174,8 @@ type registry struct {
 	prefix      string
 	policiesURL string
 	skillsURL   string
+	sqldbURL    string
+	registryKey string
 	files       []string
 	registryLimits
 	mu        sync.RWMutex // serializes version allocation and publication
@@ -209,16 +227,30 @@ type Content struct {
 	Creator string                     `json:"creator,omitempty"`
 }
 
+// Dependency identifies one exact configuration used by an agent version.
+type Dependency struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
 func (r *registry) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /"+r.prefix, r.listEntries)
+	mux.HandleFunc("POST /internal/migrate-index", r.migrateIndex)
 	mux.HandleFunc("GET /"+r.prefix+"/{path...}", r.getPath)
 	mux.HandleFunc("POST /"+r.prefix+"/{name...}", r.createVersion)
 	mux.HandleFunc("DELETE /"+r.prefix+"/{name...}", r.deleteEntry)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/healthz" && r.registryKey != "" && subtle.ConstantTimeCompare([]byte(req.Header.Get("X-Factory-Registry-Key")), []byte(r.registryKey)) != 1 {
+			writeError(w, http.StatusUnauthorized, "registry authorization required")
+			return
+		}
+		mux.ServeHTTP(w, req)
+	})
 }
 
 // getPath serves /{name} (the versions) and /{name}/{version} (one version):
@@ -229,6 +261,10 @@ func (r *registry) getPath(w http.ResponseWriter, req *http.Request) {
 		defer r.mu.RUnlock()
 	}
 	path := strings.Trim(req.PathValue("path"), "/")
+	if strings.HasSuffix(path, "/dependencies") {
+		r.getDependencies(w, req, strings.TrimSuffix(path, "/dependencies"))
+		return
+	}
 	if i := strings.LastIndexByte(path, '/'); i > 0 {
 		last := path[i+1:]
 		if _, ok := versionNumber(last); ok || last == latestVersion {
@@ -239,7 +275,115 @@ func (r *registry) getPath(w http.ResponseWriter, req *http.Request) {
 	r.listVersions(w, req, path)
 }
 
+func (r *registry) getDependencies(w http.ResponseWriter, req *http.Request, path string) {
+	if r.prefix != agentsPrefix {
+		writeError(w, http.StatusNotFound, "dependencies are available only for agents")
+		return
+	}
+	i := strings.LastIndexByte(path, '/')
+	if i <= 0 {
+		writeError(w, http.StatusBadRequest, "an agent version such as v1 is required")
+		return
+	}
+	name, version := path[:i], path[i+1:]
+	if !r.validName(name) {
+		writeError(w, http.StatusBadRequest, r.badName())
+		return
+	}
+	if _, ok := versionNumber(version); !ok {
+		writeError(w, http.StatusBadRequest, "version must look like v1")
+		return
+	}
+	content, err := r.read(req.Context(), name, version)
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "unknown version")
+		return
+	}
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	dependencies, err := r.dependencies(req.Context(), &content)
+	if err != nil {
+		r.fail(w, fmt.Errorf("reading stored agent dependencies: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dependencies": dependencies})
+}
+
+func (r *registry) dependencies(ctx context.Context, content *Content) ([]Dependency, error) {
+	if r.sqldbURL != "" {
+		q := url.Values{"kind": {"agent"}, "name": {content.Name}, "version": {content.Version}}
+		queryCtx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(queryCtx, http.MethodGet, r.sqldbURL+"/api/config-dependencies?"+q.Encode(), http.NoBody)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := r.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer closeRegistryResource(r.logger, "closing config dependencies response", resp.Body)
+		if resp.StatusCode/100 != 2 {
+			return nil, fmt.Errorf("sqldb GET config dependencies: status %d", resp.StatusCode)
+		}
+		var indexed struct {
+			References []ConfigReference `json:"references"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, r.statusFetchMaxBytes)).Decode(&indexed); err != nil {
+			return nil, err
+		}
+		dependencies := make([]Dependency, 0, len(indexed.References))
+		for _, reference := range indexed.References {
+			dependencies = append(dependencies, Dependency{Kind: reference.Target.Kind, Name: reference.Target.Name, Version: reference.Target.Version})
+		}
+		return dependencies, nil
+	}
+	var settings struct {
+		Skills []string `json:"skills"`
+	}
+	if err := json.Unmarshal(content.Files["agent.json"], &settings); err != nil {
+		return nil, err
+	}
+	dependencies := make([]Dependency, 0, len(settings.Skills))
+	for _, reference := range settings.Skills {
+		at := strings.LastIndexByte(reference, '@')
+		if at <= 0 || at == len(reference)-1 {
+			return nil, fmt.Errorf("stored skill reference %q is invalid", reference)
+		}
+		dependencies = append(dependencies, Dependency{Kind: "skill", Name: reference[:at], Version: reference[at+1:]})
+	}
+	var prompt string
+	if err := json.Unmarshal(content.Files["systemprompt.md"], &prompt); err != nil {
+		return nil, err
+	}
+	tokens, err := r.parsePolicyTokens(prompt)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, token := range tokens {
+		if seen[token.id] {
+			continue
+		}
+		seen[token.id] = true
+		dependencies = append(dependencies, Dependency{Kind: "policy", Name: token.id, Version: latestVersion})
+	}
+	sort.Slice(dependencies, func(i, j int) bool {
+		if dependencies[i].Kind == dependencies[j].Kind {
+			return dependencies[i].Name < dependencies[j].Name
+		}
+		return dependencies[i].Kind < dependencies[j].Kind
+	})
+	return dependencies, nil
+}
+
 func (r *registry) listEntries(w http.ResponseWriter, req *http.Request) {
+	if r.sqldbURL != "" {
+		r.listIndexedEntries(w, req)
+		return
+	}
 	if r.openFiles {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
@@ -268,13 +412,130 @@ func (r *registry) listEntries(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
+func (r *registry) listIndexedEntries(w http.ResponseWriter, req *http.Request) {
+	q := url.Values{"kind": {r.resourceKind()}}
+	for _, key := range []string{"cursor", "limit"} {
+		if value := strings.TrimSpace(req.URL.Query().Get(key)); value != "" {
+			q.Set(key, value)
+		}
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), r.statusFetchTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.sqldbURL+"/api/config-entries?"+q.Encode(), http.NoBody)
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	resp, err := r.http.Do(request)
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	defer closeRegistryResource(r.logger, "closing config entries response", resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, r.statusFetchMaxBytes))
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	if resp.StatusCode/100 != 2 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		if _, writeErr := w.Write(raw); writeErr != nil {
+			r.logger.Warn("writing config entries response failed", "error", writeErr)
+		}
+		return
+	}
+	var indexed struct {
+		NextCursor string `json:"next_cursor"`
+		Entries    []struct {
+			Name     string `json:"name"`
+			Latest   string `json:"latest"`
+			Versions []struct {
+				Version string `json:"version"`
+			} `json:"versions"`
+		} `json:"entries"`
+		QueryComplete bool `json:"query_complete"`
+	}
+	if err := json.Unmarshal(raw, &indexed); err != nil {
+		r.fail(w, fmt.Errorf("invalid configuration index response: %w", err))
+		return
+	}
+	entries := make([]Entry, 0, len(indexed.Entries))
+	for _, item := range indexed.Entries {
+		entry := Entry{Name: item.Name, Latest: item.Latest, Versions: []string{}}
+		for _, version := range item.Versions {
+			entry.Versions = append(entry.Versions, version.Version)
+		}
+		entries = append(entries, entry)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "next_cursor": indexed.NextCursor, "query_complete": indexed.QueryComplete})
+}
+
+func (r *registry) migrateIndex(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	names, err := r.names(req.Context())
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	indexed := 0
+	referenceWarnings := []string{}
+	for _, name := range names {
+		versions, err := r.versions(req.Context(), name)
+		if err != nil {
+			r.fail(w, err)
+			return
+		}
+		for _, version := range versions {
+			if r.sqldbURL != "" {
+				state, stateErr := r.indexedVersionState(req.Context(), name, version.Version)
+				if stateErr == nil && state == versionStateRetired {
+					continue
+				}
+				if stateErr != nil && !errors.Is(stateErr, errNotFound) {
+					r.fail(w, stateErr)
+					return
+				}
+			}
+			if err := r.indexVersion(req.Context(), name, version.Version, version.Created, version.Creator); err != nil {
+				r.fail(w, err)
+				return
+			}
+			if r.prefix == agentsPrefix {
+				content, readErr := r.read(req.Context(), name, version.Version)
+				if readErr != nil {
+					r.fail(w, readErr)
+					return
+				}
+				var prompt string
+				if decodeErr := json.Unmarshal(content.Files["systemprompt.md"], &prompt); decodeErr != nil {
+					r.fail(w, decodeErr)
+					return
+				}
+				files := map[string][]byte{"agent.json": content.Files["agent.json"], "systemprompt.md": []byte(prompt)}
+				if refsErr := r.registerAgentReferences(req.Context(), name, version.Version, files); refsErr != nil {
+					var statusErr *indexHTTPError
+					if errors.As(refsErr, &statusErr) && statusErr.status == http.StatusConflict {
+						referenceWarnings = append(referenceWarnings, name+"@"+version.Version)
+						r.logger.Warn("legacy agent has missing indexed references", "agent", name, "version", version.Version)
+					} else {
+						r.fail(w, refsErr)
+						return
+					}
+				}
+			}
+			indexed++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"kind": r.resourceKind(), "versions_indexed": indexed, "reference_warnings": referenceWarnings})
+}
+
 // deleteEntry removes an entry with every version it has, or, when the path ends in a
 // version (/{name}/v<N>), that one version alone.
 func (r *registry) deleteEntry(w http.ResponseWriter, req *http.Request) {
-	if r.openFiles {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	name := strings.Trim(req.PathValue("name"), "/")
 	only := ""
 	if i := strings.LastIndexByte(name, '/'); i > 0 {
@@ -286,7 +547,7 @@ func (r *registry) deleteEntry(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusBadRequest, r.badName())
 		return
 	}
-	versions, err := r.versions(req.Context(), name)
+	versions, err := r.activeVersions(req.Context(), name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -308,26 +569,123 @@ func (r *registry) deleteEntry(w http.ResponseWriter, req *http.Request) {
 		}
 		versions = kept
 	}
-	for _, v := range versions {
-		files, err := r.versionFiles(req.Context(), name, v.Version)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		if r.openFiles {
-			// Reserve the version number before the first file is removed.
-			if err := r.blobs.put(req.Context(), r.retiredSkillVersionID(name, v.Version), nil, "skill-registry"); err != nil {
-				r.fail(w, err)
+	if r.sqldbURL == "" {
+		for _, v := range versions {
+			files, filesErr := r.versionFiles(req.Context(), name, v.Version)
+			if filesErr != nil {
+				writeError(w, http.StatusBadGateway, filesErr.Error())
+				return
+			}
+			if r.openFiles {
+				if markerErr := r.blobs.put(req.Context(), r.retiredSkillVersionID(name, v.Version), nil, "skill-registry"); markerErr != nil {
+					r.fail(w, markerErr)
+					return
+				}
+			}
+			if deleteErr := r.deleteFiles(req.Context(), name, v.Version, files); deleteErr != nil {
+				writeError(w, http.StatusBadGateway, deleteErr.Error())
 				return
 			}
 		}
-		if err := r.deleteFiles(req.Context(), name, v.Version, files); err != nil {
-			writeError(w, http.StatusBadGateway, err.Error())
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	identities := make([]ConfigIdentity, 0, len(versions))
+	for _, version := range versions {
+		if _, readErr := r.read(req.Context(), name, version.Version); readErr != nil {
+			writeError(w, http.StatusBadGateway, "cannot preflight all configuration versions")
 			return
 		}
+		identities = append(identities, ConfigIdentity{Kind: r.resourceKind(), Name: name, Version: version.Version})
+	}
+	retirementID, err := newRetirementID()
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	status, err := r.callRetirement(req.Context(), "prepare", retirementID, identities)
+	if err != nil {
+		if status == http.StatusConflict || status == http.StatusNotFound {
+			writeError(w, status, "configuration versions cannot be retired")
+		} else {
+			writeError(w, http.StatusBadGateway, "cannot prepare configuration retirement")
+		}
+		return
+	}
+	status, err = r.callRetirement(req.Context(), "commit", retirementID, identities)
+	if err != nil {
+		abortStatus, abortErr := r.callRetirement(req.Context(), "abort", retirementID, identities)
+		if abortErr != nil {
+			r.logger.Error("configuration retirement needs recovery", "retirement_id", retirementID, "commit_status", status, "abort_status", abortStatus, "error", errors.Join(err, abortErr))
+		}
+		writeError(w, http.StatusBadGateway, "cannot commit configuration retirement")
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func newRetirementID() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+func (r *registry) callRetirement(ctx context.Context, phase, retirementID string, versions []ConfigIdentity) (int, error) {
+	body, err := json.Marshal(map[string]any{"retirement_id": retirementID, "versions": versions})
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.sqldbURL+"/api/config-retirements/"+phase, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer closeRegistryResource(r.logger, "closing config retirement response", resp.Body)
+	if resp.StatusCode/100 != 2 {
+		return resp.StatusCode, fmt.Errorf("sqldb retirement %s: status %d", phase, resp.StatusCode)
+	}
+	return resp.StatusCode, nil
+}
+
+func (r *registry) resourceKind() string {
+	switch r.prefix {
+	case "agents":
+		return "agent"
+	case "policies":
+		return "policy"
+	case "skills":
+		return "skill"
+	default:
+		return strings.TrimSuffix(r.prefix, "s")
+	}
+}
+
+// ConfigIdentity is one immutable factory configuration key.
+type ConfigIdentity struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// ConfigReference is one indexed source-to-target configuration edge.
+type ConfigReference struct {
+	Source ConfigIdentity `json:"source"`
+	Target ConfigIdentity `json:"target"`
+}
+
+type indexHTTPError struct {
+	text   string
+	status int
+}
+
+func (e *indexHTTPError) Error() string { return e.text }
 
 func (r *registry) retiredSkillVersionID(name, version string) string {
 	return r.prefix + "/" + name + "/" + retiredSkillVersionPrefix + version
@@ -352,7 +710,7 @@ func (r *registry) listVersions(w http.ResponseWriter, req *http.Request, name s
 		writeError(w, http.StatusBadRequest, r.badName())
 		return
 	}
-	versions, err := r.versions(req.Context(), name)
+	versions, err := r.activeVersions(req.Context(), name)
 	if err != nil {
 		r.fail(w, err)
 		return
@@ -370,7 +728,7 @@ func (r *registry) getVersion(w http.ResponseWriter, req *http.Request, name, ve
 		return
 	}
 	if version == latestVersion {
-		versions, err := r.versions(req.Context(), name)
+		versions, err := r.activeVersions(req.Context(), name)
 		if err != nil {
 			r.fail(w, err)
 			return
@@ -384,6 +742,17 @@ func (r *registry) getVersion(w http.ResponseWriter, req *http.Request, name, ve
 		writeError(w, http.StatusBadRequest, "version must look like v1")
 		return
 	}
+	if r.sqldbURL != "" {
+		state, err := r.indexedVersionState(req.Context(), name, version)
+		if errors.Is(err, errNotFound) || state != versionStateActive {
+			writeError(w, http.StatusNotFound, "unknown version")
+			return
+		}
+		if err != nil {
+			r.fail(w, err)
+			return
+		}
+	}
 	content, err := r.read(req.Context(), name, version)
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "unknown version")
@@ -394,6 +763,74 @@ func (r *registry) getVersion(w http.ResponseWriter, req *http.Request, name, ve
 		return
 	}
 	writeJSON(w, http.StatusOK, content)
+}
+
+func (r *registry) activeVersions(ctx context.Context, name string) ([]Version, error) {
+	if r.sqldbURL == "" {
+		return r.versions(ctx, name)
+	}
+	q := url.Values{"kind": {r.resourceKind()}, "name": {name}}
+	var result struct {
+		Versions []struct {
+			Version string    `json:"version"`
+			Created time.Time `json:"created"`
+			Creator string    `json:"creator"`
+		} `json:"versions"`
+	}
+	if err := r.readIndexJSON(ctx, "/api/config-versions?"+q.Encode(), &result); err != nil {
+		return nil, err
+	}
+	versions := make([]Version, 0, len(result.Versions))
+	for _, item := range result.Versions {
+		versions = append(versions, Version{Version: item.Version, Created: item.Created, Creator: item.Creator})
+	}
+	return versions, nil
+}
+
+func (r *registry) indexedVersionState(ctx context.Context, name, version string) (string, error) {
+	q := url.Values{"kind": {r.resourceKind()}, "name": {name}, "version": {version}}
+	var result struct {
+		State string `json:"state"`
+	}
+	if err := r.readIndexJSON(ctx, "/api/config-version-state?"+q.Encode(), &result); err != nil {
+		return "", err
+	}
+	return result.State, nil
+}
+
+func (r *registry) indexedVersionHead(ctx context.Context, name string) (int, error) {
+	if r.sqldbURL == "" {
+		return 0, nil
+	}
+	q := url.Values{"kind": {r.resourceKind()}, "name": {name}}
+	var result struct {
+		Head int `json:"head"`
+	}
+	if err := r.readIndexJSON(ctx, "/api/config-version-head?"+q.Encode(), &result); err != nil {
+		return 0, err
+	}
+	return result.Head, nil
+}
+
+func (r *registry) readIndexJSON(ctx context.Context, path string, target any) error {
+	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.sqldbURL+path, http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer closeRegistryResource(r.logger, "closing index response", resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return errNotFound
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("sqldb GET %s: status %d", path, resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, r.statusFetchMaxBytes)).Decode(target)
 }
 
 func parseVersionPreconditions(q url.Values) (createOnly bool, baseVersion string, err error) {
@@ -418,6 +855,78 @@ func parseVersionPreconditions(q url.Values) (createOnly bool, baseVersion strin
 	return createOnly, baseVersion, nil
 }
 
+func parseValidate(q url.Values) (bool, error) {
+	raw := q.Get("validate")
+	switch raw {
+	case "":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, errors.New("validate must be true")
+	}
+}
+
+func (r *registry) decodeAndValidateFiles(w http.ResponseWriter, req *http.Request) (map[string][]byte, bool) {
+	var body struct {
+		Files map[string]json.RawMessage `json:"files"`
+	}
+	reader := io.Reader(req.Body)
+	if !r.openFiles {
+		reader = http.MaxBytesReader(w, req.Body, r.maxBodyBytes)
+	}
+	d := json.NewDecoder(reader)
+	d.DisallowUnknownFields()
+	if err := d.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	files, err := r.encodeFiles(body.Files)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return nil, false
+	}
+	if r.openFiles {
+		if skillErr := validateSkillFiles(strings.Trim(req.PathValue("name"), "/"), files); skillErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, skillErr.Error())
+			return nil, false
+		}
+	}
+	if r.prefix != agentsPrefix {
+		return files, true
+	}
+	for _, validate := range []func([]byte) error{
+		validateModelSettings,
+		validateUnpackInputs,
+		validateTimeoutSeconds,
+		validateOutputContract,
+	} {
+		if validationErr := validate(files["agent.json"]); validationErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, validationErr.Error())
+			return nil, false
+		}
+	}
+	if skillsErr := r.validateSkillReferences(req.Context(), files["agent.json"]); skillsErr != nil {
+		var statusErr *skillValidationError
+		if errors.As(skillsErr, &statusErr) {
+			writeError(w, statusErr.status, statusErr.Error())
+		} else {
+			writeError(w, http.StatusBadGateway, "cannot validate skills")
+		}
+		return nil, false
+	}
+	if policiesErr := r.validatePolicyReferences(req.Context(), string(files["systemprompt.md"])); policiesErr != nil {
+		var statusErr *policyValidationError
+		if errors.As(policiesErr, &statusErr) {
+			writeError(w, statusErr.status, statusErr.Error())
+		} else {
+			writeError(w, http.StatusBadGateway, "cannot validate required policies")
+		}
+		return nil, false
+	}
+	return files, true
+}
+
 func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 	name := strings.Trim(req.PathValue("name"), "/")
 	if !r.validName(name) {
@@ -429,65 +938,22 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var body struct {
-		Files map[string]json.RawMessage `json:"files"`
-	}
-	reader := io.Reader(req.Body)
-	if !r.openFiles {
-		reader = http.MaxBytesReader(w, req.Body, r.maxBodyBytes)
-	}
-	d := json.NewDecoder(reader)
-	d.DisallowUnknownFields()
-	if err = d.Decode(&body); err != nil {
+	validateOnly, err := parseValidate(req.URL.Query())
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	files, err := r.encodeFiles(body.Files)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	if validateOnly && (createOnly || baseVersion != "") {
+		writeError(w, http.StatusBadRequest, "validate cannot be used with create or base_version")
 		return
 	}
-	if r.openFiles {
-		if skillErr := validateSkillFiles(name, files); skillErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, skillErr.Error())
-			return
-		}
+	files, valid := r.decodeAndValidateFiles(w, req)
+	if !valid {
+		return
 	}
-	if r.prefix == agentsPrefix {
-		if settingsErr := validateModelSettings(files["agent.json"]); settingsErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, settingsErr.Error())
-			return
-		}
-		if unpackErr := validateUnpackInputs(files["agent.json"]); unpackErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, unpackErr.Error())
-			return
-		}
-		if timeoutErr := validateTimeoutSeconds(files["agent.json"]); timeoutErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, timeoutErr.Error())
-			return
-		}
-		if contractErr := validateOutputContract(files["agent.json"]); contractErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, contractErr.Error())
-			return
-		}
-		if skillsErr := r.validateSkillReferences(req.Context(), files["agent.json"]); skillsErr != nil {
-			var statusErr *skillValidationError
-			if errors.As(skillsErr, &statusErr) {
-				writeError(w, statusErr.status, statusErr.Error())
-			} else {
-				writeError(w, http.StatusBadGateway, "cannot validate skills")
-			}
-			return
-		}
-		if policiesErr := r.validatePolicyReferences(req.Context(), string(files["systemprompt.md"])); policiesErr != nil {
-			var statusErr *policyValidationError
-			if errors.As(policiesErr, &statusErr) {
-				writeError(w, statusErr.status, statusErr.Error())
-			} else {
-				writeError(w, http.StatusBadGateway, "cannot validate required policies")
-			}
-			return
-		}
+	if validateOnly {
+		writeJSON(w, http.StatusOK, map[string]bool{"valid": true})
+		return
 	}
 	creator := strings.TrimSpace(req.Header.Get("X-Creator"))
 	if creator == "" {
@@ -495,7 +961,7 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	versions, err := r.versions(req.Context(), name)
+	versions, err := r.activeVersions(req.Context(), name)
 	if err != nil {
 		r.fail(w, err)
 		return
@@ -534,6 +1000,12 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 		}
 		last = n
 	}
+	indexedHead, err := r.indexedVersionHead(req.Context(), name)
+	if err != nil {
+		r.fail(w, err)
+		return
+	}
+	last = max(last, indexedHead)
 	if r.openFiles {
 		l, listErr := r.blobs.list(req.Context(), r.prefix+"/"+name)
 		if listErr != nil && !errors.Is(listErr, errNotFound) {
@@ -556,8 +1028,162 @@ func (r *registry) createVersion(w http.ResponseWriter, req *http.Request) {
 		r.fail(w, err)
 		return
 	}
+	if r.sqldbURL != "" {
+		if err = r.indexVersion(req.Context(), name, version, time.Now().UTC(), creator); err != nil {
+			rollbackErr := r.deleteFiles(req.Context(), name, version, mapsKeys(files))
+			r.fail(w, errors.Join(fmt.Errorf("indexing configuration version: %w", err), rollbackErr))
+			return
+		}
+	}
+	if r.prefix == agentsPrefix && r.sqldbURL != "" {
+		if err = r.registerAgentReferences(req.Context(), name, version, files); err != nil {
+			rollbackErr := errors.Join(
+				r.deleteFiles(req.Context(), name, version, mapsKeys(files)),
+				r.deleteIndexedVersion(req.Context(), name, version),
+			)
+			r.fail(w, errors.Join(fmt.Errorf("registering configuration references: %w", err), rollbackErr))
+			return
+		}
+	}
 	r.logger.Info("version stored", "prefix", r.prefix, "name", name, "version", version, "creator", creator)
 	writeJSON(w, http.StatusCreated, map[string]string{"name": name, "version": version})
+}
+
+func (r *registry) indexVersion(ctx context.Context, name, version string, created time.Time, creator string) error {
+	body, err := json.Marshal(map[string]any{"kind": r.resourceKind(), "name": name, "version": version, "created": created.Format(time.RFC3339Nano), "creator": creator})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, r.sqldbURL+"/api/config-versions", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer closeRegistryResource(r.logger, "closing config version response", resp.Body)
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("sqldb PUT config version: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (r *registry) deleteIndexedVersion(ctx context.Context, name, version string) error {
+	q := url.Values{"kind": {r.resourceKind()}, "name": {name}, "version": {version}}
+	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, r.sqldbURL+"/api/config-versions?"+q.Encode(), http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer closeRegistryResource(r.logger, "closing config version delete response", resp.Body)
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("sqldb DELETE config version: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func mapsKeys(values map[string][]byte) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func (r *registry) registerAgentReferences(ctx context.Context, name, version string, files map[string][]byte) error {
+	var settings struct {
+		Skills []string `json:"skills"`
+	}
+	if err := json.Unmarshal(files["agent.json"], &settings); err != nil {
+		return err
+	}
+	targets := make([]ConfigIdentity, 0, len(settings.Skills))
+	for _, reference := range settings.Skills {
+		at := strings.LastIndexByte(reference, '@')
+		if at <= 0 || at == len(reference)-1 {
+			return fmt.Errorf("invalid stored skill reference %q", reference)
+		}
+		targets = append(targets, ConfigIdentity{Kind: "skill", Name: reference[:at], Version: reference[at+1:]})
+	}
+	tokens, err := r.parsePolicyTokens(string(files["systemprompt.md"]))
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, token := range tokens {
+		if seen[token.id] {
+			continue
+		}
+		seen[token.id] = true
+		resolved, err := r.resolvePolicyVersion(ctx, token.id)
+		if err != nil {
+			return err
+		}
+		targets = append(targets, ConfigIdentity{Kind: "policy", Name: token.id, Version: resolved})
+	}
+	return r.replaceReferences(ctx, ConfigIdentity{Kind: "agent", Name: name, Version: version}, targets)
+}
+
+func (r *registry) replaceReferences(ctx context.Context, source ConfigIdentity, targets []ConfigIdentity) error {
+	body, err := json.Marshal(map[string]any{"source": source, "targets": targets})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, r.sqldbURL+"/api/config-references", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer closeRegistryResource(r.logger, "closing config references response", resp.Body)
+	if resp.StatusCode/100 != 2 {
+		return &indexHTTPError{status: resp.StatusCode, text: fmt.Sprintf("sqldb PUT config references: status %d", resp.StatusCode)}
+	}
+	return nil
+}
+
+func (r *registry) resolvePolicyVersion(ctx context.Context, name string) (string, error) {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.policiesURL+"/policies/"+strings.Join(parts, "/")+"/latest", http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-Factory-Registry-Key", r.registryKey)
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer closeRegistryResource(r.logger, "closing policy version response", resp.Body)
+	if resp.StatusCode/100 != 2 {
+		return "", fmt.Errorf("policy registry GET latest: status %d", resp.StatusCode)
+	}
+	var content struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, r.statusFetchMaxBytes)).Decode(&content); err != nil {
+		return "", err
+	}
+	if _, ok := versionNumber(content.Version); !ok {
+		return "", fmt.Errorf("policy registry returned invalid version %q", content.Version)
+	}
+	return content.Version, nil
 }
 
 // validateModelSettings checks the optional settings of an agent.json:
@@ -755,6 +1381,7 @@ func (r *registry) fetchStatus(ctx context.Context, endpoint string) (_ int, err
 	if err != nil {
 		return 0, err
 	}
+	req.Header.Set("X-Factory-Registry-Key", r.registryKey)
 	resp, err := r.http.Do(req)
 	if err != nil {
 		return 0, err
@@ -977,7 +1604,7 @@ func (r *registry) folderConflict(ctx context.Context, name string) (string, err
 	}
 	for _, dir := range l.Directories {
 		_, staged := versionNumber(dir)
-		if !r.openFiles || !staged {
+		if !staged {
 			return fmt.Sprintf("%s is a folder", name), nil
 		}
 	}
@@ -1184,6 +1811,15 @@ func (r *registry) seedDir(ctx context.Context, dir, name string) error {
 }
 
 func (r *registry) seedVersion(ctx context.Context, dir, name, version string) (err error) {
+	if r.sqldbURL != "" {
+		state, stateErr := r.indexedVersionState(ctx, name, version)
+		if stateErr == nil && state == versionStateRetired {
+			return nil
+		}
+		if stateErr != nil && !errors.Is(stateErr, errNotFound) {
+			return stateErr
+		}
+	}
 	if r.openFiles {
 		_, _, retiredErr := r.blobs.get(ctx, r.retiredSkillVersionID(name, version))
 		if retiredErr == nil {
@@ -1198,9 +1834,13 @@ func (r *registry) seedVersion(ctx context.Context, dir, name, version string) (
 	if listErr != nil && !errors.Is(listErr, errNotFound) {
 		return listErr
 	}
+	alreadyStored := false
 	if listErr == nil {
 		if !r.openFiles {
-			return nil // already stored
+			if r.prefix != agentsPrefix || r.sqldbURL == "" {
+				return nil
+			}
+			alreadyStored = true
 		}
 		for _, object := range stored.Objects {
 			if object.ID == id+"/"+r.files[0] {
@@ -1254,8 +1894,26 @@ func (r *registry) seedVersion(ctx context.Context, dir, name, version string) (
 			return fmt.Errorf("seed %s/%s: %w", name, version, contractErr)
 		}
 	}
-	if writeErr := r.write(ctx, name, version, files, "seed"); writeErr != nil {
-		return writeErr
+	if !alreadyStored {
+		if writeErr := r.write(ctx, name, version, files, "seed"); writeErr != nil {
+			return writeErr
+		}
+	}
+	if r.sqldbURL != "" {
+		if indexErr := r.indexVersion(ctx, name, version, time.Now().UTC(), "seed"); indexErr != nil {
+			if !alreadyStored {
+				indexErr = errors.Join(indexErr, r.deleteFiles(ctx, name, version, mapsKeys(files)))
+			}
+			return indexErr
+		}
+	}
+	if r.prefix == agentsPrefix && r.sqldbURL != "" {
+		if refsErr := r.registerAgentReferences(ctx, name, version, files); refsErr != nil {
+			if !alreadyStored {
+				refsErr = errors.Join(refsErr, r.deleteFiles(ctx, name, version, mapsKeys(files)), r.deleteIndexedVersion(ctx, name, version))
+			}
+			return refsErr
+		}
 	}
 	r.logger.Info("seeded", "prefix", r.prefix, "name", name, "version", version)
 	return nil
@@ -1308,6 +1966,7 @@ func requiredEnv(key string) (string, error) {
 
 // blobClient talks to the blobstore service.
 type blobClient struct {
+	key    string
 	client *http.Client
 	base   string
 }
@@ -1381,6 +2040,7 @@ func (b blobClient) do(ctx context.Context, method, path string, body []byte, cr
 	if creator != "" {
 		req.Header.Set("X-Creator", creator)
 	}
+	req.Header.Set("X-Factory-Registry-Key", b.key)
 	resp, err := b.client.Do(req)
 	if err != nil {
 		return err
@@ -1401,4 +2061,10 @@ func closeAfter(err error, c io.Closer) error {
 		return errors.Join(err, closeErr)
 	}
 	return err
+}
+
+func closeRegistryResource(logger *slog.Logger, message string, resource io.Closer) {
+	if err := resource.Close(); err != nil {
+		logger.Warn(message, "error", err)
+	}
 }

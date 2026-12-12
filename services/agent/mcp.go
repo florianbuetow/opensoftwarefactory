@@ -31,6 +31,7 @@ type mcpClient struct {
 	http                  *http.Client
 	session               string
 	nextID                atomic.Uint64
+	builtIn               bool
 	initialized           bool
 	maxResponseBytes      int
 	maxSkillResponseBytes int
@@ -195,7 +196,11 @@ func (c *mcpClient) post(ctx context.Context, payload any) (*http.Response, erro
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	setCorrelationHeaders(req)
+	if c.builtIn {
+		setAssignment(req)
+	} else {
+		setCorrelationHeaders(req)
+	}
 	if c.initialized {
 		req.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
 	}

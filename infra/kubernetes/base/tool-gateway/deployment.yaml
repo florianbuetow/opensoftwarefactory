@@ -26,6 +26,23 @@ spec:
           image: opensoftwarefactory-tool-gateway:local
           imagePullPolicy: Never
           env:
+            - name: FACTORY_REGISTRY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: registry
+            - name: FACTORY_WORKER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: worker
+            - name: FACTORY_GATEWAY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-assignments
+                  key: gateway
+            - name: LLM_GATEWAY_URL
+              value: http://llm-gateway:8080
             - name: BIND_HOST
               value: "0.0.0.0"
             - name: EVALUATION_URL

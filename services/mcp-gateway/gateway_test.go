@@ -294,7 +294,7 @@ func TestGatewayRealBlobstoreAndExternalServers(t *testing.T) {
 
 	blobBin := buildFixture(t, "../blobstore", ".")
 	blobAddr := freeAddr(t)
-	launchWithEnv(t, []string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=" + telemetryCollector.URL + "/v1/traces"}, blobBin, "-config", "../../infra/kubernetes/base/blobstore/config.yaml", "-addr", blobAddr, "-data", t.TempDir())
+	launchWithEnv(t, []string{"FACTORY_REGISTRY_KEY=fixture-registry", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=" + telemetryCollector.URL + "/v1/traces"}, blobBin, "-config", "../../infra/kubernetes/base/blobstore/config.yaml", "-addr", blobAddr, "-data", t.TempDir())
 	blobURL := "http://" + blobAddr
 	waitHTTP(t, blobURL+"/healthz")
 	mockBin := buildFixture(t, ".", "./testdata/mock")

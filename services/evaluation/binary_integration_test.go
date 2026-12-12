@@ -36,7 +36,7 @@ func TestBinaryMeasurementJourney(t *testing.T) {
 	otelEndpoint := telemetryCollector.URL + "/v1/traces"
 
 	blob := exec.Command(blobBin, "-config", blobConfig, "-data", filepath.Join(tmp, "blob-data"), "-addr", blobAddr)
-	blob.Env = append(os.Environ(), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+otelEndpoint)
+	blob.Env = append(os.Environ(), "FACTORY_REGISTRY_KEY=fixture-registry", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+otelEndpoint)
 	if startErr := blob.Start(); startErr != nil {
 		t.Fatal(startErr)
 	}

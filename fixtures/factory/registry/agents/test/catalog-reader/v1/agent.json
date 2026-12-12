@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "name": "test/catalog-reader",
+  "description": "Inspect a single pinned test agent through Factory tools.",
+  "unpack_inputs": true,
+  "models": [
+    "qwen/qwen3.6-35b-a3b"
+  ],
+  "effort": "none",
+  "tools": [
+    "factory/agent_get"
+  ],
+  "max_turns": 4,
+  "timeout_seconds": 600
+}
