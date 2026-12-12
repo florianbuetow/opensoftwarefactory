@@ -33,7 +33,32 @@ var responseHeaders = []string{
 	"Cache-Control",
 }
 
-const protocolVersion = "2025-11-25"
+const (
+	protocolVersion = "2025-11-25"
+	toolsListMethod = "tools/list"
+	toolsCallMethod = "tools/call"
+)
+
+var deferredDispatchTools = map[string]bool{
+	"discover":           true,
+	"executeRead":        true,
+	"executeWrite":       true,
+	"executeDestructive": true,
+}
+
+// IsDeferredDispatchTool reports whether name can invoke a second, ungranted tool.
+func IsDeferredDispatchTool(name string) bool { return deferredDispatchTools[name] }
+
+// RemoveDeferredDispatchTools keeps purpose-specific tools and removes generic dispatchers.
+func RemoveDeferredDispatchTools(tools []domain.ToolSpec) []domain.ToolSpec {
+	kept := make([]domain.ToolSpec, 0, len(tools))
+	for i := range tools {
+		if !IsDeferredDispatchTool(tools[i].Name) {
+			kept = append(kept, tools[i])
+		}
+	}
+	return kept
+}
 
 type rpcRequest struct {
 	ID      any    `json:"id,omitempty"`
@@ -56,12 +81,22 @@ type rpcResponse struct {
 
 // ProxyHTTP forwards a streamable-http MCP request to upstream with injected headers.
 func ProxyHTTP(w http.ResponseWriter, r *http.Request, client *http.Client, upstream domain.MCPUpstream, maxBodyBytes int64) {
+	proxyHTTP(w, r, client, upstream, maxBodyBytes, false)
+}
+
+// ProxyHTTPWithoutDeferredDispatchers blocks generic tools that bypass named grants.
+func ProxyHTTPWithoutDeferredDispatchers(w http.ResponseWriter, r *http.Request, client *http.Client, upstream domain.MCPUpstream, maxBodyBytes int64) {
+	proxyHTTP(w, r, client, upstream, maxBodyBytes, true)
+}
+
+func proxyHTTP(w http.ResponseWriter, r *http.Request, client *http.Client, upstream domain.MCPUpstream, maxBodyBytes int64, blockDeferred bool) {
 	if _, err := transport.ValidateHTTPURL(upstream.URL); err != nil {
 		writeProxyError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	var body []byte
 	var err error
+	toolsList := false
 	if r.Method != http.MethodDelete {
 		if maxBodyBytes <= 0 {
 			writeProxyError(w, http.StatusInternalServerError, "max_mcp_body_bytes must be positive")
@@ -71,6 +106,25 @@ func ProxyHTTP(w http.ResponseWriter, r *http.Request, client *http.Client, upst
 		if err != nil {
 			writeProxyError(w, http.StatusBadRequest, fmt.Sprintf("reading MCP request body: %v", err))
 			return
+		}
+		if blockDeferred {
+			var rpc struct {
+				Method string `json:"method"`
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
+			}
+			if r.Method == http.MethodPost {
+				if parseErr := json.Unmarshal(body, &rpc); parseErr != nil || rpc.Method == "" {
+					writeProxyError(w, http.StatusBadRequest, "expected one MCP request")
+					return
+				}
+				toolsList = rpc.Method == toolsListMethod
+			}
+			if rpc.Method == toolsCallMethod && IsDeferredDispatchTool(rpc.Params.Name) {
+				writeProxyRPCError(w, body, "generic Atlassian dispatch tools are not grantable")
+				return
+			}
 		}
 	}
 	var reader io.Reader = http.NoBody
@@ -123,8 +177,79 @@ func ProxyHTTP(w http.ResponseWriter, r *http.Request, client *http.Client, upst
 			w.Header().Set(key, val)
 		}
 	}
+	if blockDeferred && toolsList && resp.StatusCode == http.StatusOK {
+		filtered, filterErr := filterToolsListResponse(resp.Header.Get("Content-Type"), http.MaxBytesReader(w, resp.Body, maxBodyBytes))
+		if filterErr != nil {
+			writeProxyError(w, http.StatusBadGateway, filterErr.Error())
+			return
+		}
+		w.WriteHeader(resp.StatusCode)
+		if _, writeErr := w.Write(filtered); writeErr != nil {
+			return
+		}
+		return
+	}
 	w.WriteHeader(resp.StatusCode)
 	if _, copyErr := io.Copy(w, resp.Body); copyErr != nil {
+		return
+	}
+}
+
+func filterToolsListResponse(contentType string, body io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	response, err := extractRPCResponse(contentType, raw)
+	if err != nil {
+		return nil, fmt.Errorf("decoding Atlassian tools/list: %w", err)
+	}
+	if response.Error == nil {
+		var result map[string]json.RawMessage
+		if decodeErr := json.Unmarshal(response.Result, &result); decodeErr != nil {
+			return nil, decodeErr
+		}
+		var tools []json.RawMessage
+		if decodeErr := json.Unmarshal(result["tools"], &tools); decodeErr != nil {
+			return nil, decodeErr
+		}
+		allowed := tools[:0]
+		for _, rawTool := range tools {
+			var tool struct {
+				Name string `json:"name"`
+			}
+			if decodeErr := json.Unmarshal(rawTool, &tool); decodeErr != nil {
+				return nil, decodeErr
+			}
+			if !IsDeferredDispatchTool(tool.Name) {
+				allowed = append(allowed, rawTool)
+			}
+		}
+		if result["tools"], err = json.Marshal(allowed); err != nil {
+			return nil, err
+		}
+		if response.Result, err = json.Marshal(result); err != nil {
+			return nil, err
+		}
+	}
+	filtered, err := json.Marshal(response)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		return []byte("event: message\ndata: " + string(filtered) + "\n\n"), nil
+	}
+	return filtered, nil
+}
+
+func writeProxyRPCError(w http.ResponseWriter, request []byte, message string) {
+	var rpc rpcRequest
+	if err := json.Unmarshal(request, &rpc); err != nil {
+		writeProxyError(w, http.StatusBadRequest, "invalid JSON-RPC request")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32601, Message: message}}); err != nil {
 		return
 	}
 }
@@ -141,7 +266,7 @@ func ProbeUpstream(ctx context.Context, tc *transport.Client, upstream domain.MC
 	raw, _, err := sendRPC(ctx, tc, upstream, sessionID, rpcRequest{
 		JSONRPC: "2.0",
 		ID:      2,
-		Method:  "tools/list",
+		Method:  toolsListMethod,
 		Params:  map[string]any{},
 	})
 	if err != nil {
@@ -174,7 +299,7 @@ func CallUpstreamTool(ctx context.Context, tc *transport.Client, upstream domain
 	raw, _, err := sendRPC(ctx, tc, upstream, sessionID, rpcRequest{
 		JSONRPC: "2.0",
 		ID:      3,
-		Method:  "tools/call",
+		Method:  toolsCallMethod,
 		Params: map[string]any{
 			"name":      tool,
 			"arguments": parsedArgs,

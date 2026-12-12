@@ -135,6 +135,14 @@ vLLM         8000
 Jan          1337
 ```
 
+## Project MCP connectors
+
+In **Connectors**, create an instance, then use **Test**, **Tools** and **Gateway** to check access and register it explicitly. In **MCP Gateway**, review the exact tool allowlist before granting individual tools to an agent. The [service configuration](infra/kubernetes/base/integrations/config.yaml) owns the endpoints.
+
+- [Linear](https://linear.app/docs/mcp) uses a Linear API key or bearer token.
+- [Jira Cloud and Confluence Cloud](https://support.atlassian.com/atlassian-ai-gateway/docs/configure-authentication-via-api-token/) use Atlassian MCP v2. Enable API token authentication in Atlassian Administration and supply email and API token. A separate service account key can override MCP authentication while REST polling keeps its own credentials. Generic deferred execution tools are blocked.
+- [Trello](https://support.atlassian.com/trello/docs/connect-trello-to-ai-assistants-with-trello-mcp/) uses workspace OAuth. Open the factory at `http://localhost:8082`. For an existing public PKCE client, paste its client ID or Atlassian authorization URL. Register `http://localhost:8082/api/integrations/trello/callback` on that client. The factory uses only the ID and builds a fresh consent request with configured MCP scopes. Leave the field blank for automatic registration. Save the instance, then choose **Authorize**. Credentials are refreshed in Kubernetes Secrets. Trello starts with no allowed tools and has no event intake.
+
 ## Contributing
 
 Contributions are welcome! Rather than submitting code changes, we encourage you to contribute by opening a [GitHub issue](https://github.com/florianbuetow/opensoftwarefactory/issues) with a feature request written as a behavioral specification — describing the behavior, functionality, or feature you want (implementation suggestions are welcome, too).

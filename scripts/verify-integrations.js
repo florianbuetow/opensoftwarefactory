@@ -2,7 +2,7 @@
 // orchestrator, agent, mcp-gateway, integrations) exercised against in-process mock SaaS/MCP servers.
 import { startToolGateway } from "./integration-tools.js";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -139,6 +139,8 @@ try {
 
   // 2. Unified mock SaaS & upstream MCP server (tracks callback calls & multi-instance headers)
   const mcpCalls = [];
+  const upstreamAuth = [];
+  let trelloChallenge;
   const slackAuthHeaders = [];
   const mockSaaS = http.createServer(async (req, res) => {
     let raw = "";
@@ -161,7 +163,22 @@ try {
       res.end(JSON.stringify({ accountId: "jira-bot", displayName: "Jira Bot " + req.url.split("/")[1] }));
       return;
     }
-    if (req.url === "/mcp") {
+    if (req.url === "/trello_registration_url") {
+      assert.equal(JSON.parse(raw).token_endpoint_auth_method, "none");
+      res.end(JSON.stringify({ client_id: "cards-client" }));
+      return;
+    }
+    if (req.url === "/trello_token_url") {
+      const form = new URLSearchParams(raw);
+      const refresh = form.get("grant_type") === "refresh_token";
+      if (refresh) assert.equal(form.get("refresh_token"), "cards-refresh");
+      else assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), trelloChallenge);
+      res.end(JSON.stringify({ access_token: refresh ? "cards-fresh" : "cards-initial", refresh_token: "cards-refresh", expires_in: refresh ? 3600 : 1 }));
+      return;
+    }
+    if (req.url === "/mcp" || req.url === "/trello_mcp_url") {
+      upstreamAuth.push([req.url, req.headers.authorization]);
+      assert.equal(req.headers["x-atlassian-site-url"], undefined);
       const rpc = JSON.parse(raw || "{}");
       if (rpc.method === "notifications/initialized") { res.statusCode = 202; res.end(); return; }
       const base = { jsonrpc: "2.0", id: rpc.id };
@@ -171,6 +188,8 @@ try {
       }
       if (rpc.method === "tools/list") {
         res.end(JSON.stringify({ ...base, result: { tools: [
+          { name: "executeWrite", inputSchema: { type: "object" } },
+          { name: "getJiraIssue", inputSchema: { type: "object" } },
           { name: "slack_send_message", description: "Send Slack reply", inputSchema: { type: "object", properties: { channel: { type: "string" }, text: { type: "string" } } } },
           { name: "slack_delete_message", description: "Delete Slack message", inputSchema: { type: "object" } },
         ] } }));
@@ -242,6 +261,14 @@ try {
     `linear_mcp_url: "${url("mockSaaS")}/mcp"`,
     `linear_api_url: "${url("mockSaaS")}/linear/graphql"`,
     `atlassian_mcp_url: "${url("mockSaaS")}/mcp"`,
+    `trello_mcp_url: "${url("mockSaaS")}/trello_mcp_url"`,
+    `trello_registration_url: "${url("mockSaaS")}/trello_registration_url"`,
+    `trello_authorize_url: "${url("mockSaaS")}/trello_authorize_url"`,
+    `trello_token_url: "${url("mockSaaS")}/trello_token_url"`,
+    `trello_redirect_url: "${url("mockSaaS")}/trello_redirect_url"`,
+    `trello_public_client_scopes: "offline_access read:board:trello write:board:trello read:organization:trello"`,
+    `trello_scopes: "offline_access read:me read:account read:board:trello write:board:trello read:organization:trello write:organization:trello read:member:trello read:member.inbox:trello write:member.inbox:trello read:member.planner:trello write:member.planner:trello"`,
+    `trello_consent_seconds: 600`,
     `slack_mcp_url: "${url("mockSaaS")}/mcp"`,
     `slack_api_url: "${url("mockSaaS")}/slack"`,
     `discord_api_url: "${url("mockSaaS")}/discord"`,
@@ -309,9 +336,9 @@ try {
   await ready(launch("agent", path.join(dir, "agent"), ["-config", path.join(root, "infra/kubernetes/base/agent/config.yaml")], { ...workerEnv, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
   await ready(launch("integrations", path.join(dir, "integrations"), [], { ...shared, INTEGRATIONS_CONFIG: integrationsConfig }), url("integrations") + "/readyz");
 
-  // 5. Verify all 7 providers and multi-instance creation + secret preservation
+  // 5. Verify all 8 providers and multi-instance creation + secret preservation
   const providers = await api(url("integrations"), "GET", "/api/providers");
-  assert.deepEqual(providers.map((p) => p.kind).sort(), ["confluence", "discord", "jira", "linear", "slack", "telegram", "twitch"]);
+  assert.deepEqual(providers.map((p) => p.kind).sort(), ["confluence", "discord", "jira", "linear", "slack", "telegram", "trello", "twitch"]);
 
   const sl1 = await api(url("integrations"), "POST", "/api/instances", {
     id: "slack-1", kind: "slack", name: "Acme Slack", config: { workspace: "acme", channels: "C1" },
@@ -330,6 +357,29 @@ try {
   }, 201);
   assert.equal((await api(url("integrations"), "POST", "/api/instances/jira-1/test")).probe.identity, "Jira Bot jira1");
   assert.equal((await api(url("integrations"), "POST", "/api/instances/jira-2/test")).probe.identity, "Jira Bot jira2");
+
+  const integrations = url("integrations");
+  for (const pair of ["a@a.io:tok1", "b@b.io:tok2"]) {
+    assert.ok(upstreamAuth.some(([, auth]) => auth === "Basic " + Buffer.from(pair).toString("base64")));
+  }
+  const jira = await api(integrations, "GET", "/api/instances/jira-1/tools");
+  assert.ok(jira.tools.some(t => t.name === "getJiraIssue"));
+  assert.ok(!jira.tools.some(t => t.name === "executeWrite"));
+  await api(integrations, "POST", "/api/instances", { id: "linear-1", kind: "linear", name: "Issues", config: { workspace: "test" }, secrets: { api_key: "lin-test" }, intake_enabled: false }, 201);
+  await api(integrations, "GET", "/api/instances/linear-1/tools");
+  assert.ok(upstreamAuth.some(([, auth]) => auth === "Bearer lin-test"));
+
+  const cards = "/api/instances/cards";
+  const created = await api(integrations, "POST", "/api/instances", { id: "cards", kind: "trello", name: "Board", config: {} }, 201);
+  assert.equal(created.intake_enabled, false);
+  const start = await api(integrations, "POST", cards + "/authorize");
+  const params = new URL(start.url).searchParams;
+  trelloChallenge = params.get("code_challenge");
+  await api(integrations, "POST", "/api/trello/callback", { code: "example", state: params.get("state"), consent: start.consent }, 204);
+  await api(integrations, "GET", cards + "/tools");
+  assert.ok(upstreamAuth.some(([path, auth]) => path === "/trello_mcp_url" && auth === "Bearer cards-fresh"));
+  assert.equal(JSON.stringify(await api(integrations, "GET", cards)).includes("cards-fresh"), false);
+  assert.equal(secrets.get("osf-connector-cards").access_token, "cards-fresh");
 
   // Test slack-1 probe, inspect tools, register in mcp-gateway with allowlist/denylist, and verify 403 denylist enforcement
   const slProbe = await api(url("integrations"), "POST", "/api/instances/slack-1/test");

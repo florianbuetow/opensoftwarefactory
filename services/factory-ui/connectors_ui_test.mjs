@@ -308,7 +308,7 @@ test("Git and MCP share the Connectors menu, with the dev pod view attached to G
 test("the page lists the Git repositories and the live dev pods", async () => {
   const ui = pages();
   await ui.open();
-  assert.equal(ui.context.$("connector-kinds").textContent, "GitLinearJiraConfluenceSlackTelegramDiscordTwitch Chat", "Git plus the seven external connector kinds");
+  assert.equal(ui.context.$("connector-kinds").textContent, "GitLinearJiraConfluenceTrelloSlackTelegramDiscordTwitch Chat", "Git plus the eight external connector kinds");
   assert.deepEqual(ui.rows(0), [
     ["claims-build", "Plain", "/git/browse/claims-build.git", "main", "No credential"],
     ["site", "GitHub", "https://github.com/acme/site", "trunk", "Read and write"],
@@ -806,4 +806,59 @@ test("repository and public GitHub import dialogs require confirmation before cl
   assert.equal(ui.questions.at(-1), "Discard your unsaved changes? [Discard]");
   ui.answers.confirm = true;
   assert.equal(await importDlg.beforeClose("backdrop"), true);
+});
+
+
+test("Trello is an MCP-only connector registered explicitly with no initial grants", () => {
+  const { externalProviders, instanceBody, gatewayServiceBody } = logic();
+  const [meta] = externalProviders([{ kind: "trello", display_name: "Trello", mode: "proxy" }]);
+  const instance = instanceBody(meta, { id: "cards", name: "Cards", enabled: true, intakeEnabled: true }, null);
+  assert.equal(instance.intake_enabled, false);
+  assert.equal(instance.secrets, undefined);
+  assert.deepEqual(plain(gatewayServiceBody(meta, instance)), {
+    mcpconfig: { transport: "streamable-http", url: "http://integrations:8080/api/instances/cards/mcp" },
+    allowlist: [], denylist: [],
+  });
+});
+
+test("external Save owns the dialog form, surfaces errors, then closes after a successful retry", async () => {
+  const ui = pages();
+  const submitted = [];
+  let refuse = true;
+  ui.context.notify = () => {};
+  ui.context.document.getElementById = id => find(ui.dialogs.at(-1).body, node => node.id === id);
+  ui.context.api = async (method, path, body) => {
+    if (path === "/api/integrations/providers") return [{
+      kind: "trello", display_name: "Trello", config_fields: [{ name: "client_id", label: "OAuth client ID or authorization URL", type: "text" }],
+    }];
+    if (method === "POST") {
+      submitted.push(body);
+      if (refuse) throw new Error("Invalid callback URL");
+    }
+    return [];
+  };
+  ui.context.tabs.connectors.show("trello");
+  assert.equal(ui.context.$("connector-new-slot").children[0].disabled, true, "wait for the actual provider fields");
+  await settle();
+  await fire(ui.context.$("connector-new-slot").children[0], "click");
+  const dialog = ui.dialogs.at(-1);
+  const save = dialog.footer[1];
+  assert.equal(save.attrs.form, dialog.body.id);
+  await fire(dialog.body, "submit");
+  assert.ok(ui.problems().length);
+  assert.equal(submitted.length, 0);
+  for (const [label, value] of [["ID", "cards"], ["Name", "Cards"], ["OAuth client ID or authorization URL", "client-123"]]) {
+    const field = ui.field(label);
+    field.value = value;
+    await fire(field, "input");
+  }
+  await fire(dialog.body, "submit");
+  assert.equal(dialog.closed, false);
+  assert.ok(find(dialog.body, n => !n.hidden && n.textContent === "Invalid callback URL"));
+  assert.equal(submitted[0].config.client_id, "client-123");
+  assert.equal(submitted[0].intake_enabled, false);
+  refuse = false;
+  await fire(dialog.body, "submit");
+  assert.equal(dialog.closed, true);
+  assert.equal(submitted.length, 2);
 });

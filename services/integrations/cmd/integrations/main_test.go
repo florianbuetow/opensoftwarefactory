@@ -18,7 +18,7 @@ func TestRegisterProvidersAndEnvHelpers(t *testing.T) {
 	cfg := config.Config{
 		LinearAPIURL:        "https://api.linear.app/graphql",
 		LinearMCPURL:        "https://mcp.linear.app/mcp",
-		AtlassianMCPURL:     "http://mcp-atlassian:9000/mcp",
+		AtlassianMCPURL:     "https://mcp.atlassian.com/v2/mcp",
 		SlackAPIURL:         "https://slack.com/api",
 		SlackMCPURL:         "https://mcp.slack.com/mcp",
 		DiscordAPIURL:       "https://discord.com/api/v10",
@@ -36,10 +36,10 @@ func TestRegisterProvidersAndEnvHelpers(t *testing.T) {
 	oauthMgr := oauth.NewManager(nil, func(id string) string { return id }, time.Minute)
 	reg := registerProviders(&cfg, tc, oauthMgr)
 	meta := reg.Metadata()
-	if len(meta) != 7 {
-		t.Fatalf("expected 7 registered providers, got %d", len(meta))
+	if len(meta) != 8 {
+		t.Fatalf("expected 8 registered providers, got %d", len(meta))
 	}
-	for _, kind := range []string{"linear", "jira", "confluence", "slack", "telegram", "discord", "twitch"} {
+	for _, kind := range []string{"linear", "jira", "confluence", "trello", "slack", "telegram", "discord", "twitch"} {
 		if _, ok := reg.Get(kind); !ok {
 			t.Fatalf("missing provider %q", kind)
 		}
@@ -81,7 +81,15 @@ kube_token_file: "/tmp/absent"
 pod_namespace: "osf"
 linear_mcp_url: "https://mcp.linear.app/mcp"
 linear_api_url: "https://api.linear.app/graphql"
-atlassian_mcp_url: "http://mcp-atlassian:9000/mcp"
+atlassian_mcp_url: "https://mcp.atlassian.com/v2/mcp"
+trello_mcp_url: "https://mcp.trello.com/v1"
+trello_registration_url: "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/dcr/register"
+trello_authorize_url: "https://auth.atlassian.com/authorize"
+trello_token_url: "https://auth.atlassian.com/oauth/token"
+trello_redirect_url: "http://localhost:8082/api/integrations/trello/callback"
+trello_public_client_scopes: "offline_access read:board:trello write:board:trello read:organization:trello"
+trello_scopes: "offline_access read:me read:account read:board:trello write:board:trello read:organization:trello write:organization:trello read:member:trello read:member.inbox:trello write:member.inbox:trello read:member.planner:trello write:member.planner:trello"
+trello_consent_seconds: 600
 slack_mcp_url: "https://mcp.slack.com/mcp"
 slack_api_url: "https://slack.com/api"
 discord_api_url: "https://discord.com/api/v10"

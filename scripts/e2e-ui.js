@@ -262,11 +262,26 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
     await call("DELETE", `/api/mcp-gateway/api/services/${ghMcpService}`).catch(() => {});
   }
 
-  // External Integrations: verify 7 provider schemas, instance lifecycle without secret leakage, native MCP tools/list, gateway registration, and Intake binding creation.
+  // External Integrations: verify 8 provider schemas, instance lifecycle without secret leakage, native MCP tools/list, gateway registration, and Intake binding creation.
   assert.match(await text("/connectors.js"), /EXTERNAL_KINDS/, "connectors.js is missing external connector kinds: run just update-ui");
   assert.match(await text("/intake.js"), /INTEGRATION_EVENTS/, "intake.js is missing external connector triggers: run just update-ui");
   const intProviders = await call("GET", "/api/integrations/providers");
-  assert.deepEqual(intProviders.map((p) => p.kind).sort(), ["confluence", "discord", "jira", "linear", "slack", "telegram", "twitch"]);
+  assert.deepEqual(intProviders.map((p) => p.kind).sort(), ["confluence", "discord", "jira", "linear", "slack", "telegram", "trello", "twitch"]);
+  for (const kind of ["jira", "confluence", "linear", "trello"]) {
+    const provider = intProviders.find(p => p.kind === kind);
+    assert.equal(provider.mode, "proxy");
+    assert.ok(!(provider.config_fields || []).some(f => f.name === "mcp_url"));
+  }
+  const trello = intProviders.find(p => p.kind === "trello");
+  assert.deepEqual(trello.allowlist, []);
+  const cards = "e2e-trello-" + Date.now();
+  const createdCards = await call("POST", "/api/integrations/instances", JSON.stringify({ id: cards, kind: "trello", name: "E2E Trello", config: {} }));
+  try {
+    assert.equal(createdCards.intake_enabled, false);
+    await assert.rejects(() => call("GET", "/api/integrations/instances/" + cards + "/tools"), /missing Trello OAuth authorization/);
+  } finally {
+    await call("DELETE", "/api/integrations/instances/" + cards);
+  }
   const probeConnId = "e2e-tg-probe";
   await call("DELETE", `/api/integrations/instances/${probeConnId}`).catch(() => {});
   const createdConn = await call("POST", "/api/integrations/instances", JSON.stringify({
@@ -301,7 +316,7 @@ export async function pages({ call = api, tools = mcpTools, text = async (route)
     } finally {
       await call("DELETE", `/api/orchestrator/intake/bindings/${encodeURIComponent(slackBinding.id)}`).catch(() => {});
     }
-    log("integrations: 7 providers, secret isolation, native MCP gateway gating, and Intake binding lifecycle verified");
+    log("integrations: 8 providers, secret isolation, native MCP gateway gating, and Intake binding lifecycle verified");
   } finally {
     await call("DELETE", `/api/integrations/instances/${probeConnId}`).catch(() => {});
   }

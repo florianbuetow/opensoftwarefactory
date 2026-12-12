@@ -34,6 +34,7 @@ import (
 	"opensoftwarefactory/integrations/internal/providers/linear"
 	"opensoftwarefactory/integrations/internal/providers/slack"
 	"opensoftwarefactory/integrations/internal/providers/telegram"
+	"opensoftwarefactory/integrations/internal/providers/trello"
 	"opensoftwarefactory/integrations/internal/providers/twitch"
 	"opensoftwarefactory/integrations/internal/server"
 	"opensoftwarefactory/integrations/internal/store"
@@ -145,8 +146,10 @@ func run(log *slog.Logger) error {
 func registerProviders(cfg *config.Config, tc *transport.Client, oauthMgr *oauth.Manager) *providers.Registry {
 	pollSec := int(cfg.DefaultPollInterval / time.Second)
 	cooldownSec := int(cfg.DefaultCooldown / time.Second)
+	trelloProv := trello.New(tc, cfg)
 	twitchProv := twitch.New(tc, cfg.TwitchAPIURL, cfg.TwitchTokenURL, cfg.TwitchEventSubURL, cfg.MentionHandle, cooldownSec)
 	if oauthMgr != nil {
+		oauthMgr.RegisterRefresher(trelloProv.Kind(), trelloProv.Refresh)
 		oauthMgr.RegisterRefresher(twitchProv.Kind(), twitchProv.RefreshOAuth)
 	}
 	reg := providers.NewRegistry()
@@ -156,6 +159,7 @@ func registerProviders(cfg *config.Config, tc *transport.Client, oauthMgr *oauth
 	reg.Register(slack.New(tc, cfg.SlackAPIURL, cfg.SlackMCPURL, cfg.MentionHandle, cfg.SlackWebhookSkew))
 	reg.Register(discord.New(tc, cfg.DiscordAPIURL, cfg.DiscordGatewayURL, cfg.MentionHandle))
 	reg.Register(telegram.New(tc, cfg.TelegramAPIURL, cfg.MentionHandle, pollSec))
+	reg.Register(trelloProv)
 	reg.Register(twitchProv)
 	return reg
 }

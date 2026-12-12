@@ -1,4 +1,4 @@
-// Package confluence implements the Confluence connector via the shared mcp-atlassian proxy, CQL polling, and webhooks.
+// Package confluence implements the Confluence connector via official Atlassian MCP, CQL polling, and webhooks.
 package confluence
 
 import (
@@ -56,16 +56,17 @@ func (p *Provider) Metadata() domain.ProviderMetadata {
 		Kind:        p.Kind(),
 		DisplayName: "Confluence",
 		Mode:        "proxy",
-		Description: "Atlassian Confluence via shared mcp-atlassian proxy with CQL polling and webhooks",
+		Description: "Official Atlassian MCP for Confluence Cloud with CQL delta polling and webhooks",
 		EventTypes:  []string{eventPageCreated, eventPageUpdated, eventCommentCreated, eventMention},
-		Allowlist:   []string{"confluence_search", "confluence_get_page", "confluence_create_page", "confluence_update_page", "confluence_add_comment"},
-		Denylist:    []string{"confluence_delete_*"},
+		Allowlist:   []string{"getConfluenceContent", "createConfluenceContent", "updateConfluenceContent"},
+		Denylist:    []string{"deleteConfluenceContent", "deleteConfluenceComment", "deleteConfluenceSpace"},
 		ConfigFields: []domain.FieldSpec{
 			{Name: "site_url", Label: "Confluence site URL", Type: "url", Placeholder: "https://acme.atlassian.net", Tip: "Base Atlassian site URL hosting this Confluence instance", Required: true},
 			{Name: "space_key", Label: "Space key", Type: "text", Placeholder: "ENG", Tip: "Optional Confluence space key limiting polled pages and comments"},
 			{Name: "poll_interval_seconds", Label: "Poll interval", Type: "minutes", Placeholder: "5", Tip: "How often this connector queries CQL for changed Confluence content"},
 		},
 		SecretFields: []domain.FieldSpec{
+			{Name: "api_key", Label: "Atlassian service account API key", Type: "password", Tip: "Optional service account API key for official Atlassian MCP", Secret: true},
 			{Name: "email", Label: "Atlassian account email", Type: "text", Tip: "Email paired with an Atlassian API token for Basic auth", Secret: true},
 			{Name: "api_token", Label: "Atlassian API token", Type: "password", Tip: "Atlassian Cloud API token with Confluence read/write scopes", Secret: true},
 			{Name: "pat", Label: "Data Center PAT", Type: "password", Tip: "Optional Confluence Server/Data Center personal access token", Secret: true},
@@ -89,19 +90,17 @@ func (p *Provider) ValidateConfig(raw json.RawMessage, auth domain.AuthMaterial)
 	return json.Marshal(struct {
 		SiteURL             string `json:"site_url"`
 		SpaceKey            string `json:"space_key,omitempty"`
-		MCPURL              string `json:"mcp_url,omitempty"`
 		PollIntervalSeconds int    `json:"poll_interval_seconds"`
 	}{
 		SiteURL:             cfg.SiteURL,
 		SpaceKey:            cfg.ScopeKey,
-		MCPURL:              cfg.MCPURL,
 		PollIntervalSeconds: cfg.PollIntervalSeconds,
 	})
 }
 
-// MCPTarget directs mcp-gateway traffic to the shared mcp-atlassian server with Confluence headers.
+// MCPTarget directs mcp-gateway traffic to the configured official Atlassian endpoint.
 func (p *Provider) MCPTarget(ctx context.Context, raw json.RawMessage, auth domain.AuthProvider) (domain.MCPUpstream, error) {
-	cfg, err := decodeConfig(raw)
+	_, err := decodeConfig(raw)
 	if err != nil {
 		return domain.MCPUpstream{}, err
 	}
@@ -109,7 +108,7 @@ func (p *Provider) MCPTarget(ctx context.Context, raw json.RawMessage, auth doma
 	if err != nil {
 		return domain.MCPUpstream{}, err
 	}
-	return atlassian.BuildMCPUpstream(cfg, mat, p.atlassianMCPURL, providerKind)
+	return atlassian.BuildMCPUpstream(mat, p.atlassianMCPURL)
 }
 
 // TestConnection verifies /wiki/rest/api/user/current and probes upstream MCP tools/list.
@@ -132,7 +131,7 @@ func (p *Provider) TestConnection(ctx context.Context, raw json.RawMessage, auth
 	}, nil, &current, auth.Secrets()...); doErr != nil {
 		return domain.ProbeResult{OK: false, Detail: doErr.Error()}, doErr
 	}
-	upstream, err := atlassian.BuildMCPUpstream(cfg, auth, p.atlassianMCPURL, providerKind)
+	upstream, err := atlassian.BuildMCPUpstream(auth, p.atlassianMCPURL)
 	if err != nil {
 		return domain.ProbeResult{OK: false, Detail: err.Error()}, err
 	}
@@ -335,18 +334,20 @@ func (p *Provider) ParseWebhook(_ context.Context, inst *domain.Instance, auth d
 
 func decodeConfig(raw json.RawMessage) (atlassian.Config, error) {
 	var in struct {
-		SiteURL             string `json:"site_url"`
-		SpaceKey            string `json:"space_key"`
-		MCPURL              string `json:"mcp_url"`
-		PollIntervalSeconds int    `json:"poll_interval_seconds"`
+		MCPURL              *json.RawMessage `json:"mcp_url"`
+		SiteURL             string           `json:"site_url"`
+		SpaceKey            string           `json:"space_key"`
+		PollIntervalSeconds int              `json:"poll_interval_seconds"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return atlassian.Config{}, err
 	}
+	if in.MCPURL != nil {
+		return atlassian.Config{}, errors.New("mcp_url is service configuration and cannot be set per instance")
+	}
 	return atlassian.Config{
 		SiteURL:             strings.TrimRight(strings.TrimSpace(in.SiteURL), "/"),
 		ScopeKey:            strings.TrimSpace(in.SpaceKey),
-		MCPURL:              strings.TrimRight(strings.TrimSpace(in.MCPURL), "/"),
 		PollIntervalSeconds: in.PollIntervalSeconds,
 	}, nil
 }

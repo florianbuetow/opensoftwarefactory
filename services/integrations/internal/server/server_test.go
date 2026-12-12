@@ -210,10 +210,17 @@ func (f *fakeNativePoller) ParseWebhook(_ context.Context, inst *domain.Instance
 
 type fakeProxyStreamer struct {
 	upstreamURL string
+	kind        string
 	streamCalls int
 }
 
-func (f *fakeProxyStreamer) Kind() string { return "slack" }
+func (f *fakeProxyStreamer) Kind() string {
+	if f.kind != "" {
+		return f.kind
+	}
+	return "slack"
+}
+
 func (f *fakeProxyStreamer) Metadata() domain.ProviderMetadata {
 	return domain.ProviderMetadata{Kind: "slack", DisplayName: "Slack", Mode: "proxy", EventTypes: []string{"mention"}}
 }
@@ -260,7 +267,7 @@ func TestServerCRUDToolsWebhookAndPoll(t *testing.T) {
 		case "initialize":
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
 		case "tools/list":
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"slack_send","description":"send","inputSchema":{"type":"object"}}]}}`)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"discover"},{"name":"executeRead"},{"name":"slack_send","description":"send","inputSchema":{"type":"object"}}]}}`)
 		case "tools/call":
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"proxied-ok"}]}}`)
 		default:
@@ -283,8 +290,10 @@ func TestServerCRUDToolsWebhookAndPoll(t *testing.T) {
 		pollEvents: []*domain.NormalizedEvent{{EventID: "ev-p-1", Kind: "telegram", InstanceID: "tg-1", EventType: "message"}},
 	}
 	streamer := &fakeProxyStreamer{upstreamURL: upstreamSrv.URL}
+	jira := &fakeProxyStreamer{upstreamURL: upstreamSrv.URL, kind: "jira"}
 	reg.Register(prov)
 	reg.Register(streamer)
+	reg.Register(jira)
 
 	cfg := &config.Config{MaxBodyBytes: 1 << 20, MaxMCPBodyBytes: 1 << 20, MaxWebhookBodyBytes: 1 << 20, SyncLookback: 10 * time.Minute, DefaultPollInterval: time.Minute, ReconnectBase: 5 * time.Millisecond, ReconnectMax: 10 * time.Millisecond}
 	oauthMgr := oauth.NewManager(secrets, SecretName, time.Minute)
@@ -375,6 +384,18 @@ func TestServerCRUDToolsWebhookAndPoll(t *testing.T) {
 	}
 	if rec = req(h, http.MethodPost, "/api/instances/sl-1/mcp", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), "slack_send") {
 		t.Fatalf("slack mcp=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec = req(h, http.MethodPost, "/api/instances", `{"id":"ji-1","kind":"jira","name":"Jira","config":{},"secrets":{"bot_token":"jira-secret"}}`); rec.Code != 201 {
+		t.Fatalf("create jira=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec = req(h, http.MethodGet, "/api/instances/ji-1/tools", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "slack_send") || strings.Contains(rec.Body.String(), "discover") || strings.Contains(rec.Body.String(), "executeRead") {
+		t.Fatalf("jira tools=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec = req(h, http.MethodPost, "/api/instances/ji-1/tools/call", `{"name":"discover","arguments":{}}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("jira direct dispatcher=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec = req(h, http.MethodPost, "/api/instances/ji-1/mcp", `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"executeWrite","arguments":{}}}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32601`) {
+		t.Fatalf("jira raw dispatcher=%d %s", rec.Code, rec.Body.String())
 	}
 	if rec = req(h, http.MethodPost, "/api/instances/sl-1/sync", ""); rec.Code != 409 {
 		t.Fatalf("sync non-poller expected 409, got %d", rec.Code)

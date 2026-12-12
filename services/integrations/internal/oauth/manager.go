@@ -27,7 +27,6 @@ type Manager struct {
 	secretName SecretNameFunc
 	refreshers map[string]RefreshFunc
 	labels     map[string]map[string]string
-	cached     map[string]domain.AuthMaterial
 	group      singleflight.Group
 	skew       time.Duration
 	mu         sync.RWMutex
@@ -42,7 +41,6 @@ func NewManager(secrets domain.SecretStore, secretName SecretNameFunc, skew time
 		now:        time.Now,
 		refreshers: map[string]RefreshFunc{},
 		labels:     map[string]map[string]string{},
-		cached:     map[string]domain.AuthMaterial{},
 	}
 }
 
@@ -58,13 +56,6 @@ func (m *Manager) SetSecretLabels(instanceID string, labels map[string]string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.labels[instanceID] = maps.Clone(labels)
-}
-
-// Invalidate drops any ephemeral refreshed token copy for an instance.
-func (m *Manager) Invalidate(instanceID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.cached, instanceID)
 }
 
 // Provider returns an AuthProvider bound to one connector instance.
@@ -89,12 +80,7 @@ func (p *instanceAuthProvider) Material(ctx context.Context) (domain.AuthMateria
 func (m *Manager) resolve(ctx context.Context, inst *domain.Instance, force bool) (domain.AuthMaterial, error) {
 	m.mu.RLock()
 	fn := m.refreshers[inst.Kind]
-	cached := maps.Clone(m.cached[inst.ID])
 	m.mu.RUnlock()
-
-	if !force && len(cached) > 0 && (fn == nil || !m.needsRefresh(cached)) {
-		return cached, nil
-	}
 
 	raw, err := m.secrets.Secret(ctx, m.secretName(inst.ID))
 	if err != nil {
@@ -102,9 +88,6 @@ func (m *Manager) resolve(ctx context.Context, inst *domain.Instance, force bool
 	}
 	mat := domain.AuthMaterial(raw)
 	if fn == nil || (!force && !m.needsRefresh(mat)) {
-		m.mu.Lock()
-		m.cached[inst.ID] = maps.Clone(mat)
-		m.mu.Unlock()
 		return maps.Clone(mat), nil
 	}
 
@@ -134,9 +117,6 @@ func (m *Manager) resolve(ctx context.Context, inst *domain.Instance, force bool
 		if applyErr := m.secrets.ApplySecret(ctx, m.secretName(inst.ID), lbls, map[string]string(updated)); applyErr != nil {
 			return nil, fmt.Errorf("persisting refreshed credentials: %w", applyErr)
 		}
-		m.mu.Lock()
-		m.cached[inst.ID] = maps.Clone(updated)
-		m.mu.Unlock()
 		return updated, nil
 	})
 	if err != nil {

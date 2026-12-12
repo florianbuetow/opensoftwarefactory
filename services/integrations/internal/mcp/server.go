@@ -75,9 +75,9 @@ func ServeNativeHTTP(
 		w.WriteHeader(http.StatusAccepted)
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
-	case "tools/list":
+	case toolsListMethod:
 		writeRPCResult(w, req.ID, map[string]any{"tools": provider.Tools()})
-	case "tools/call":
+	case toolsCallMethod:
 		var params struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`

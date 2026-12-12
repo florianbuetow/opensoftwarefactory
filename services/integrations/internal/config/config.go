@@ -15,6 +15,7 @@ import (
 )
 
 type rawConfig struct {
+	TrelloConsentSeconds            *int    `yaml:"trello_consent_seconds"`
 	ListenAddr                      *string `yaml:"listen_addr"`
 	BlobstoreURL                    *string `yaml:"blobstore_url"`
 	NATSURL                         *string `yaml:"nats_url"`
@@ -25,6 +26,13 @@ type rawConfig struct {
 	LinearMCPURL                    *string `yaml:"linear_mcp_url"`
 	LinearAPIURL                    *string `yaml:"linear_api_url"`
 	AtlassianMCPURL                 *string `yaml:"atlassian_mcp_url"`
+	TrelloMCPURL                    *string `yaml:"trello_mcp_url"`
+	TrelloRegistrationURL           *string `yaml:"trello_registration_url"`
+	TrelloAuthorizeURL              *string `yaml:"trello_authorize_url"`
+	TrelloTokenURL                  *string `yaml:"trello_token_url"`
+	TrelloRedirectURL               *string `yaml:"trello_redirect_url"`
+	TrelloScopes                    *string `yaml:"trello_scopes"`
+	TrelloPublicClientScopes        *string `yaml:"trello_public_client_scopes"`
 	SlackMCPURL                     *string `yaml:"slack_mcp_url"`
 	SlackAPIURL                     *string `yaml:"slack_api_url"`
 	DiscordAPIURL                   *string `yaml:"discord_api_url"`
@@ -67,6 +75,13 @@ type Config struct {
 	LinearMCPURL             string
 	LinearAPIURL             string
 	AtlassianMCPURL          string
+	TrelloMCPURL             string
+	TrelloRegistrationURL    string
+	TrelloAuthorizeURL       string
+	TrelloTokenURL           string
+	TrelloRedirectURL        string
+	TrelloScopes             string
+	TrelloPublicClientScopes string
 	SlackMCPURL              string
 	SlackAPIURL              string
 	DiscordAPIURL            string
@@ -76,6 +91,7 @@ type Config struct {
 	TwitchTokenURL           string
 	TwitchEventSubURL        string
 	MentionHandle            string
+	TrelloConsent            time.Duration
 	APITimeout               time.Duration
 	MaxBodyBytes             int64
 	MaxResponseBytes         int64
@@ -136,6 +152,13 @@ func (r *rawConfig) resolve() (Config, error) {
 		{&cfg.LinearMCPURL, r.LinearMCPURL, "linear_mcp_url"},
 		{&cfg.LinearAPIURL, r.LinearAPIURL, "linear_api_url"},
 		{&cfg.AtlassianMCPURL, r.AtlassianMCPURL, "atlassian_mcp_url"},
+		{&cfg.TrelloMCPURL, r.TrelloMCPURL, "trello_mcp_url"},
+		{&cfg.TrelloRegistrationURL, r.TrelloRegistrationURL, "trello_registration_url"},
+		{&cfg.TrelloAuthorizeURL, r.TrelloAuthorizeURL, "trello_authorize_url"},
+		{&cfg.TrelloTokenURL, r.TrelloTokenURL, "trello_token_url"},
+		{&cfg.TrelloRedirectURL, r.TrelloRedirectURL, "trello_redirect_url"},
+		{&cfg.TrelloScopes, r.TrelloScopes, "trello_scopes"},
+		{&cfg.TrelloPublicClientScopes, r.TrelloPublicClientScopes, "trello_public_client_scopes"},
 		{&cfg.SlackMCPURL, r.SlackMCPURL, "slack_mcp_url"},
 		{&cfg.SlackAPIURL, r.SlackAPIURL, "slack_api_url"},
 		{&cfg.DiscordAPIURL, r.DiscordAPIURL, "discord_api_url"},
@@ -159,6 +182,11 @@ func (r *rawConfig) resolve() (Config, error) {
 		{cfg.LinearMCPURL, "linear_mcp_url"},
 		{cfg.LinearAPIURL, "linear_api_url"},
 		{cfg.AtlassianMCPURL, "atlassian_mcp_url"},
+		{cfg.TrelloMCPURL, "trello_mcp_url"},
+		{cfg.TrelloRegistrationURL, "trello_registration_url"},
+		{cfg.TrelloAuthorizeURL, "trello_authorize_url"},
+		{cfg.TrelloTokenURL, "trello_token_url"},
+		{cfg.TrelloRedirectURL, "trello_redirect_url"},
 		{cfg.SlackMCPURL, "slack_mcp_url"},
 		{cfg.SlackAPIURL, "slack_api_url"},
 		{cfg.DiscordAPIURL, "discord_api_url"},
@@ -186,6 +214,7 @@ func (r *rawConfig) resolve() (Config, error) {
 		val    *int
 		key    string
 	}{
+		{&cfg.TrelloConsent, r.TrelloConsentSeconds, "trello_consent_seconds"},
 		{&cfg.APITimeout, r.APITimeoutSeconds, "api_timeout_seconds"},
 		{&cfg.DefaultPollInterval, r.DefaultPollIntervalSeconds, "default_poll_interval_seconds"},
 		{&cfg.SyncLookback, r.SyncLookbackSeconds, "sync_lookback_seconds"},

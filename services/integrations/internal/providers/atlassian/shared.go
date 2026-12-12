@@ -18,7 +18,6 @@ import (
 type Config struct {
 	SiteURL             string `json:"site_url"`
 	ScopeKey            string `json:"scope_key,omitempty"`
-	MCPURL              string `json:"mcp_url,omitempty"`
 	PollIntervalSeconds int    `json:"poll_interval_seconds"`
 }
 
@@ -33,11 +32,8 @@ func Validate(raw json.RawMessage, auth domain.AuthMaterial, defaultPollSeconds 
 	if _, err := transport.ValidateHTTPURL(siteURL); err != nil {
 		return Config{}, errors.New("site_url must be a valid http or https URL")
 	}
-	mcpRaw, _ := in["mcp_url"].(string)
-	if strings.TrimSpace(mcpRaw) != "" {
-		if _, err := transport.ValidateHTTPURL(mcpRaw); err != nil {
-			return Config{}, errors.New("mcp_url must be a valid http or https URL")
-		}
+	if _, configured := in["mcp_url"]; configured {
+		return Config{}, errors.New("mcp_url is service configuration and cannot be set per instance")
 	}
 	pollSec := defaultPollSeconds
 	if v, ok := in["poll_interval_seconds"].(float64); ok && int(v) > 0 {
@@ -50,6 +46,9 @@ func Validate(raw json.RawMessage, auth domain.AuthMaterial, defaultPollSeconds 
 	if _, err := AuthHeader(auth); err != nil {
 		return Config{}, err
 	}
+	if _, err := MCPAuthHeader(auth); err != nil {
+		return Config{}, err
+	}
 	scope := strings.TrimSpace(rawScope)
 	if scope == "" && scopeField != "" {
 		if s, ok := in[scopeField].(string); ok {
@@ -59,50 +58,47 @@ func Validate(raw json.RawMessage, auth domain.AuthMaterial, defaultPollSeconds 
 	return Config{
 		SiteURL:             siteURL,
 		ScopeKey:            scope,
-		MCPURL:              strings.TrimRight(strings.TrimSpace(mcpRaw), "/"),
 		PollIntervalSeconds: pollSec,
 	}, nil
 }
 
-// AuthHeader returns the HTTP Authorization header value for Atlassian REST and MCP requests.
+// AuthHeader returns the HTTP Authorization header for REST polling.
 func AuthHeader(auth domain.AuthMaterial) (string, error) {
-	email := strings.TrimSpace(auth["email"])
-	token := strings.TrimSpace(auth["api_token"])
-	pat := strings.TrimSpace(auth["pat"])
-	if pat != "" {
+	if pat := strings.TrimSpace(auth["pat"]); pat != "" {
 		return "Bearer " + pat, nil
 	}
-	if email == "" || token == "" {
-		return "", errors.New("email and api_token (or pat) secrets are required")
-	}
-	creds := base64.StdEncoding.EncodeToString([]byte(email + ":" + token))
-	return "Basic " + creds, nil
+	return basicAuth(auth)
 }
 
-// BuildMCPUpstream constructs the MCPUpstream targeting the shared mcp-atlassian server with per-instance headers.
-func BuildMCPUpstream(cfg Config, auth domain.AuthMaterial, fallbackMCPURL, product string) (domain.MCPUpstream, error) {
-	url, err := shared.ResolveHTTPURL(cfg.MCPURL, fallbackMCPURL)
+func basicAuth(auth domain.AuthMaterial) (string, error) {
+	email, token := strings.TrimSpace(auth["email"]), strings.TrimSpace(auth["api_token"])
+	if email == "" || token == "" {
+		return "", errors.New("missing Atlassian email or api_token for Basic authentication")
+	}
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token)), nil
+}
+
+// MCPAuthHeader returns an authentication header accepted by Atlassian's official MCP server.
+func MCPAuthHeader(auth domain.AuthMaterial) (string, error) {
+	if key := strings.TrimSpace(auth["api_key"]); key != "" {
+		return "Bearer " + key, nil
+	}
+	return basicAuth(auth)
+}
+
+// BuildMCPUpstream constructs an authenticated connection to the configured official endpoint.
+func BuildMCPUpstream(auth domain.AuthMaterial, configuredMCPURL string) (domain.MCPUpstream, error) {
+	url, err := shared.ResolveHTTPURL("", configuredMCPURL)
 	if err != nil {
 		return domain.MCPUpstream{}, err
 	}
-	header, err := AuthHeader(auth)
+	header, err := MCPAuthHeader(auth)
 	if err != nil {
 		return domain.MCPUpstream{}, err
-	}
-	headers := map[string]string{
-		"Authorization":        header,
-		"X-Atlassian-Site-Url": cfg.SiteURL,
-		"X-Atlassian-Product":  product,
-	}
-	switch product {
-	case "jira":
-		headers["X-Atlassian-Jira-Url"] = cfg.SiteURL
-	case "confluence":
-		headers["X-Atlassian-Confluence-Url"] = strings.TrimRight(cfg.SiteURL, "/") + "/wiki"
 	}
 	return domain.MCPUpstream{
 		URL:     url,
-		Headers: headers,
+		Headers: map[string]string{"Authorization": header},
 		Secrets: auth.Secrets(),
 	}, nil
 }

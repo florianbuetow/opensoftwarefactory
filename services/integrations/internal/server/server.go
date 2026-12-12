@@ -33,6 +33,8 @@ const (
 	creatorName    = "integrations"
 )
 
+func officialAtlassianKind(kind string) bool { return kind == "jira" || kind == "confluence" }
+
 // Server serves provider metadata, instance CRUD, MCP endpoints, webhooks, and ingestion loops.
 type Server struct {
 	cfg         *config.Config
@@ -112,6 +114,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /readyz", s.readyz)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
+	mux.HandleFunc("POST /api/instances/{id}/authorize", s.trelloConsent)
+	mux.HandleFunc("GET /api/trello/callback", trelloCallback)
+	mux.HandleFunc("POST /api/trello/callback", s.trelloConsent)
 	mux.HandleFunc("GET /api/instances", s.listInstances)
 	mux.HandleFunc("POST /api/instances", s.createInstance)
 	mux.HandleFunc("GET /api/instances/{id}", s.getInstance)
@@ -272,6 +277,14 @@ func (s *Server) putInstance(w http.ResponseWriter, r *http.Request) {
 	s.saveInstance(w, r, id, req, false)
 }
 
+func connectorLabels(kind, id string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/part-of":   "opensoftwarefactory",
+		"opensoftwarefactory/kind":    kind,
+		"opensoftwarefactory/conn-id": id,
+	}
+}
+
 func (s *Server) saveInstance(w http.ResponseWriter, r *http.Request, id string, req *upsertRequest, create bool) {
 	prov, ok := s.registry.Get(strings.TrimSpace(req.Kind))
 	if !ok {
@@ -341,17 +354,19 @@ func (s *Server) saveInstance(w http.ResponseWriter, r *http.Request, id string,
 		intakeEnabled = *req.IntakeEnabled
 	}
 
-	secretLabels := map[string]string{
-		"app.kubernetes.io/part-of":   "opensoftwarefactory",
-		"opensoftwarefactory/kind":    prov.Kind(),
-		"opensoftwarefactory/conn-id": id,
+	if prov.Kind() == "trello" {
+		if len(req.Secrets) > 0 || intakeEnabled && req.IntakeEnabled != nil {
+			http.Error(w, "Trello uses OAuth and does not provide Intake", http.StatusUnprocessableEntity)
+			return
+		}
+		intakeEnabled = false
 	}
+	secretLabels := connectorLabels(prov.Kind(), id)
 	if applyErr := s.secrets.ApplySecret(r.Context(), SecretName(id), secretLabels, map[string]string(mergedSecrets)); applyErr != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("saving connector credentials: %v", applyErr)})
 		return
 	}
 	s.oauth.SetSecretLabels(id, secretLabels)
-	s.oauth.Invalidate(id)
 
 	inst := domain.Instance{
 		ID:            id,
@@ -405,7 +420,6 @@ func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stopStream(id)
-	s.oauth.Invalidate(id)
 
 	if err := s.blobs.Delete(r.Context(), instanceObject(id)); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
@@ -520,6 +534,9 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": probeErr.Error()})
 			return
 		}
+		if officialAtlassianKind(inst.Kind) {
+			tools = mcp.RemoveDeferredDispatchTools(tools)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "proxy", "tools": tools})
 		return
 	}
@@ -560,6 +577,10 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if proxyTarget, isProxy := prov.(domain.MCPProxyTarget); isProxy {
+		if officialAtlassianKind(inst.Kind) && mcp.IsDeferredDispatchTool(req.Name) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "generic Atlassian dispatch tools are not grantable"})
+			return
+		}
 		upstream, upErr := proxyTarget.MCPTarget(r.Context(), inst.Config, s.oauth.Provider(&inst))
 		if upErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": upErr.Error()})
@@ -610,7 +631,11 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": upErr.Error()})
 			return
 		}
-		mcp.ProxyHTTP(w, r, s.tc.HTTPClient(), upstream, s.maxMCPBodyBytes())
+		if officialAtlassianKind(inst.Kind) {
+			mcp.ProxyHTTPWithoutDeferredDispatchers(w, r, s.tc.HTTPClient(), upstream, s.maxMCPBodyBytes())
+		} else {
+			mcp.ProxyHTTP(w, r, s.tc.HTTPClient(), upstream, s.maxMCPBodyBytes())
+		}
 		return
 	}
 	if native, isNative := prov.(domain.NativeToolProvider); isNative {

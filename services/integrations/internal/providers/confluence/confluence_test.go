@@ -30,7 +30,7 @@ func TestConfluenceProviderPollMCPAndWebhook(t *testing.T) {
 		case "/wiki/rest/api/content/search":
 			_, _ = io.WriteString(w, `{"results":[{"id":"42","type":"page","title":"Runbook","space":{"key":"ENG"},"version":{"number":1,"when":"2026-12-03T10:02:00Z","by":{"accountId":"u1","displayName":"Alice"}},"body":{"storage":{"value":"Updated doc"}},"_links":{"webui":"/spaces/ENG/pages/42"}}]}`)
 		case "/mcp":
-			if r.Header.Get("X-Atlassian-Product") != providerKind {
+			if r.Header.Get("Authorization") != "Basic Ym90QGFjbWUuaW86dG9rLTE=" || r.Header.Get("X-Atlassian-Product") != "" || r.Header.Get("X-Atlassian-Confluence-Url") != "" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -42,15 +42,16 @@ func TestConfluenceProviderPollMCPAndWebhook(t *testing.T) {
 			case "initialize":
 				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
 			case "tools/list":
-				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"confluence_search","description":"search","inputSchema":{"type":"object"}}]}}`)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"getConfluenceContent","description":"search","inputSchema":{"type":"object"}}]}}`)
 			}
 		}
 	}))
 	t.Cleanup(srv.Close)
 
 	p := New(transport.NewClient(srv.Client(), 5*time.Second, 1<<20), srv.URL+"/mcp", "@factory", 60)
-	if p.Metadata().Kind != "confluence" {
-		t.Fatalf("unexpected kind")
+	meta := p.Metadata()
+	if meta.Kind != "confluence" || meta.Allowlist[0] != "getConfluenceContent" || meta.Denylist[0] != "deleteConfluenceContent" {
+		t.Fatalf("unexpected metadata: %+v", meta)
 	}
 	cfgRaw, err := p.ValidateConfig(json.RawMessage(`{"site_url":"`+srv.URL+`","space_key":"ENG"}`), domain.AuthMaterial{"email": "bot@acme.io", "api_token": "tok-1"})
 	if err != nil {
@@ -70,11 +71,17 @@ func TestConfluenceProviderPollMCPAndWebhook(t *testing.T) {
 		t.Fatalf("ParseWebhook=%+v err=%v", whEvents, err)
 	}
 	up, err := p.MCPTarget(t.Context(), cfgRaw, staticAuth{"email": "bot@acme.io", "api_token": "tok-1"})
-	if err != nil || up.Headers["X-Atlassian-Product"] != "confluence" || up.Headers["X-Atlassian-Confluence-Url"] == "" {
+	if err != nil || up.Headers["Authorization"] != "Basic Ym90QGFjbWUuaW86dG9rLTE=" || len(up.Headers) != 1 {
 		t.Fatalf("MCPTarget=%+v err=%v", up, err)
 	}
-	if _, err := p.ValidateConfig(json.RawMessage(`{"site_url":"ftp://bad"}`), domain.AuthMaterial{"pat": "x"}); err == nil {
+	if _, err := p.ValidateConfig(json.RawMessage(`{"site_url":"ftp://bad"}`), domain.AuthMaterial{"email": "a", "api_token": "p"}); err == nil {
 		t.Fatal("expected invalid site_url error")
+	}
+	if _, err := p.ValidateConfig(json.RawMessage(`{"site_url":"https://a.atlassian.net","mcp_url":"https://other/mcp"}`), domain.AuthMaterial{"email": "a", "api_token": "p"}); err == nil {
+		t.Fatal("expected per-instance mcp_url error")
+	}
+	if _, err := p.MCPTarget(t.Context(), json.RawMessage(`{"site_url":"https://a.atlassian.net","mcp_url":"https://other/mcp"}`), staticAuth{"api_key": "key"}); err == nil {
+		t.Fatal("expected stored mcp_url override error")
 	}
 	if evs, whErr := p.ParseWebhook(t.Context(), inst, domain.AuthMaterial{}, map[string]string{}, []byte(`{"event":"page_created","page":{"id":"100","title":"Spec","spaceKey":"OTHER","body":"x"}}`)); whErr != nil || len(evs) != 0 {
 		t.Fatalf("expected OTHER space filtered out, got %+v err=%v", evs, whErr)

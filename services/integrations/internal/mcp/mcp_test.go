@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -195,5 +196,44 @@ func TestProxyAndNativeMCP(t *testing.T) {
 	ProxyHTTP(redirRec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`)), redirSrv.Client(), domain.MCPUpstream{URL: redirSrv.URL}, 1<<20)
 	if redirRec.Code != 502 {
 		t.Fatalf("ProxyHTTP redirect=%d", redirRec.Code)
+	}
+}
+
+func TestAtlassianDeferredDispatchersAreHiddenAndRefused(t *testing.T) {
+	t.Parallel()
+	called := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"nextCursor":"page2","tools":[{"name":"discover"},{"name":"executeRead"},{"name":"getJiraIssue","annotations":{"readOnlyHint":true}}]}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	list := httptest.NewRecorder()
+	ProxyHTTPWithoutDeferredDispatchers(list, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0", "id":1, "method": "tools/list"}`)), upstream.Client(), domain.MCPUpstream{URL: upstream.URL}, 1024)
+	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), `"discover"`) || strings.Contains(list.Body.String(), `"executeRead"`) || !strings.Contains(list.Body.String(), `"getJiraIssue"`) {
+		t.Fatalf("filtered list = %d %s", list.Code, list.Body.String())
+	}
+
+	if !strings.Contains(list.Body.String(), "page2") || !strings.Contains(list.Body.String(), "readOnlyHint") {
+		t.Fatal("proxy dropped pagination or annotations")
+	}
+	for _, name := range []string{"discover", "executeRead", "executeWrite", "executeDestructive"} {
+		before := called
+		response := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":%q,"arguments":{}}}`, name)
+		ProxyHTTPWithoutDeferredDispatchers(response, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)), upstream.Client(), domain.MCPUpstream{URL: upstream.URL}, 1024)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"code":-32601`) || called != before {
+			t.Fatalf("%s bypass = %d %s, calls %d -> %d", name, response.Code, response.Body.String(), before, called)
+		}
+	}
+
+	tools := RemoveDeferredDispatchTools([]domain.ToolSpec{{Name: "discover"}, {Name: "getJiraIssue"}, {Name: "executeWrite"}})
+	if len(tools) != 1 || tools[0].Name != "getJiraIssue" {
+		t.Fatalf("filtered tools = %+v", tools)
+	}
+	sse, err := filterToolsListResponse("text/event-stream", strings.NewReader("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"discover\"},{\"name\":\"getJiraIssue\"}]}}\n\n"))
+	if err != nil || strings.Contains(string(sse), `"discover"`) || !strings.Contains(string(sse), `"getJiraIssue"`) || !strings.HasPrefix(string(sse), "event: message\n") {
+		t.Fatalf("filtered SSE = %q, %v", sse, err)
 	}
 }

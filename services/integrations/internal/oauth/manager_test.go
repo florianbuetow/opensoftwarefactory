@@ -94,16 +94,19 @@ func TestSingleflightRefreshAndPersist(t *testing.T) {
 		t.Fatalf("expected ForceRefresh to trigger 2nd refresh, got %d", calls.Load())
 	}
 
-	// Non-refreshable static token cached path & Invalidate + missing secret error.
+	// Always read the current Secret, including changes made outside this process.
 	mgr.SetSecretLabels("twitch-1", map[string]string{"env": "test"})
-	mgr.Invalidate("twitch-1")
 	if _, err := mgr.ForceRefresh(t.Context(), inst); err != nil {
-		t.Fatalf("refresh after invalidate err=%v", err)
+		t.Fatalf("refresh after label change err=%v", err)
 	}
 	staticInst := &domain.Instance{ID: "static-1", Kind: "linear"}
 	secrets.data["sec-static-1"] = map[string]string{"api_key": "lin-1"}
 	if mat, err := mgr.Provider(staticInst).Material(t.Context()); err != nil || mat["api_key"] != "lin-1" {
 		t.Fatalf("static Material=%v err=%v", mat, err)
+	}
+	secrets.data["sec-static-1"]["api_key"] = "rotated"
+	if mat, err := mgr.Provider(staticInst).Material(t.Context()); err != nil || mat["api_key"] != "rotated" {
+		t.Fatal("stale authorization")
 	}
 	if _, err := mgr.Provider(&domain.Instance{ID: "missing", Kind: "linear"}).Material(t.Context()); err == nil {
 		t.Fatal("expected missing secret error")

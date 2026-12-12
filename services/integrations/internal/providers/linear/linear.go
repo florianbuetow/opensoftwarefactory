@@ -23,7 +23,6 @@ type Config struct {
 	Workspace           string `json:"workspace"`
 	TeamKey             string `json:"team_key,omitempty"`
 	APIURL              string `json:"api_url,omitempty"`
-	MCPURL              string `json:"mcp_url,omitempty"`
 	PollIntervalSeconds int    `json:"poll_interval_seconds"`
 }
 
@@ -63,9 +62,9 @@ func (p *Provider) Metadata() domain.ProviderMetadata {
 		Kind:        p.Kind(),
 		DisplayName: "Linear",
 		Mode:        "proxy",
-		Description: "Upstream Linear MCP server with GraphQL delta polling and webhook intake",
+		Description: "Official Linear MCP server with GraphQL delta polling and webhook intake",
 		EventTypes:  []string{eventIssueCreated, eventIssueUpdated, eventCommentCreated, eventMention},
-		Allowlist:   []string{"list_issues", "get_issue", "list_comments", "create_comment", "create_issue", "update_issue", "search_documentation"},
+		Allowlist:   []string{"list_issues", "get_issue", "list_comments", "save_comment", "save_issue", "search_documentation"},
 		Denylist:    []string{"delete_*"},
 		ConfigFields: []domain.FieldSpec{
 			{Name: "workspace", Label: "Workspace", Type: "text", Placeholder: "eng-workspace", Tip: "Linear workspace slug shown in issue URLs", Required: true},
@@ -106,18 +105,17 @@ func (p *Provider) ValidateConfig(raw json.RawMessage, auth domain.AuthMaterial)
 		}
 		cfg.APIURL = u
 	}
-	if strings.TrimSpace(cfg.MCPURL) != "" {
-		u, err := shared.ResolveHTTPURL(cfg.MCPURL, p.defaultMCPURL)
-		if err != nil {
-			return nil, fmt.Errorf("mcp_url: %w", err)
-		}
-		cfg.MCPURL = u
+	if err := rejectMCPOverride(raw); err != nil {
+		return nil, err
 	}
 	return json.Marshal(cfg)
 }
 
 // MCPTarget returns the upstream Linear streamable-http MCP endpoint and Bearer authorization header.
 func (p *Provider) MCPTarget(_ context.Context, raw json.RawMessage, auth domain.AuthProvider) (domain.MCPUpstream, error) {
+	if err := rejectMCPOverride(raw); err != nil {
+		return domain.MCPUpstream{}, err
+	}
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return domain.MCPUpstream{}, err
@@ -130,7 +128,7 @@ func (p *Provider) MCPTarget(_ context.Context, raw json.RawMessage, auth domain
 	if token == "" {
 		return domain.MCPUpstream{}, errors.New("api_key secret is missing")
 	}
-	url, err := shared.ResolveHTTPURL(cfg.MCPURL, p.defaultMCPURL)
+	url, err := shared.ResolveHTTPURL("", p.defaultMCPURL)
 	if err != nil {
 		return domain.MCPUpstream{}, err
 	}
@@ -143,6 +141,9 @@ func (p *Provider) MCPTarget(_ context.Context, raw json.RawMessage, auth domain
 
 // TestConnection verifies Linear GraphQL viewer auth and probes upstream MCP tools/list.
 func (p *Provider) TestConnection(ctx context.Context, raw json.RawMessage, auth domain.AuthMaterial) (domain.ProbeResult, error) {
+	if err := rejectMCPOverride(raw); err != nil {
+		return domain.ProbeResult{}, err
+	}
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return domain.ProbeResult{}, err
@@ -162,7 +163,7 @@ func (p *Provider) TestConnection(ctx context.Context, raw json.RawMessage, auth
 	if doErr := p.tc.DoGraphQL(ctx, apiURL, authHeaders(token), `query { viewer { id name email } }`, nil, &viewerResp, auth.Secrets()...); doErr != nil {
 		return domain.ProbeResult{OK: false, Detail: doErr.Error()}, doErr
 	}
-	mcpURL, err := shared.ResolveHTTPURL(cfg.MCPURL, p.defaultMCPURL)
+	mcpURL, err := shared.ResolveHTTPURL("", p.defaultMCPURL)
 	if err != nil {
 		return domain.ProbeResult{OK: false, Detail: err.Error()}, err
 	}
@@ -177,6 +178,17 @@ func (p *Provider) TestConnection(ctx context.Context, raw json.RawMessage, auth
 		Identity: viewerResp.Viewer.Name,
 		Detail:   fmt.Sprintf("Authenticated as %s (%d MCP tools)", viewerResp.Viewer.Name, len(tools)),
 	}, nil
+}
+
+func rejectMCPOverride(raw json.RawMessage) error {
+	var configured map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &configured); err != nil {
+		return errors.New("config must be valid JSON")
+	}
+	if _, overridden := configured["mcp_url"]; overridden {
+		return errors.New("mcp_url is service configuration and cannot be set per instance")
+	}
+	return nil
 }
 
 // Poll queries Linear GraphQL for updated issues since cursor and emits normalized events.

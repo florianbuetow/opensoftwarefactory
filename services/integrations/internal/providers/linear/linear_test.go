@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,13 +57,13 @@ func TestLinearProviderLifecyclePollAndWebhook(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	p := New(transport.NewClient(srv.Client(), 5*time.Second, 1<<20), srv.URL+"/graphql", srv.URL+"/mcp", "@factory", 60)
-	if meta := p.Metadata(); meta.Kind != "linear" || len(meta.Allowlist) == 0 {
+	if meta := p.Metadata(); meta.Kind != "linear" || !slices.Contains(meta.Allowlist, "save_issue") || !slices.Contains(meta.Allowlist, "save_comment") {
 		t.Fatalf("unexpected metadata: %+v", meta)
 	}
 	if _, err := p.ValidateConfig(json.RawMessage(`{"workspace":"acme"}`), domain.AuthMaterial{}); err == nil {
 		t.Fatal("expected missing api_key error")
 	}
-	cfgRaw, err := p.ValidateConfig(json.RawMessage(`{"workspace":"acme","team_key":"ENG","api_url":"`+srv.URL+`/graphql","mcp_url":"`+srv.URL+`/mcp"}`), domain.AuthMaterial{"api_key": "lin_api_secret"})
+	cfgRaw, err := p.ValidateConfig(json.RawMessage(`{"workspace":"acme","team_key":"ENG","api_url":"`+srv.URL+`/graphql"}`), domain.AuthMaterial{"api_key": "lin_api_secret"})
 	if err != nil {
 		t.Fatalf("ValidateConfig err=%v", err)
 	}
@@ -71,7 +72,7 @@ func TestLinearProviderLifecyclePollAndWebhook(t *testing.T) {
 		t.Fatalf("TestConnection probe=%+v err=%v", probe, err)
 	}
 	up, err := p.MCPTarget(t.Context(), cfgRaw, staticAuth{"api_key": "lin_api_secret"})
-	if err != nil || up.Headers["Authorization"] != "Bearer lin_api_secret" {
+	if err != nil || up.URL != srv.URL+"/mcp" || up.Headers["Authorization"] != "Bearer lin_api_secret" {
 		t.Fatalf("MCPTarget up=%+v err=%v", up, err)
 	}
 
@@ -96,9 +97,12 @@ func TestLinearProviderLifecyclePollAndWebhook(t *testing.T) {
 	if err != nil || len(whEvents) != 1 || whEvents[0].EventType != "mention" || whEvents[0].Target.ItemID != "ENG-9" {
 		t.Fatalf("ParseWebhook=%+v err=%v", whEvents, err)
 	}
-	for _, raw := range []string{`{}`, `{"workspace":"a","api_url":"ftp://bad"}`, `{"workspace":"a","mcp_url":"ftp://bad"}`} {
+	for _, raw := range []string{`{}`, `{"workspace":"a","api_url":"ftp://bad"}`, `{"workspace":"a","mcp_url":"https://other/mcp"}`} {
 		if _, err := p.ValidateConfig(json.RawMessage(raw), domain.AuthMaterial{"api_key": "k"}); err == nil {
 			t.Fatalf("expected error for %s", raw)
 		}
+	}
+	if _, err := p.MCPTarget(t.Context(), json.RawMessage(`{"workspace":"a","mcp_url":"https://other/mcp"}`), staticAuth{"api_key": "k"}); err == nil {
+		t.Fatal("expected stored mcp_url override error")
 	}
 }

@@ -1,6 +1,22 @@
 {
   "workflows": [
     {
+      "name": "test/connector-list",
+      "version": 2,
+      "description": "Read-only connector discovery check.",
+      "steps": [
+        { "id": "list", "service": "agent", "agent": "test/connector-list@v2" }
+      ]
+    },
+    {
+      "name": "test/connector-list",
+      "version": 1,
+      "description": "Read-only connector discovery check.",
+      "steps": [
+        { "id": "list", "service": "agent", "agent": "test/connector-list@v1" }
+      ]
+    },
+    {
       "name": "test/team-turn-timeout",
       "version": 1,
       "description": "Exercise failure attribution when the lead agent times out during its team turn.",

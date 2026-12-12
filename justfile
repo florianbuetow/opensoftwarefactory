@@ -10,7 +10,7 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 # Central deployment list, in rollout order. Images are built from every services/*/Dockerfile.
-services := "jetstream llm-gateway openobserve telemetry-collector temporal blobstore sqldb agent-registry policy-registry skill-registry tool-gateway mcp-gateway playwright-mcp mcp-atlassian git-host connectors integrations orchestrator evaluation agent factory-ui"
+services := "jetstream llm-gateway openobserve telemetry-collector temporal blobstore sqldb agent-registry policy-registry skill-registry tool-gateway mcp-gateway playwright-mcp git-host connectors integrations orchestrator evaluation agent factory-ui"
 cluster := "opensoftwarefactory"
 context := "kind-" + cluster
 namespace := "opensoftwarefactory"
@@ -598,6 +598,10 @@ _verify-connectors:
         sleep 0.25
     done
     curl -fsS http://127.0.0.1:18086/healthz >/dev/null
+
+# Remove the obsolete third-party MCP proxy on existing local installations.
+_retire-atlassian-proxy:
+    kubectl --context {{context}} --namespace {{namespace}} delete deployment/mcp-atlassian service/mcp-atlassian --ignore-not-found
 
 # Build and deploy only integrations with its generated configuration.
 _update-integrations:

@@ -282,10 +282,10 @@ const ConnectorsLogic = (() => {
     KINDS, CREDENTIALS, TIMEOUT_MODES, kindWord, accessWord, timeoutModeWord, minutesFromSeconds, minutesText,
     podConfig, ttlText, ttlTip, repositories, repositoryLink, normalizeGitHubURL, sanitizeRepositoryName, githubRepoName, devPods, fileList, fileContent, gitOutput,
     repositoryBody, formProblems, timeLeft, phaseState, podHash, parsePodHash, childPath, agentFiles, destroyQuestion, diffLines,
-    EXTERNAL_KINDS: [["linear", "Linear"], ["jira", "Jira"], ["confluence", "Confluence"], ["slack", "Slack"], ["telegram", "Telegram"], ["discord", "Discord"], ["twitch", "Twitch Chat"]],
+    EXTERNAL_KINDS: [["linear", "Linear"], ["jira", "Jira"], ["confluence", "Confluence"], ["trello", "Trello"], ["slack", "Slack"], ["telegram", "Telegram"], ["discord", "Discord"], ["twitch", "Twitch Chat"]],
     externalProviders(answer) {
       const list = Array.isArray(answer) ? answer : [];
-      const order = ["linear", "jira", "confluence", "slack", "telegram", "discord", "twitch"];
+      const order = ["linear", "jira", "confluence", "trello", "slack", "telegram", "discord", "twitch"];
       return list.filter((p) => p && p.kind).map((p) => ({
         kind: text(p.kind),
         displayName: text(p.display_name) || text(p.kind),
@@ -360,7 +360,7 @@ const ConnectorsLogic = (() => {
         name: String(form.name || "").trim(),
         config,
         enabled: !!form.enabled,
-        intake_enabled: !!form.intakeEnabled,
+        intake_enabled: meta.kind !== "trello" && !!form.intakeEnabled,
       };
       if (!existing) body.id = String(form.id || "").trim();
       if (existing?.revision) body.revision = existing.revision;
@@ -440,7 +440,6 @@ const ConnectorsLogic = (() => {
       state.providersError = "";
       state.instancesError = "";
     } catch (e) {
-      if (!state.providers.length) state.providers = L.EXTERNAL_KINDS.map(([kind, displayName]) => ({ kind, displayName, mode: "proxy", configFields: [], secretFields: [], eventTypes: [], allowlist: [], denylist: [] }));
       state.instancesError = `Cannot load external connectors: ${e.message}`;
     }
     state.providersLoaded = true;
@@ -448,7 +447,7 @@ const ConnectorsLogic = (() => {
   }
 
   function currentProvider() {
-    return state.providers.find((p) => p.kind === state.kind) || L.EXTERNAL_KINDS.map(([kind, displayName]) => ({ kind, displayName, mode: "proxy", configFields: [], secretFields: [], eventTypes: [], allowlist: [], denylist: [] })).find((p) => p.kind === state.kind) || null;
+    return !state.instancesError && state.providers.find((p) => p.kind === state.kind);
   }
 
   function openExternalDialog(meta, inst) {
@@ -481,7 +480,7 @@ const ConnectorsLogic = (() => {
 
     const idInput = h("input", { value: form.id, disabled: existing, autocomplete: "off", spellcheck: false, placeholder: `${meta.kind}-prod` });
     idInput.oninput = () => { form.id = idInput.value; };
-    const nameInput = h("input", { value: form.name, autocomplete: "off", placeholder: `${meta.displayName} workspace` });
+    const nameInput = h("input", { value: form.name, autocomplete: "off", placeholder: meta.kind === "trello" ? "Trello connector" : `${meta.displayName} workspace` });
     nameInput.oninput = () => { form.name = nameInput.value; };
 
     const cfgRows = (meta.configFields || []).map((f) => {
@@ -518,6 +517,7 @@ const ConnectorsLogic = (() => {
     let busy = false;
     const cancel = h("button", { type: "button", onclick: () => dlg.attemptClose("cancel") }, "Cancel");
     const save = h("button", { type: "submit", className: "primary" }, "Save");
+    save.setAttribute("form", id("form"));
     const dlg = openDialog({
       title: existing ? `Edit ${inst.name}` : `New ${meta.displayName} connector`,
       beforeClose: (reason) => confirmDialogDismiss(reason, isDirty()),
@@ -531,7 +531,10 @@ const ConnectorsLogic = (() => {
             el.textContent = problems[k] || "";
             el.hidden = !problems[k];
           }
-          if (Object.keys(problems).length) return;
+          if (Object.keys(problems).length) {
+            document.getElementById(id(Object.keys(problems)[0]))?.focus();
+            return;
+          }
           busy = true; save.disabled = true; cancel.disabled = true; banner.hidden = true;
           try {
             const payload = L.instanceBody(meta, form, inst);
@@ -554,11 +557,32 @@ const ConnectorsLogic = (() => {
         ...cfgRows,
         ...secRows,
         h("div", { className: "field check-field" }, h("label", { htmlFor: enabledBox.id, title: "Enables outbound MCP and webhook handling for this instance" }, enabledBox, "Enabled")),
-        h("div", { className: "field check-field" }, h("label", { htmlFor: intakeBox.id, title: "Forwards inbound events from this instance into JetStream" }, intakeBox, "Intake enabled")),
+        meta.kind === "trello" ? h("p", { className: "muted" }, "Use your public client ID or paste the Atlassian authorization URL. Leave it blank for automatic registration. Save, then choose Authorize. Trello manages workspace access.") : h("div", { className: "field check-field" }, h("label", { htmlFor: intakeBox.id, title: "Forwards inbound events from this instance into JetStream" }, intakeBox, "Intake enabled")),
         banner),
       footer: [cancel, save],
     });
     if (!existing) idInput.focus(); else nameInput.focus();
+  }
+
+  const trelloConsent = "factory.trello.consent";
+
+  async function authorizeTrello(inst) {
+    try {
+      const { url, consent } = await api("POST", `${IAPI}/instances/${enc(inst.id)}/authorize`);
+      sessionStorage.setItem(trelloConsent, JSON.stringify(consent));
+      location.assign(url);
+    } catch (e) { setStatus(e.message, "error"); }
+  }
+
+  async function completeTrello(params) {
+    history.replaceState(null, "", "#connectors/trello");
+    try {
+      const consent = JSON.parse(sessionStorage.getItem(trelloConsent));
+      sessionStorage.removeItem(trelloConsent);
+      if (!consent || !params.get("code")) throw new Error("Trello authorization was not completed. Choose Authorize to try again.");
+      await api("POST", `${IAPI}/trello/callback`, { consent, code: params.get("code"), state: params.get("state") });
+      notify("Trello authorized");
+    } catch (e) { setStatus(e.message, "error"); }
   }
 
   async function testExternalInstance(inst) {
@@ -648,7 +672,7 @@ const ConnectorsLogic = (() => {
       title: `${inst.name} tools`,
       body: h("div", { className: "edit-form" },
         h("div", { className: "field" }, h("label", {}, "MCP endpoint"), h("code", {}, `/api/integrations/instances/${inst.id}/mcp`)),
-        h("div", { className: "field" }, h("label", {}, "Webhook endpoint"), h("code", {}, `/api/integrations/instances/${inst.id}/webhook`)),
+        meta.kind === "trello" ? null : h("div", { className: "field" }, h("label", {}, "Webhook endpoint"), h("code", {}, `/api/integrations/instances/${inst.id}/webhook`)),
         status,
         list,
         h("div", { className: "field" }, h("label", { htmlFor: toolSelect.id }, "Tool"), toolSelect),
@@ -693,8 +717,9 @@ const ConnectorsLogic = (() => {
         h("td", {}, h("code", {}, inst.id)),
         h("td", {}, meta.mode === "native" ? "Native MCP" : "Proxy MCP"),
         h("td", {}, statusChip(st.tone, st.label, st.title)),
-        h("td", {}, inst.intakeEnabled ? "Enabled" : "Paused"),
+        h("td", {}, meta.kind === "trello" ? "—" : inst.intakeEnabled ? "Enabled" : "Paused"),
         h("td", { className: "fit connector-actions", onclick: stop, onkeydown: stop },
+          ...(meta.kind === "trello" ? [h("button", { type: "button", disabled: !inst.enabled, title: "Authorize Trello workspace access", onclick: () => authorizeTrello(inst) }, "Authorize")] : []),
           h("button", { type: "button", title: "Probes credentials and upstream API reachability", onclick: () => testExternalInstance(inst) }, "Test"),
           h("button", { type: "button", title: "Inspects exposed MCP tools and runs live tool calls", onclick: () => inspectExternalTools(meta, inst) }, "Tools"),
           ...(isPoller ? [h("button", { type: "button", title: "Runs an immediate delta poll for new events", onclick: () => syncExternalInstance(inst) }, "Sync")] : []),
@@ -1091,9 +1116,11 @@ const ConnectorsLogic = (() => {
     renderKinds();
     if (state.kind !== "git") {
       const meta = currentProvider();
-      updateHeader(iconButton("plus", `New ${meta?.displayName || state.kind} connector`, () => meta && openExternalDialog(meta, null)));
+      const add = iconButton("plus", `New ${meta?.displayName || state.kind} connector`, () => meta && openExternalDialog(meta, null));
+      add.disabled = !meta;
+      updateHeader(add);
       fill(main,
-        h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title", title: meta?.description || undefined }, `${meta?.displayName || state.kind} instances`), meta ? externalTable(meta) : null));
+        h("div", { className: "connector-block" }, h("h3", { className: "section-title connector-title", title: meta?.description || undefined }, `${meta?.displayName || state.kind} instances`), meta ? externalTable(meta) : state.instancesError ? errorPanel(state.instancesError) : null));
       return;
     }
     updateHeader(iconButton("plus", "New repository", () => editRepository(null)));
@@ -1129,6 +1156,7 @@ const ConnectorsLogic = (() => {
       runIndex.refresh().then(() => render(), () => {}); // the runs of a pod are named by their workflow
       if (query) {
         const params = new URLSearchParams(query);
+        if (cleanSub === "trello" && params.has("state")) void completeTrello(params);
         const installID = params.get("github_installation_id");
         const ghError = params.get("github_error");
         if (ghError) {
