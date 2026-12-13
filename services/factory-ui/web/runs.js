@@ -1244,6 +1244,13 @@ const RunsLogic = (() => {
     { trace, onEnlarge: () => enlargeGraph(trace, graphDef, stepState, workflowName, version), onOpen: workflowName ? (id) => { location.hash = workflowHash(id); } : null });
     if (WorkflowGraph.dragging()) return; // a pan is in progress: the next poll redraws
     if (WorkflowGraph.large()?.key === trace && graphDef?.steps?.length) WorkflowGraph.large().redraw(graphDef, stepState);
+    const inputArtifact = r?.input_artifact || metadata?.input_artifact || st.inputArtifact || "";
+    const inputRow = inputArtifact
+      ? h("li", { className: "no-agent step-input" },
+          statusChip("done"),
+          h("span", { className: "step-name" }, "Input"),
+          h("a", { className: "step-output", href: memoryObjectHash(inputArtifact, trace) || `#artifacts?trace=${encodeURIComponent(trace)}&object=${encodeURIComponent(inputArtifact)}` }, "View input"))
+      : null;
     const runEnd = failedRun && !rows.some(({ id }) => stepState(id) === "failed")
       ? h("li", { className: "no-agent no-link step-end" }, statusChip("failed"), h("span", { className: "step-name" }, RunsLogic.runEndLine(st.status, lastDone ? titleCase(lastDone.id) : "")))
       : null;
@@ -1277,10 +1284,10 @@ const RunsLogic = (() => {
         runSkillVersions(metadata),
         pullRequestSection(pullText ? RunsLogic.pullRequest(pullText) : null, st.pullRequest),
         telemetry,
-        executionTimeline(records, { trace, runStatus: st.status, runError: st.error, runStarted: st.started || r?.started, runFinished: st.finished, inputArtifact: r?.input_artifact, artifacts, passArtifacts, retentionDays: observabilityHealth?.retention_days || 0 }),
+        executionTimeline(records, { trace, runStatus: st.status, runError: st.error, runStarted: st.started || r?.started, runFinished: st.finished, inputArtifact, artifacts, passArtifacts, retentionDays: observabilityHealth?.retention_days || 0 }),
         h("div", { className: "section" },
           h("h3", { className: "section-title" }, "Steps"),
-          h("ul", { className: "step-list" }, ...rows.flatMap(({ id, depth }, i) => {
+          h("ul", { className: "step-list" }, inputRow, ...rows.flatMap(({ id, depth }, i) => {
             // A gate links to its decision; other steps link to their output.
             const stepLink = (step) => {
               if (passes.length) return null; // every pass links to its own decision, session, team or output below

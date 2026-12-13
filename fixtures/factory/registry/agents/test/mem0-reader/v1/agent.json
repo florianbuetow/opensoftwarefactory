@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "test/mem0-reader",
+  "description": "Read entities and memories from Mem0 via MCP.",
+  "unpack_inputs": true,
+  "models": [
+    "qwen3.5-9b-mlx"
+  ],
+  "effort": "none",
+  "tools": [
+    "mem0/list_entities",
+    "mem0/get_memories"
+  ],
+  "max_turns": 4,
+  "timeout_seconds": 300
+}

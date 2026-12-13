@@ -476,8 +476,8 @@
         <div class="checks"><span>Skills</span><span>MCP</span><span>Built-in tools</span></div>
       </a>
       <a class="card c7" href="#sec-7">
-        <span class="title">Connectors</span><small>repos &amp; sandboxes</small>
-        <div class="files"><span>Git repositories</span><span>GitHub</span><span>Dev pods</span></div>
+        <span class="title">Connectors</span><small>repos, tools &amp; intake</small>
+        <div class="files"><span>Git &amp; GitHub</span><span>Dev pods</span><span>Linear · Jira · Trello</span></div>
       </a>
       <a class="card c8" href="#sec-8">
         <span class="title">Context</span><small>shared knowledge</small>
@@ -572,7 +572,7 @@
     <ul>
       <li><strong>Core infrastructure:</strong> Kubernetes (KIND), <code>temporal</code>, <code>jetstream</code>, <code>blobstore</code>, <code>openobserve</code>, and <code>telemetry-collector</code>.</li>
       <li><strong>Execution &amp; UI:</strong> <code>factory-ui</code>, <code>orchestrator</code>, <code>agent</code>, <code>evaluation</code>, and <code>devpod</code>.</li>
-      <li><strong>Registries, gateways &amp; repos:</strong> <code>agent-registry</code>, <code>policy-registry</code>, <code>skill-registry</code>, <code>llm-gateway</code>, <code>mcp-gateway</code>, <code>tool-gateway</code>, <code>connectors</code>, and <code>git-host</code>.</li>
+      <li><strong>Registries, gateways &amp; repos:</strong> <code>agent-registry</code>, <code>policy-registry</code>, <code>skill-registry</code>, <code>llm-gateway</code>, <code>mcp-gateway</code>, <code>tool-gateway</code>, <code>connectors</code>, <code>integrations</code>, and <code>git-host</code>.</li>
     </ul>
   </section>
 
@@ -639,13 +639,13 @@
   <section class="topic t7" id="sec-7">
     <div>
       <h2>Connectors</h2>
-      <p>Connect workflows to Git repositories and isolated dev pods where agents write, test, and propose code changes.</p>
+      <p>Connect workflows to Git repositories, isolated dev pods, and external project and chat tools.</p>
     </div>
     <ul>
       <li><strong>Git repositories:</strong> Connect GitHub or plain Git repositories, or use the bundled local <code>git-host</code> for experiments.</li>
       <li><strong>Dev pods:</strong> Spin up sandboxed clones on dedicated work branches so agents can edit files and run commands safely.</li>
       <li><strong>Access &amp; approvals:</strong> Control read/write credentials per repository and require human approval before publishing changes.</li>
-      <li class="soon"><strong>Coming soon:</strong> Slack, Jira, Linear, and Telegram connectors.</li>
+      <li><strong>External integrations:</strong> Read and write through allowlisted MCP tools and trigger workflows via event intake for Linear, Jira, Confluence, Trello (MCP), Slack, Discord, Telegram, and Twitch.</li>
     </ul>
   </section>
 

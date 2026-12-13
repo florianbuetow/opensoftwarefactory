@@ -81,3 +81,9 @@ test("the Runs table keeps description tooltip separate from truncated workflow-
   assert.match(source, /\[description, failure\]\.filter\(Boolean\)\.join\("\\n\\n"\)/, "the filtered row preserves its failure reason");
   assert.match(source, /document\.addEventListener\("workflowdescriptionchange"/);
 });
+
+test("the Runs detail lists the run input as the first entry in Steps", () => {
+  assert.match(source, /const inputArtifact = r\?\.input_artifact \|\| metadata\?\.input_artifact \|\| st\.inputArtifact \|\| "";/);
+  assert.match(source, /className: "no-agent step-input"[\s\S]*?"Input"[\s\S]*?"View input"/);
+  assert.match(source, /h\("ul", \{ className: "step-list" \}, inputRow, \.\.\.rows\.flatMap/);
+});

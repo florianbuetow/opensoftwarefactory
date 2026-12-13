@@ -356,18 +356,22 @@ test("upstream tools table shows all tools and updates allowlist and denylist ed
 test("the API token field holds the token, hidden until shown, while mcpconfig.json keeps its placeholder", async () => {
   setupEditor();
   context.__test.state.config = {
-    mcpconfig: { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" }, api_token: "c2VjcmV0" },
+    mcpconfig: { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" }, api_token: "raw-token", basic_auth_username: "person@example.com" },
     allowlist: [], denylist: [],
   };
   context.api = async () => ({ tools: [] });
   context.__test.renderConfig();
   const token = elements.get("mcp-api-token");
-  assert.equal(token.value, "c2VjcmV0");
+  assert.equal(token.value, "raw-token");
   assert.equal(token.type, "password");
+  const username = elements.get("mcp-basic-auth-username");
+  assert.equal(username.value, "person@example.com");
+  assert.equal(username.type, "text");
   const shown = JSON.parse(elements.get("mcpconfig-json").value);
   assert.deepEqual(JSON.parse(JSON.stringify(shown.headers)), { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" });
   assert.equal(shown.api_token, undefined);
-  assert.doesNotMatch(elements.get("mcpconfig-json").value, /c2VjcmV0/);
+  assert.equal(shown.basic_auth_username, undefined);
+  assert.doesNotMatch(elements.get("mcpconfig-json").value, /raw-token|person@example\.com/);
   const toggle = findNode(elements.get("mcp-config"), (node) => node.tag === "button" && node.props.title === "Show token");
   toggle.props.onclick();
   assert.equal(token.type, "text");
@@ -375,12 +379,34 @@ test("the API token field holds the token, hidden until shown, while mcpconfig.j
   toggle.props.onclick();
   assert.equal(token.type, "password");
   assert.equal(context.__test.hasEdits(), false);
+  username.value = "new@example.com";
+  assert.equal(context.__test.hasEdits(), true);
+  username.value = "person@example.com";
+  assert.equal(context.__test.hasEdits(), false);
   token.value = "new-token";
+  username.value = "new@example.com";
   assert.equal(context.__test.hasEdits(), true);
   let saved;
   context.api = async (method, path, body) => { if (method === "PUT") saved = body; return { tools: [] }; };
   await action("mcp-config", "Save").props.onclick();
-  assert.deepEqual(JSON.parse(JSON.stringify(saved.mcpconfig)), { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" }, api_token: "new-token" });
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.mcpconfig)), { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Basic ${API_TOKEN}", "X-Extra": "1" }, api_token: "new-token", basic_auth_username: "new@example.com" });
+});
+
+test("editing a Bearer config to use a Basic token reveals the username field before saving", () => {
+  setupEditor();
+  context.__test.state.config = {
+    mcpconfig: { transport: "streamable-http", url: "https://example.invalid/mcp", headers: { Authorization: "Bearer ${API_TOKEN}" }, api_token: "token" },
+    allowlist: [], denylist: [],
+  };
+  context.api = async () => ({ tools: [] });
+  context.__test.renderConfig();
+  assert.ok(!findNode(elements.get("mcp-config"), (node) => node.props?.id === "mcp-basic-auth-username"));
+  const editor = elements.get("mcpconfig-json");
+  const draft = JSON.parse(editor.value);
+  draft.headers = { authorization: "basic ${API_TOKEN}" };
+  editor.value = JSON.stringify(draft);
+  editor.events.input();
+  assert.ok(findNode(elements.get("mcp-config"), (node) => node.props?.id === "mcp-basic-auth-username"));
 });
 
 test("a stdio service shows no API token field", () => {
@@ -389,6 +415,7 @@ test("a stdio service shows no API token field", () => {
   context.api = async () => ({ tools: [] });
   context.__test.renderConfig();
   assert.ok(!findNode(elements.get("mcp-config"), (node) => node.props?.id === "mcp-api-token"));
+  assert.ok(!findNode(elements.get("mcp-config"), (node) => node.props?.id === "mcp-basic-auth-username"));
 });
 
 test("tool arguments start from the tool's input schema and follow the selected tool", () => {

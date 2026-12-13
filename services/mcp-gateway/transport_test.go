@@ -87,6 +87,8 @@ func TestHeadersValidation(t *testing.T) {
 		{"bad name", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Bad Name": "x"}}, false},
 		{"bad value", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", Headers: map[string]string{"X": "a\r\nInjected: 1"}}, false},
 		{"bad token", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", APIToken: "a\nb"}, false},
+		{"Basic username without matching header", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", BasicAuthUsername: "user"}, false},
+		{"invalid Basic username", Connection{Transport: "streamable-http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": "Basic ${API_TOKEN}"}, BasicAuthUsername: "a:b"}, false},
 		{"stdio token", Connection{Transport: "stdio", Command: "x", APIToken: "t"}, false},
 		{"stdio headers", Connection{Transport: "stdio", Command: "x", Headers: map[string]string{"X": "y"}}, false},
 	}
@@ -95,6 +97,53 @@ func TestHeadersValidation(t *testing.T) {
 		if err := c.validate(); (err == nil) != tc.ok {
 			t.Errorf("%s: err %v", tc.name, err)
 		}
+	}
+}
+
+func TestHTTPUpstreamBasicAuthToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, token, ok := r.BasicAuth()
+		if !ok || username != "person@example.com" || token != "test-token" {
+			t.Error("upstream did not receive the expected Basic auth credentials")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	cases := []struct {
+		name     string
+		username string
+		token    string
+		wantErr  string
+	}{
+		{"raw token with username", "person@example.com", "test-token", ""},
+		{"previously encoded credentials", "", "cGVyc29uQGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=", ""},
+		{"raw token without username", "", "test-token", "Basic auth requires a username or account email with a raw API token"},
+		{"missing token", "person@example.com", "", "Basic auth requires an API token"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := newUpstream(&Connection{
+				Transport: "streamable-http", URL: server.URL,
+				Headers:  map[string]string{"authorization": "basic ${API_TOKEN}"},
+				APIToken: tc.token, BasicAuthUsername: tc.username,
+			}, &testRuntimeConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeUpstream(t, u)
+			resp, err := u.RoundTrip(context.Background(), []byte("{}"), nil)
+			if resp != nil {
+				defer closeResponse(t, resp)
+			}
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr || resp != nil {
+					t.Fatalf("expected local authentication error %q, got %v", tc.wantErr, err)
+				}
+			} else if err != nil || resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("Basic auth request failed: %v", err)
+			}
+		})
 	}
 }
 

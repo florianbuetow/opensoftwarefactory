@@ -14,15 +14,20 @@ type Connection struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	// Headers are sent on every request to a streamable-http server, such as Authorization.
 	// The placeholder ${API_TOKEN} in a value is replaced with APIToken when a request is sent.
-	Transport string   `json:"transport"`
-	URL       string   `json:"url,omitempty"`
-	Command   string   `json:"command,omitempty"`
-	APIToken  string   `json:"api_token,omitempty"`
-	Args      []string `json:"args,omitempty"`
+	Transport         string   `json:"transport"`
+	URL               string   `json:"url,omitempty"`
+	Command           string   `json:"command,omitempty"`
+	APIToken          string   `json:"api_token,omitempty"`
+	BasicAuthUsername string   `json:"basic_auth_username,omitempty"`
+	Args              []string `json:"args,omitempty"`
 }
 
 // apiTokenPlaceholder marks where a header value takes the stored API token.
 const apiTokenPlaceholder = "${" + "API_TOKEN}"
+
+func isBasicTokenHeader(name, value string) bool {
+	return strings.EqualFold(name, "Authorization") && strings.EqualFold(strings.TrimSpace(value), "Basic "+apiTokenPlaceholder)
+}
 
 var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
@@ -52,20 +57,30 @@ func (c *Config) validate() error {
 		if c.MCPConfig.Command != "" || len(c.MCPConfig.Args) > 0 || len(c.MCPConfig.Env) > 0 {
 			return fmt.Errorf("HTTP configuration cannot contain stdio settings")
 		}
+		basicToken := false
 		for k, v := range c.MCPConfig.Headers {
 			if !headerName.MatchString(k) || strings.ContainsAny(v, "\r\n\x00") {
 				return fmt.Errorf("invalid header entry")
 			}
+			basicToken = basicToken || isBasicTokenHeader(k, v)
 		}
 		if strings.ContainsAny(c.MCPConfig.APIToken, "\r\n\x00") {
 			return fmt.Errorf("invalid API token")
+		}
+		if user := c.MCPConfig.BasicAuthUsername; user != "" {
+			if strings.TrimSpace(user) != user || strings.ContainsAny(user, ":\r\n\x00") {
+				return fmt.Errorf("invalid Basic auth username")
+			}
+			if !basicToken {
+				return fmt.Errorf("Basic auth username requires Authorization: Basic %s", apiTokenPlaceholder)
+			}
 		}
 	case "stdio":
 		if strings.TrimSpace(c.MCPConfig.Command) == "" || strings.ContainsRune(c.MCPConfig.Command, 0) {
 			return fmt.Errorf("stdio requires a command")
 		}
-		if c.MCPConfig.URL != "" || len(c.MCPConfig.Headers) > 0 || c.MCPConfig.APIToken != "" {
-			return fmt.Errorf("stdio configuration cannot contain a url, headers, or an API token")
+		if c.MCPConfig.URL != "" || len(c.MCPConfig.Headers) > 0 || c.MCPConfig.APIToken != "" || c.MCPConfig.BasicAuthUsername != "" {
+			return fmt.Errorf("stdio configuration cannot contain HTTP connection settings")
 		}
 		for _, arg := range c.MCPConfig.Args {
 			if strings.ContainsRune(arg, 0) {

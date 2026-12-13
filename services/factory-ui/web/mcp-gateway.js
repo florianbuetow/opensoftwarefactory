@@ -171,6 +171,18 @@
     return { input, section: h("section", { className: "section" }, h("label", { htmlFor: input.id, className: "section-title" }, "API token"), h("div", { className: "mcp-token" }, input, toggle)) };
   }
 
+  function basicAuthUsernameField(value) {
+    const input = h("input", { id: "mcp-basic-auth-username", type: "text", autocomplete: "username", spellcheck: false, value,
+      title: "Account email or username paired with the API token for Basic authentication" });
+    return { input, section: h("section", { className: "section" }, h("label", { htmlFor: input.id, className: "section-title" }, "Basic auth username or email"), h("div", { className: "mcp-token" }, input)) };
+  }
+
+  function usesBasicToken(connection) {
+    return connection?.transport === "streamable-http" && Object.entries(connection.headers || {}).some(
+      ([name, value]) => name.toLowerCase() === "authorization" && typeof value === "string" && value.trim().toLowerCase() === "basic ${api_token}",
+    );
+  }
+
   // argumentsFor builds a starting arguments object from a tool's JSON Schema: each property
   // gets its default, its first enum value, or an empty value of its type.
   function argumentsFor(schema, depth = 0) {
@@ -280,12 +292,26 @@
     if (!state.selected || !state.config) { state.editor = null; config.replaceChildren(); return; }
     // The API token lives in its own field, never in the JSON editor; the headers there keep
     // the ${API_TOKEN} placeholder that the gateway fills in.
-    const { api_token: storedToken = "", ...connection } = state.config.mcpconfig || {};
-    const token = connection.transport === "streamable-http" ? tokenField(storedToken) : null;
+    const { api_token: storedToken = "", basic_auth_username: storedUsername = "", ...connection } = state.config.mcpconfig || {};
+    const token = tokenField(storedToken);
+    const basicUsername = basicAuthUsernameField(storedUsername);
     const mcpconfig = editor("mcpconfig-json", "mcpconfig.json", connection);
     const allowlist = editor("mcp-allowlist-json", "allowlist.json", state.config.allowlist || []);
     const denylist = editor("mcp-denylist-json", "denylist.json", state.config.denylist || []);
-    const areas = { mcpconfig: mcpconfig.area, allowlist: allowlist.area, denylist: denylist.area, ...(token ? { token: token.input } : {}) };
+    const areas = { mcpconfig: mcpconfig.area, allowlist: allowlist.area, denylist: denylist.area, basicUsername: basicUsername.input, token: token.input };
+    const authFields = h("div");
+    const renderAuthFields = (draft) => authFields.replaceChildren(...[
+      usesBasicToken(draft) && basicUsername.section,
+      draft?.transport === "streamable-http" && token.section,
+    ].filter(Boolean));
+    renderAuthFields(connection);
+    mcpconfig.area.addEventListener("input", () => {
+      try {
+        renderAuthFields(parse(mcpconfig.area, "mcpconfig.json"));
+      } catch {
+        // Keep the current fields visible while the editor contains incomplete JSON.
+      }
+    });
     const upstreamSection = h("section", { className: "section mcp-upstream-tools" });
     const editorState = { name: state.selected, areas, upstreamSection, original: Object.fromEntries(Object.entries(areas).map(([key, area]) => [key, area.value])) };
     state.editor = editorState;
@@ -305,8 +331,10 @@
           denylist: parse(denylist.area, "denylist.json"),
         };
       } catch (e) { problem.textContent = e.message; return; }
-      const typed = token?.input.value.trim();
-      if (typed && body.mcpconfig && typeof body.mcpconfig === "object") body.mcpconfig.api_token = typed;
+      const typed = token.input.value.trim();
+      if (typed && body.mcpconfig?.transport === "streamable-http") body.mcpconfig.api_token = typed;
+      const username = basicUsername.input.value.trim();
+      if (username && usesBasicToken(body.mcpconfig)) body.mcpconfig.basic_auth_username = username;
       save.disabled = true;
       try {
         state.tools = [];
@@ -330,7 +358,7 @@
       }
       finally { save.disabled = false; }
     } }, "Save");
-    config.replaceChildren(...[mcpconfig.section, token?.section, upstreamSection, allowlist.section, denylist.section,
+    config.replaceChildren(...[mcpconfig.section, authFields, upstreamSection, allowlist.section, denylist.section,
       h("section", { className: "section actions" }, problem, save)].filter(Boolean));
     void loadUpstreamTools(state.selected, state.seq, upstreamSection, areas);
   }

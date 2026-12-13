@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "test/connector-list",
+  "description": "List records using only explicitly granted connector tools.",
+  "unpack_inputs": true,
+  "models": [
+    "qwen/qwen3.6-35b-a3b"
+  ],
+  "effort": "none",
+  "tools": [
+    "ext-trello-trello-mcp/trelloReadBoard",
+    "ext-linear-linear-main/list_issues",
+    "atlassian/getAccessibleAtlassianResources"
+  ],
+  "max_turns": 4,
+  "timeout_seconds": 600
+}

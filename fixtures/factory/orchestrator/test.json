@@ -2,6 +2,22 @@
   "workflows": [
     {
       "name": "test/connector-list",
+      "version": 4,
+      "description": "List Trello boards, Linear issues and accessible Atlassian sites.",
+      "steps": [
+        { "id": "list", "service": "agent", "agent": "test/connector-list@v4" }
+      ]
+    },
+    {
+      "name": "test/connector-list",
+      "version": 3,
+      "description": "List Trello boards, Linear issues and accessible Atlassian sites.",
+      "steps": [
+        { "id": "list", "service": "agent", "agent": "test/connector-list@v3" }
+      ]
+    },
+    {
+      "name": "test/connector-list",
       "version": 2,
       "description": "Read-only connector discovery check.",
       "steps": [
@@ -276,6 +292,14 @@
       "description": "Review a finished workflow event using its pinned graph and original trace ID.",
       "steps": [
         {"id": "rate", "service": "agent", "agent": "test/event-reviewer@v4"}
+      ]
+    },
+    {
+      "name": "test/mem0-read",
+      "version": 1,
+      "description": "Read entities and memories from Mem0 via MCP.",
+      "steps": [
+        { "id": "read", "service": "agent", "agent": "test/mem0-reader@v1" }
       ]
     }
   ]

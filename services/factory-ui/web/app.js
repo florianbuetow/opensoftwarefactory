@@ -1333,6 +1333,7 @@ const runIndex = {
       entry.passes = out.passes;
       entry.rounds = out.rounds; // the kept rounds of the steps that ran again after a rejection
       entry.metadata = out.metadata; // whether runs/<trace>/metadata.json exists
+      entry.inputArtifact = out.inputArtifact; // runs/<trace>/input when present in the trace
       if (!out.failed) entry.listedAt = Date.now(); // a listing that failed or was dropped is asked again
     }
     if (generation === (this.generations.get(trace) || 0)) this.statuses.set(trace, entry);
@@ -1342,7 +1343,7 @@ const runIndex = {
   async outputs(trace, listing) {
     const prefix = `runs/${trace}/`;
     const artifacts = {}, created = {}, nested = new Set(), records = new Set(), attemptRecords = new Map(), nestedArtifacts = {}, passes = {}, rounds = {};
-    let failed = false, metadata = false;
+    let failed = false, metadata = false, inputArtifact = "";
     // roundOf finds the entry of one kept round of a step ("build.round-1", also of a pass or
     // of a nested step), adding it when it is new; null for a name without a round.
     const roundOf = (key) => {
@@ -1378,6 +1379,7 @@ const runIndex = {
         const rest = o.id.slice(prefix.length);
         const step = rest.split("/")[0];
         if (step === "metadata.json") { metadata = true; continue; } // the run metadata, not a step
+        if (rest === "input") { inputArtifact = o.id; continue; } // the run input, shown first in Steps
         if (!step || step === "input" || step === "run.json" || step === "_evidence") continue;
         if (step === "pull-request.json" || step === "pull-request.patch") continue; // the pull request record of the run, not a step
         if (rest.split("/").some(publishStep)) continue; // the record of a publish decision, not a step
@@ -1417,7 +1419,7 @@ const runIndex = {
     const order = Object.keys(created).sort((a, b) => String(created[a]).localeCompare(String(created[b])));
     for (const ids of attemptRecords.values()) ids.sort((a, b) => Number(/\.attempt-([0-9]+)\.run\.json$/.exec(a)?.[1] || 0) - Number(/\.attempt-([0-9]+)\.run\.json$/.exec(b)?.[1] || 0));
     for (const list of Object.values(rounds)) list.sort((a, b) => a.round - b.round);
-    return { artifacts, order, nested, records, attemptRecords, nestedArtifacts, passes, rounds, failed, metadata };
+    return { artifacts, order, nested, records, attemptRecords, nestedArtifacts, passes, rounds, failed, metadata, inputArtifact };
   },
 
   // name is what sidebars and tables call a run: its workflow; a run without one is named

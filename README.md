@@ -47,6 +47,7 @@ services/
   evaluation/         Evaluation sets, measurements, prices, and judge extraction (Go)
   factory-ui/         The web UI and the proxy to the service APIs (Go; the UI is in web/)
   git-host/           Demo Git host for local repositories
+  integrations/       External connectors for MCP proxying and event intake: Linear, Jira, Confluence, Trello, Slack, Discord, Telegram, and Twitch (Go)
   llm-gateway/        OpenAI-compatible proxy to the model providers (Go)
   mcp-gateway/        MCP passthrough routing, tool filtering, and stdio process management (Go)
   openobserve/        Configuration template for OpenObserve: logs, metrics, and traces
@@ -142,6 +143,7 @@ In **Connectors**, create an instance, then use **Test**, **Tools** and **Gatewa
 - [Linear](https://linear.app/docs/mcp) uses a Linear API key or bearer token.
 - [Jira Cloud and Confluence Cloud](https://support.atlassian.com/atlassian-ai-gateway/docs/configure-authentication-via-api-token/) use Atlassian MCP v2. Enable API token authentication in Atlassian Administration and supply email and API token. A separate service account key can override MCP authentication while REST polling keeps its own credentials. Generic deferred execution tools are blocked.
 - [Trello](https://support.atlassian.com/trello/docs/connect-trello-to-ai-assistants-with-trello-mcp/) uses workspace OAuth. Open the factory at `http://localhost:8082`. For an existing public PKCE client, paste its client ID or Atlassian authorization URL. Register `http://localhost:8082/api/integrations/trello/callback` on that client. The factory uses only the ID and builds a fresh consent request with configured MCP scopes. Leave the field blank for automatic registration. Save the instance, then choose **Authorize**. Credentials are refreshed in Kubernetes Secrets. Trello starts with no allowed tools and has no event intake.
+- Chat and streaming connectors (**Slack**, **Discord**, **Telegram**, and **Twitch**) are also available in **Connectors** for event intake and MCP tools.
 
 ## Contributing
 

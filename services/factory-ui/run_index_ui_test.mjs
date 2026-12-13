@@ -501,3 +501,24 @@ test("registry discovery follows bounded pages and rejects a repeated cursor", a
   pages.push(...Array(2).fill({ entries: [], query_complete: false, next_cursor: "test/a" }));
   await assert.rejects(context.api("GET", "/api/skills/skills"), /cursor/);
 });
+
+test("outputs records the run input artifact without listing input as a workflow step", async () => {
+  const index = setup({
+    api: async (_method, path) => {
+      if (path === "/api/orchestrator/runs/run-in") return { status: "Completed" };
+      return {
+        objects: [
+          { id: "runs/run-in/input", created: "2026-01-01T00:00:00Z" },
+          { id: "runs/run-in/run.json", created: "2026-01-01T00:00:01Z" },
+          { id: "runs/run-in/rate", created: "2026-01-01T00:00:02Z" },
+        ],
+      };
+    },
+  });
+  const out = await index.outputs("run-in");
+  assert.equal(out.inputArtifact, "runs/run-in/input");
+  assert.deepEqual([...out.order], ["rate"]);
+  assert.deepEqual(Object.keys(out.artifacts), ["rate"]);
+  const status = await index.status("run-in");
+  assert.equal(status.inputArtifact, "runs/run-in/input");
+});
