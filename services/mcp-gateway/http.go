@@ -64,14 +64,14 @@ func resolvedHeaders(c *Connection) (map[string]string, error) {
 		if isBasicTokenHeader(k, v) {
 			token := c.APIToken
 			if token == "" {
-				return nil, fmt.Errorf("Basic auth requires an API token")
+				return nil, fmt.Errorf("basic auth requires an API token")
 			}
 			if c.BasicAuthUsername != "" {
 				token = base64.StdEncoding.EncodeToString([]byte(c.BasicAuthUsername + ":" + token))
 			} else {
 				decoded, err := base64.StdEncoding.DecodeString(token)
 				if err != nil || !bytes.Contains(decoded, []byte(":")) {
-					return nil, fmt.Errorf("Basic auth requires a username or account email with a raw API token")
+					return nil, fmt.Errorf("basic auth requires a username or account email with a raw API token")
 				}
 			}
 			out[k] = "Basic " + token

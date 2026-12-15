@@ -11,8 +11,8 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 function setup({ api, loadBlob = async () => ({ text: "{}" }) }) {
-  const context = { api, loadBlob };
-  vm.runInNewContext(`${helpers}\nglobalThis.testRunIndex = runIndex;`, context);
+  const context = { api, loadBlob, atob, TextDecoder };
+  vm.runInNewContext(`${helpers}\nglobalThis.testRunIndex = runIndex;\nglobalThis.testBatchBlobs = batchBlobs;`, context);
   return context.testRunIndex;
 }
 
@@ -43,6 +43,72 @@ test("refresh loads runs and terminal statuses from sqldb in a single request", 
   assert.equal(index.records.get("done-1")?.workflow, "default/w");
   assert.equal(index.statuses.get("done-1")?.status, "Completed");
   assert.equal(index.statuses.has("live-1"), false, "running runs keep live status polling");
+});
+
+test("refresh batch-fetches metadata.json once for failed and blocked runs", async () => {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+  const calls = [];
+  const index = setup({
+    api: async (method, path, body) => {
+      calls.push({ method, path, body });
+      if (path === "/api/sqldb/runs") {
+        return {
+          runs: [
+            { trace_id: "ok-1", workflow: "default/w", started: "2026-11-27T01:00:00Z", status: "Completed" },
+            { trace_id: "fail-1", workflow: "default/w", started: "2026-11-27T01:01:00Z", status: "Failed" },
+            { trace_id: "block-1", workflow: "default/w", started: "2026-11-27T01:02:00Z", status: "Blocked" },
+            { trace_id: "live-1", workflow: "default/w", started: "2026-11-27T01:05:00Z", status: "Running" },
+          ],
+        };
+      }
+      assert.equal(method, "POST");
+      assert.equal(path, "/api/blobs/blobs/batch");
+      return {
+        items: {
+          "runs/fail-1/metadata.json": { found: true, data: b64({ error: "step failed — timeout" }) },
+          "runs/block-1/metadata.json": { found: true, data: b64({ error: "needs approval" }) },
+        },
+      };
+    },
+  });
+  await index.refresh();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].path, "/api/sqldb/runs");
+  assert.equal(calls[1].path, "/api/blobs/blobs/batch");
+  assert.deepEqual(Array.from(calls[1].body.ids), ["runs/fail-1/metadata.json", "runs/block-1/metadata.json"]);
+  assert.equal(index.statuses.get("fail-1")?.error, "step failed — timeout");
+  assert.equal(index.statuses.get("fail-1")?.blocked, "");
+  assert.equal(index.statuses.get("block-1")?.error, "needs approval");
+  assert.equal(index.statuses.get("block-1")?.blocked, "needs approval");
+
+  // A second refresh does not re-fetch metadata.json for already-loaded terminal runs.
+  calls.length = 0;
+  await index.refresh();
+  assert.deepEqual(calls.map((c) => c.path), ["/api/sqldb/runs"]);
+});
+
+test("batchBlobs chunks large ID lists and decodes UTF-8 text", async () => {
+  const b64 = (text) => Buffer.from(text, "utf8").toString("base64");
+  const chunks = [];
+  const context = {
+    atob,
+    TextDecoder,
+    api: async (method, path, body) => {
+      assert.equal(method, "POST");
+      assert.equal(path, "/api/blobs/blobs/batch");
+      chunks.push(Array.from(body.ids));
+      const items = {};
+      for (const id of body.ids) items[id] = { found: true, data: b64(`val:${id}:✓`) };
+      return { items };
+    },
+  };
+  vm.runInNewContext(`${helpers}\nglobalThis.testBatchBlobs = batchBlobs;`, context);
+  const ids = Array.from({ length: 205 }, (_, i) => `runs/t-${i}/metadata.json`);
+  const res = await context.testBatchBlobs([...ids, ids[0]]);
+  assert.deepEqual(chunks.map((c) => c.length), [200, 5]);
+  assert.equal(res.size, 205);
+  assert.equal(res.get("runs/t-0/metadata.json"), "val:runs/t-0/metadata.json:✓");
+  assert.equal(res.get("runs/t-204/metadata.json"), "val:runs/t-204/metadata.json:✓");
 });
 
 function badgeSetup(api) {

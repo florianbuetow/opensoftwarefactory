@@ -152,13 +152,13 @@ type sqldbRunRow struct {
 	StartedBy       string `json:"started_by"`
 	InputArtifact   string `json:"input_artifact"`
 	Source          string `json:"source"`
-	Error           string `json:"error"`
 	WorkflowVersion int    `json:"workflow_version"`
 }
 
 type schedulerStore interface {
 	pipeline.Store
 	pipeline.ConditionalStore
+	BatchGet(ctx context.Context, ids []string) (map[string][]byte, error)
 	List(ctx context.Context, prefix string) (dirs, objects []string, err error)
 	Delete(ctx context.Context, id string) error
 }
@@ -1395,7 +1395,6 @@ func (s *schedulerService) getScheduleRunsHandler(w http.ResponseWriter, r *http
 			Decision: decisionStarted,
 			Status:   row.Status,
 			TraceID:  row.TraceID,
-			Error:    row.Error,
 			Workflow: row.Workflow,
 			Version:  row.WorkflowVersion,
 		}
@@ -1486,5 +1485,52 @@ func (s *schedulerService) getScheduleRunsHandler(w http.ResponseWriter, r *http
 	if limit := s.settings.MaxHistoryEntries; limit > 0 && len(items) > limit {
 		items = items[:limit]
 	}
+	s.populateRunErrors(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"runs": items})
+}
+
+func (s *schedulerService) populateRunErrors(ctx context.Context, items []ScheduleRunItem) {
+	if s.store == nil {
+		return
+	}
+	idToIndexes := map[string][]int{}
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		item := &items[i]
+		if item.TraceID == "" || item.Error != "" {
+			continue
+		}
+		if strings.EqualFold(item.Status, runStateRunning) || strings.EqualFold(item.Status, pipeline.RunCompleted) {
+			continue
+		}
+		metaID := pipeline.ArtifactID(pipeline.RunPrefix(item.TraceID), pipeline.MetadataFile)
+		if !pipeline.ValidID(metaID) {
+			continue
+		}
+		if _, seen := idToIndexes[metaID]; !seen {
+			ids = append(ids, metaID)
+		}
+		idToIndexes[metaID] = append(idToIndexes[metaID], i)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	blobs, err := s.store.BatchGet(ctx, ids)
+	if err != nil {
+		if s.server.logger != nil {
+			s.server.logger.Warn("reading run metadata batch for schedule runs failed", "error", err)
+		}
+		return
+	}
+	for metaID, raw := range blobs {
+		var meta struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &meta) != nil || meta.Error == "" {
+			continue
+		}
+		for _, idx := range idToIndexes[metaID] {
+			items[idx].Error = meta.Error
+		}
+	}
 }

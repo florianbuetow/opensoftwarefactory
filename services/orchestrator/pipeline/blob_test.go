@@ -79,6 +79,33 @@ func TestHTTPStoreOperations(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/blobs/batch":
+			var req struct {
+				IDs []string `json:"ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for _, id := range req.IDs {
+				if id == failID {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if id == badJSON {
+					_, _ = io.WriteString(w, "{bad")
+					return
+				}
+			}
+			items := map[string]map[string]any{}
+			for _, id := range req.IDs {
+				if data, ok := blobs[id]; ok {
+					items[id] = map[string]any{"found": true, "data": data}
+				} else {
+					items[id] = map[string]any{"found": false}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case strings.HasPrefix(r.URL.Path, "/blobs/"):
 			id := strings.TrimPrefix(r.URL.Path, "/blobs/")
 			switch r.Method {
@@ -311,6 +338,43 @@ func TestHTTPStoreOperations(t *testing.T) {
 	}
 	if _, err = store.TraceObjects(ctx, badJSON); err == nil {
 		t.Fatal("expected badjson TraceObjects error")
+	}
+
+	// BatchGet.
+	emptyBatch, err := store.BatchGet(ctx, nil)
+	if err != nil || len(emptyBatch) != 0 {
+		t.Fatalf("BatchGet empty = (%v, %v)", emptyBatch, err)
+	}
+	batch, err := store.BatchGet(ctx, []string{"cond/1", "missing/id"})
+	if err != nil || len(batch) != 1 || string(batch["cond/1"]) != "v2" {
+		t.Fatalf("BatchGet = (%v, %v)", batch, err)
+	}
+	if _, err = store.BatchGet(ctx, []string{"../bad"}); err == nil {
+		t.Fatal("expected invalid ID BatchGet error")
+	}
+	if _, err = store.BatchGet(ctx, []string{failID}); err == nil {
+		t.Fatal("expected 500 BatchGet error")
+	}
+	if _, err = store.BatchGet(ctx, []string{badJSON}); err == nil {
+		t.Fatal("expected badjson BatchGet error")
+	}
+
+	// Request construction and transport error paths.
+	badURLStore := HTTPStore{BaseURL: "http://[::1]:namedport/blobs", Client: srv.Client()}
+	if _, err = badURLStore.BatchGet(ctx, []string{"cond/1"}); err == nil {
+		t.Fatal("expected invalid URL BatchGet error")
+	}
+	if _, _, err = badURLStore.GetWithRevision(ctx, "cond/1"); err == nil {
+		t.Fatal("expected invalid URL GetWithRevision error")
+	}
+	closedSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedSrv.Close()
+	downStore := HTTPStore{BaseURL: closedSrv.URL + "/blobs", Client: closedSrv.Client()}
+	if _, err = downStore.BatchGet(ctx, []string{"cond/1"}); err == nil {
+		t.Fatal("expected transport BatchGet error")
+	}
+	if _, _, err = downStore.GetWithRevision(ctx, "cond/1"); err == nil {
+		t.Fatal("expected transport GetWithRevision error")
 	}
 }
 

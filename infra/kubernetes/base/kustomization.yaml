@@ -20,5 +20,6 @@ resources:
   - orchestrator
   - evaluation
   - agent
+  - function-runner
   - factory-ui
   - registry-access.yaml

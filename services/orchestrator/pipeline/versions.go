@@ -167,3 +167,21 @@ func AgentRefs(definitions ...Definition) []string {
 	}
 	return refs
 }
+
+// FunctionRefs returns every function reference of the definitions' steps, each once, in the
+// order they are found.
+func FunctionRefs(definitions ...Definition) []string {
+	seen := map[string]bool{}
+	var refs []string
+	for i := range definitions {
+		steps := definitions[i].Steps
+		for j := range steps {
+			ref := steps[j].Function
+			if ref != "" && !seen[ref] {
+				seen[ref] = true
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs
+}

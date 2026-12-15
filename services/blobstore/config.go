@@ -13,8 +13,11 @@ import (
 )
 
 type rawBlobLimits struct {
-	MaxObjectBytes      *int64 `yaml:"max_object_bytes"`
-	MaxHeaderValueBytes *int   `yaml:"max_header_value_bytes"`
+	MaxObjectBytes        *int64 `yaml:"max_object_bytes"`
+	MaxHeaderValueBytes   *int   `yaml:"max_header_value_bytes"`
+	MaxBatchItems         *int   `yaml:"max_batch_items"`
+	MaxBatchRequestBytes  *int64 `yaml:"max_batch_request_bytes"`
+	MaxBatchResponseBytes *int64 `yaml:"max_batch_response_bytes"`
 }
 
 type rawBlobServer struct {
@@ -30,8 +33,11 @@ type blobConfig struct {
 }
 
 type blobLimits struct {
-	MaxObjectBytes      int64
-	MaxHeaderValueBytes int
+	MaxObjectBytes        int64
+	MaxHeaderValueBytes   int
+	MaxBatchItems         int
+	MaxBatchRequestBytes  int64
+	MaxBatchResponseBytes int64
 }
 
 type blobServerConfig struct {
@@ -79,6 +85,26 @@ func (c blobConfig) MaxHeaderValueBytes() (int, error) {
 	return *c.Limits.MaxHeaderValueBytes, nil
 }
 
+func requiredPositiveInt(v *int, key string) (int, error) {
+	if v == nil {
+		return 0, fmt.Errorf("missing required configuration key %s", key)
+	}
+	if *v <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+	return *v, nil
+}
+
+func requiredPositiveInt64(v *int64, key string) (int64, error) {
+	if v == nil {
+		return 0, fmt.Errorf("missing required configuration key %s", key)
+	}
+	if *v <= 0 || *v == math.MaxInt64 {
+		return 0, fmt.Errorf("%s must be between 1 and MaxInt64-1", key)
+	}
+	return *v, nil
+}
+
 func requiredSeconds(v *int, key string) (time.Duration, error) {
 	if v == nil {
 		return 0, fmt.Errorf("missing required configuration key %s", key)
@@ -104,6 +130,18 @@ func (c blobConfig) resolve() (resolvedBlobConfig, error) {
 	if maxHeaderValueBytes <= 0 {
 		return resolvedBlobConfig{}, fmt.Errorf("limits.max_header_value_bytes must be positive")
 	}
+	maxBatchItems, err := requiredPositiveInt(c.Limits.MaxBatchItems, "limits.max_batch_items")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
+	maxBatchRequestBytes, err := requiredPositiveInt64(c.Limits.MaxBatchRequestBytes, "limits.max_batch_request_bytes")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
+	maxBatchResponseBytes, err := requiredPositiveInt64(c.Limits.MaxBatchResponseBytes, "limits.max_batch_response_bytes")
+	if err != nil {
+		return resolvedBlobConfig{}, err
+	}
 	readHeaderTimeout, err := requiredSeconds(c.Server.ReadHeaderTimeoutSeconds, "server.read_header_timeout_seconds")
 	if err != nil {
 		return resolvedBlobConfig{}, err
@@ -121,7 +159,13 @@ func (c blobConfig) resolve() (resolvedBlobConfig, error) {
 		return resolvedBlobConfig{}, err
 	}
 	return resolvedBlobConfig{
-		Limits: blobLimits{MaxObjectBytes: maxObjectBytes, MaxHeaderValueBytes: maxHeaderValueBytes},
+		Limits: blobLimits{
+			MaxObjectBytes:        maxObjectBytes,
+			MaxHeaderValueBytes:   maxHeaderValueBytes,
+			MaxBatchItems:         maxBatchItems,
+			MaxBatchRequestBytes:  maxBatchRequestBytes,
+			MaxBatchResponseBytes: maxBatchResponseBytes,
+		},
 		Server: blobServerConfig{
 			ReadHeaderTimeout:        readHeaderTimeout,
 			IdleTimeout:              idleTimeout,

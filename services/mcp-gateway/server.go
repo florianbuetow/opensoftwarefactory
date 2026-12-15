@@ -153,7 +153,7 @@ func (g *gateway) save(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err)
 		return
 	}
-	if _, err := resolvedHeaders(&c.MCPConfig); err != nil {
+	if _, err = resolvedHeaders(&c.MCPConfig); err != nil {
 		apiError(w, 400, err)
 		return
 	}

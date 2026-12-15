@@ -172,6 +172,55 @@ func (s HTTPStore) Get(ctx context.Context, id string) ([]byte, error) {
 	return s.do(ctx, http.MethodGet, id, nil, Meta{})
 }
 
+// BatchGet retrieves multiple objects by ID via POST /blobs/batch and returns a map of
+// found object IDs to their raw bytes. Missing objects are omitted from the returned map.
+func (s HTTPStore) BatchGet(ctx context.Context, ids []string) (found map[string][]byte, err error) {
+	if len(ids) == 0 {
+		return map[string][]byte{}, nil
+	}
+	for _, id := range ids {
+		if !ValidID(id) {
+			return nil, fmt.Errorf("invalid object id %q", id)
+		}
+	}
+	payload, err := json.Marshal(struct {
+		IDs []string `json:"ids"`
+	}{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	root := strings.TrimSuffix(s.BaseURL, "/blobs")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, root+"/blobs/batch", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = closeAfter(err, resp.Body) }()
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("POST /blobs/batch: %s", resp.Status)
+	}
+	var result struct {
+		Items map[string]struct {
+			Data  []byte `json:"data"`
+			Found bool   `json:"found"`
+		} `json:"items"`
+	}
+	if decErr := json.NewDecoder(resp.Body).Decode(&result); decErr != nil {
+		return nil, decErr
+	}
+	found = make(map[string][]byte, len(result.Items))
+	for id, item := range result.Items {
+		if item.Found {
+			found[id] = item.Data
+		}
+	}
+	return found, nil
+}
+
 // GetWithRevision returns the content of the object id and its revision, or ErrNotFound.
 func (s HTTPStore) GetWithRevision(ctx context.Context, id string) (data []byte, revision string, err error) {
 	if !ValidID(id) {

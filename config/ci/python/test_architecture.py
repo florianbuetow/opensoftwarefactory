@@ -103,7 +103,7 @@ def test_factory_boundaries() -> None:
     assert len(policy["ingress"]) == len(policy["ingress"][0]["from"]) == 1
     selector = policy["ingress"][0]["from"][0]["podSelector"]["matchExpressions"][0]
     assert selector["operator"] == "In"
-    assert set(selector["values"]) == {"tool-gateway", "agent-registry", "orchestrator", "connectors", "factory-ui"}
+    assert set(selector["values"]) == {"tool-gateway", "agent-registry", "orchestrator", "connectors", "factory-ui", "function-runner"}
     for service in ("agent-registry", "policy-registry", "skill-registry", "tool-gateway"):
         container = resources["Deployment", service]["spec"]["template"]["spec"]["containers"][0]
         keys = {e["name"]: e for e in container["env"]}

@@ -22,7 +22,7 @@ func TestExecutionEvidenceEndpointsAreKeyedScopedAndBounded(t *testing.T) {
 	fixture.mu.Unlock()
 	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/measurements":
+		case testMeasurementsPath:
 			if r.URL.Query().Get("trace_id") != runA || r.URL.Query().Get("limit") != "25" {
 				t.Fatalf("measurement query = %s", r.URL.RawQuery)
 			}
@@ -81,6 +81,70 @@ func TestExecutionEvidenceEndpointsAreKeyedScopedAndBounded(t *testing.T) {
 	code, body = request(t, http.MethodGet, srv.URL+"/api/evidence/traces?workflow=feature&workflow_version=1", "")
 	if code != http.StatusOK || !strings.Contains(string(body), `"execution_id":"exec-a"`) || !strings.Contains(string(body), `"input_artifact_id":"runs/`+runA+`/input"`) {
 		t.Fatalf("traces = %d %s", code, body)
+	}
+}
+
+func TestExecutionEvidenceHydratesTextAndMissingFromBlobstoreBatch(t *testing.T) {
+	fixture, blob, orch := newFixture(t)
+	executionID := "exec-a"
+	prefix := "runs/" + runA + "/step"
+	textVal := "detailed judge rationale"
+	fixture.mu.Lock()
+	fixture.objects["workflow-executions/"+executionID+".json"] = []byte(`{"schema_version":1,"execution_id":"` + executionID + `","trace_id":"` + runA + `","workflow":"feature","workflow_version":1,"artifact_prefix":"` + prefix + `","started_at":"2026-01-01T00:00:00Z","status":"completed"}`)
+	fixture.objects[measurementObject(kindJudge, "m-text")], _ = json.Marshal(Measurement{
+		SchemaVersion: 1, ID: "m-text", Kind: kindJudge, TraceID: runA, ExecutionID: executionID,
+		TextValue: &textVal, Status: statusDerived, Missing: []string{},
+	})
+	fixture.objects[measurementObject(kindJudge, "m-missing")], _ = json.Marshal(Measurement{
+		SchemaVersion: 1, ID: "m-missing", Kind: kindJudge, TraceID: runA, ExecutionID: executionID,
+		Status: statusMissing, Missing: []string{"/score/field missing"},
+	})
+	fixture.mu.Unlock()
+
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testMeasurementsPath {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"measurements": []map[string]any{
+				{"id": "m-text", "kind": kindJudge, "trace_id": runA, "execution_id": executionID, "occurred_at": "2026-01-01T00:00:01Z", "status": statusDerived, "has_text": true},
+				{"id": "m-missing", "kind": kindJudge, "trace_id": runA, "execution_id": executionID, "occurred_at": "2026-01-01T00:00:02Z", "status": statusMissing, "has_text": false},
+				{"id": "m-plain", "kind": kindExecution, "trace_id": runA, "execution_id": executionID, "occurred_at": "2026-01-01T00:00:03Z", "status": statusReported, "has_text": false},
+			},
+			"next_cursor": "",
+		})
+	}))
+	t.Cleanup(index.Close)
+
+	s := &service{
+		blobs: blob.URL, orchestrator: orch.URL, sqldb: index.URL, http: http.DefaultClient,
+		log: slog.New(slog.NewJSONHandler(io.Discard, nil)), settings: testServiceSettings(),
+	}
+	srv := httptest.NewServer(s.routes())
+	t.Cleanup(srv.Close)
+
+	code, body := request(t, http.MethodGet, srv.URL+"/api/evidence?trace_id="+runA+"&execution_id="+executionID+"&limit=25", "")
+	if code != http.StatusOK {
+		t.Fatalf("evidence = %d %s", code, body)
+	}
+	var evidence struct {
+		Spans []Measurement `json:"spans"`
+	}
+	if err := json.Unmarshal(body, &evidence); err != nil {
+		t.Fatalf("decode evidence: %v", err)
+	}
+	if len(evidence.Spans) != 3 {
+		t.Fatalf("spans = %d, want 3", len(evidence.Spans))
+	}
+	if evidence.Spans[0].TextValue == nil || *evidence.Spans[0].TextValue != textVal {
+		t.Fatalf("span[0].TextValue = %v, want %q", evidence.Spans[0].TextValue, textVal)
+	}
+	if len(evidence.Spans[1].Missing) != 1 || evidence.Spans[1].Missing[0] != "/score/field missing" {
+		t.Fatalf("span[1].Missing = %v, want [/score/field missing]", evidence.Spans[1].Missing)
+	}
+	if evidence.Spans[2].TextValue != nil {
+		t.Fatalf("span[2].TextValue = %v, want nil", evidence.Spans[2].TextValue)
 	}
 }
 

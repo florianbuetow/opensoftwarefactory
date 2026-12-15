@@ -117,6 +117,10 @@ func TestServiceConfigGettersDistinguishMissingAndInvalidValues(t *testing.T) {
 			if err := test.get(test.missing(config)); err == nil || !strings.Contains(err.Error(), test.path+" is required") {
 				t.Fatalf("missing error = %v", err)
 			}
+			missingCfg := test.missing(config)
+			if _, err := missingCfg.settings(); err == nil || !strings.Contains(err.Error(), test.path+" is required") {
+				t.Fatalf("settings() missing error = %v", err)
+			}
 			if err := test.get(test.invalid(config)); err == nil || !strings.Contains(err.Error(), test.path) || strings.Contains(err.Error(), "is required") {
 				t.Fatalf("invalid error = %v", err)
 			}

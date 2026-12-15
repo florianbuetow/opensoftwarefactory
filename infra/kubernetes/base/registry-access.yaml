@@ -15,7 +15,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
-                values: [tool-gateway, orchestrator, factory-ui, connectors, agent-registry]
+                values: [tool-gateway, orchestrator, factory-ui, connectors, agent-registry, function-runner]
       ports:
         - protocol: TCP
           port: 8080

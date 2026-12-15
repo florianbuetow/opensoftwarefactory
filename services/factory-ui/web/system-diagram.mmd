@@ -10,6 +10,7 @@ flowchart LR
   %% describe jetstream: The durable stream of workflow events that triggers and measurements read
   %% describe runtime: What an agent step needs to think and to act
   %% describe agent: Runs one agent step: builds the prompt, calls the model, and calls tools until the step has its answer
+  %% describe fnrunner: Compiles Go WASI functions and runs pinned function steps in isolated wazero sandboxes without model calls
   %% describe llm: The one door to language models: sends each model name to its provider and records the tokens used
   %% describe mcp: Offers tools to agents over MCP: passes each call on to a registered MCP service, within its allow and deny lists
   %% describe tools: Serves the factory's own tools (dev pod, factory, skills) as MCP services
@@ -46,6 +47,7 @@ flowchart LR
 
   subgraph runtime[Agent runtime]
     agent[Agent service]
+    fnrunner[Function runner]
     llm[LLM gateway]
     mcp[MCP gateway]
     tools[Tool gateway]
@@ -85,9 +87,11 @@ flowchart LR
   ui --> evaluation
   ui --> connectors
   ui --> integrations
+  ui --> fnrunner
 
   orchestrator <--> temporal
   orchestrator --> agent
+  orchestrator --> fnrunner
   orchestrator --> blobs
   orchestrator --> jetstream
   integrations -. events .-> jetstream

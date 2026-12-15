@@ -15,12 +15,18 @@ import (
 	"time"
 )
 
-var testBlobLimits = blobLimits{MaxObjectBytes: 256 << 20, MaxHeaderValueBytes: 256}
+var testBlobLimits = blobLimits{
+	MaxObjectBytes:        256 << 20,
+	MaxHeaderValueBytes:   256,
+	MaxBatchItems:         200,
+	MaxBatchRequestBytes:  65536,
+	MaxBatchResponseBytes: 16 << 20,
+}
 
 func newTestServer(t *testing.T) (srv *httptest.Server, root string) {
 	t.Helper()
 	root = t.TempDir()
-	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +327,7 @@ func TestBuildIndexesExistingObjects(t *testing.T) {
 		} else if err := os.RemoveAll(s.traces); err != nil {
 			t.Fatal(err)
 		}
-		h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
+		h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -445,7 +451,7 @@ func TestTraceIndexIsNotAnObject(t *testing.T) {
 // BenchmarkTrace looks up a small trace in a store that holds many other objects.
 func BenchmarkTrace(b *testing.B) {
 	root := b.TempDir()
-	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits, "")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -573,5 +579,163 @@ func TestDeleteRemovesEmptyFolders(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "objects", "agents")); err != nil {
 		t.Fatalf("root folder of the remaining object removed: %v", err)
+	}
+}
+
+func TestBatchGetExistingMissingAndDeduplicated(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if resp := do(t, http.MethodPut, srv.URL+"/blobs/runs/t-1/a", "alpha", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT a: %d", resp.StatusCode)
+	}
+	if resp := do(t, http.MethodPut, srv.URL+"/blobs/runs/t-1/b", "beta", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT b: %d", resp.StatusCode)
+	}
+	if resp := do(t, http.MethodPut, srv.URL+"/blobs/runs/t-1/dir/nested", "nested", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT nested: %d", resp.StatusCode)
+	}
+
+	resp := do(t, http.MethodPost, srv.URL+"/blobs/batch", `{"ids":["runs/t-1/a","runs/t-1/missing","runs/t-1/a","runs/t-1/b","runs/t-1/dir"]}`, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch status = %d body = %s", resp.StatusCode, resp.Body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	var out batchBlobResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("unmarshal batch response: %v", err)
+	}
+	if len(out.Items) != 4 {
+		t.Fatalf("items count = %d, want 4: %+v", len(out.Items), out.Items)
+	}
+	if item := out.Items["runs/t-1/a"]; !item.Found || item.ContentType != "application/octet-stream" || string(item.Data) != "alpha" {
+		t.Fatalf("item a = %+v", item)
+	}
+	if item := out.Items["runs/t-1/b"]; !item.Found || item.ContentType != "application/octet-stream" || string(item.Data) != "beta" {
+		t.Fatalf("item b = %+v", item)
+	}
+	for _, missingID := range []string{"runs/t-1/missing", "runs/t-1/dir"} {
+		if item, ok := out.Items[missingID]; !ok || item.Found || item.ContentType != "" || len(item.Data) != 0 {
+			t.Fatalf("missing item %s = %+v (present=%v)", missingID, item, ok)
+		}
+	}
+
+	emptyResp := do(t, http.MethodPost, srv.URL+"/blobs/batch", `{"ids":[]}`, nil)
+	if emptyResp.StatusCode != http.StatusOK {
+		t.Fatalf("empty batch status = %d", emptyResp.StatusCode)
+	}
+	var emptyOut batchBlobResponse
+	if err := json.Unmarshal(emptyResp.Body, &emptyOut); err != nil || len(emptyOut.Items) != 0 {
+		t.Fatalf("empty batch = %+v err=%v", emptyOut, err)
+	}
+}
+
+func TestBatchGetValidationAndLimits(t *testing.T) {
+	limits := blobLimits{
+		MaxObjectBytes:        256 << 20,
+		MaxHeaderValueBytes:   256,
+		MaxBatchItems:         2,
+		MaxBatchRequestBytes:  64,
+		MaxBatchResponseBytes: 10,
+	}
+	h, err := newHandler(t.TempDir(), slog.New(slog.DiscardHandler), limits, "trusted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	if resp := do(t, http.MethodPut, srv.URL+"/blobs/runs/t/1", "123456", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT 1: %d", resp.StatusCode)
+	}
+	if resp := do(t, http.MethodPut, srv.URL+"/blobs/runs/t/2", "789012", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT 2: %d", resp.StatusCode)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"invalid json", `{not-json`, http.StatusBadRequest},
+		{"unknown field", `{"ids":[],"extra":true}`, http.StatusBadRequest},
+		{"missing ids", `{}`, http.StatusBadRequest},
+		{"trailing json", `{"ids":[]}{}`, http.StatusBadRequest},
+		{"invalid escaping id", `{"ids":["../secret"]}`, http.StatusBadRequest},
+		{"invalid empty id", `{"ids":[""]}`, http.StatusBadRequest},
+		{"invalid hidden id", `{"ids":[".hidden"]}`, http.StatusBadRequest},
+		{"over max_batch_items", `{"ids":["runs/t/1","runs/t/1","runs/t/2"]}`, http.StatusBadRequest},
+		{"over max_batch_request_bytes", `{"ids":["` + strings.Repeat("a", 65) + `"]}`, http.StatusRequestEntityTooLarge},
+		{"over max_batch_response_bytes", `{"ids":["runs/t/1","runs/t/2"]}`, http.StatusRequestEntityTooLarge},
+		{"within limits", `{"ids":["runs/t/1"]}`, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(t, http.MethodPost, srv.URL+"/blobs/batch", tc.body, nil)
+			if resp.StatusCode != tc.want {
+				t.Fatalf("status = %d, want %d (body=%s)", resp.StatusCode, tc.want, resp.Body)
+			}
+		})
+	}
+}
+
+func TestBatchGetRegistryProtection(t *testing.T) {
+	const key = "trusted-registry-key"
+	h, err := newHandler(t.TempDir(), slog.New(slog.DiscardHandler), testBlobLimits, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(protectRegistryFiles(h, key))
+	defer srv.Close()
+
+	auth := map[string]string{headerRegistryKey: key}
+	for _, tc := range []struct {
+		headers map[string]string
+		id      string
+		content string
+	}{
+		{auth, "agents/test/v1/agent.json", `{"name":"test"}`},
+		{auth, "policies/test/v1/policy.md", "policy"},
+		{auth, "skills/test/v1/SKILL.md", "skill"},
+		{nil, "runs/r-1/out", "output"},
+	} {
+		if resp := do(t, http.MethodPut, srv.URL+"/blobs/"+tc.id, tc.content, tc.headers); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("PUT %s: %d", tc.id, resp.StatusCode)
+		}
+	}
+
+	// Protected namespaces must be rejected without a valid registry key.
+	for _, body := range []string{
+		`{"ids":["agents/test/v1/agent.json"]}`,
+		`{"ids":["policies/test/v1/policy.md"]}`,
+		`{"ids":["skills/test/v1/SKILL.md"]}`,
+		`{"ids":["runs/r-1/out","agents/test/v1/agent.json"]}`,
+	} {
+		if resp := do(t, http.MethodPost, srv.URL+"/blobs/batch", body, nil); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("missing key for %s: status = %d, want 403", body, resp.StatusCode)
+		}
+		if resp := do(t, http.MethodPost, srv.URL+"/blobs/batch", body, map[string]string{headerRegistryKey: "wrong"}); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("wrong key for %s: status = %d, want 403", body, resp.StatusCode)
+		}
+	}
+
+	// Valid key permits reading both protected and runtime objects together.
+	resp := do(t, http.MethodPost, srv.URL+"/blobs/batch", `{"ids":["agents/test/v1/agent.json","policies/test/v1/policy.md","skills/test/v1/SKILL.md","runs/r-1/out"]}`, auth)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid key status = %d body = %s", resp.StatusCode, resp.Body)
+	}
+	var out batchBlobResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if string(out.Items["agents/test/v1/agent.json"].Data) != `{"name":"test"}` ||
+		string(out.Items["policies/test/v1/policy.md"].Data) != "policy" ||
+		string(out.Items["skills/test/v1/SKILL.md"].Data) != "skill" ||
+		string(out.Items["runs/r-1/out"].Data) != "output" {
+		t.Fatalf("unexpected items: %+v", out.Items)
+	}
+
+	// Ordinary runtime objects remain readable without a registry key.
+	if resp := do(t, http.MethodPost, srv.URL+"/blobs/batch", `{"ids":["runs/r-1/out"]}`, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("runtime-only batch status = %d, want 200", resp.StatusCode)
 	}
 }

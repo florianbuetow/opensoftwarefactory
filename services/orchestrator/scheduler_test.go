@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,10 +21,12 @@ import (
 import "opensoftwarefactory/orchestrator/pipeline"
 
 type schedMemStore struct {
-	data map[string][]byte
-	meta map[string]pipeline.Meta
-	rev  map[string]int
-	mu   sync.Mutex
+	data         map[string][]byte
+	meta         map[string]pipeline.Meta
+	rev          map[string]int
+	batchGetErr  error
+	lastBatchIDs []string
+	mu           sync.Mutex
 }
 
 func newSchedMemStore() *schedMemStore {
@@ -51,6 +54,22 @@ func (m *schedMemStore) Get(_ context.Context, id string) ([]byte, error) {
 		return nil, pipeline.ErrNotFound
 	}
 	return append([]byte{}, data...), nil
+}
+
+func (m *schedMemStore) BatchGet(_ context.Context, ids []string) (map[string][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastBatchIDs = append([]string{}, ids...)
+	if m.batchGetErr != nil {
+		return nil, m.batchGetErr
+	}
+	out := make(map[string][]byte, len(ids))
+	for _, id := range ids {
+		if data, ok := m.data[id]; ok {
+			out[id] = append([]byte{}, data...)
+		}
+	}
+	return out, nil
 }
 
 func (m *schedMemStore) GetWithRevision(_ context.Context, id string) (data []byte, rev string, err error) {
@@ -552,10 +571,11 @@ func TestScheduleHTTPAPIAndWorkflowRename(t *testing.T) {
 	}
 
 	// Merged schedule runs timeline (sqldb failure + manual run + skipped tick).
+	_ = store.Put(t.Context(), "runs/"+startedResp.TraceID+"/metadata.json", []byte(`{"status":"failed","error":"agent timed out"}`), pipeline.Meta{Creator: "orchestrator"})
 	sqldbRuns = []sqldbRunRow{{
 		TraceID: startedResp.TraceID, Workflow: "ops/triage", WorkflowVersion: 2,
 		Started: "2026-12-01T08:00:00Z", Finished: "2026-12-01T08:01:00Z", Status: "Failed",
-		Source: "schedule:" + created.ID, Error: "agent timed out",
+		Source: "schedule:" + created.ID,
 	}}
 	code, data = do(http.MethodGet, "/api/schedules/"+created.ID+"/runs", nil)
 	if code != http.StatusOK || !strings.Contains(string(data), startedResp.TraceID) || !strings.Contains(string(data), "agent timed out") {
@@ -850,5 +870,194 @@ func TestScheduleReadFromAPICanBeSentBack(t *testing.T) {
 	typo := fmt.Sprintf(`{"revision":%q,"name":"Round trip","extra_field":true,"workflow":"ops/triage","workflow_version":1,"cron":"0 9 * * 1","timezone":"Europe/Berlin","input":{"mode":"empty"}}`, current.Revision)
 	if code, body := call(http.MethodPut, "/api/schedules/"+view.ID, typo, nil); code != http.StatusBadRequest || !strings.Contains(body, "extra_field") {
 		t.Fatalf("put with a misspelled field = %d %s", code, body)
+	}
+}
+
+func TestScheduleRunsPopulatesErrorsFromBlobstoreBatch(t *testing.T) {
+	sqldbRuns := []sqldbRunRow{
+		{TraceID: "run-failed", Workflow: "ops/triage", WorkflowVersion: 2, Started: "2026-12-01T08:04:00Z", Finished: "2026-12-01T08:05:00Z", Status: "Failed", Source: "schedule:s-batch"},
+		{TraceID: "run-blocked", Workflow: "ops/triage", WorkflowVersion: 2, Started: "2026-12-01T08:03:00Z", Finished: "2026-12-01T08:04:00Z", Status: "Blocked", Source: "schedule:s-batch"},
+		{TraceID: "run-completed", Workflow: "ops/triage", WorkflowVersion: 2, Started: "2026-12-01T08:02:00Z", Finished: "2026-12-01T08:03:00Z", Status: "Completed", Source: "schedule:s-batch"},
+		{TraceID: "run-running", Workflow: "ops/triage", WorkflowVersion: 2, Started: "2026-12-01T08:01:00Z", Status: "Running", Source: "schedule:s-batch"},
+		{TraceID: "run-missing-meta", Workflow: "ops/triage", WorkflowVersion: 2, Started: "2026-12-01T08:00:00Z", Finished: "2026-12-01T08:00:30Z", Status: "Failed", Source: "schedule:s-batch"},
+	}
+	dbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"runs": sqldbRuns})
+	}))
+	defer dbSrv.Close()
+
+	srv, store, runner, _ := newSchedulerTestHarness(t, time.Date(2026, 12, 1, 8, 10, 0, 0, time.UTC), dbSrv.URL)
+	runner.statuses["run-running"] = RunStatus{TraceID: "run-running", Status: "Running"}
+	sched := Schedule{
+		ID: "s-batch", Name: "Batch test", Enabled: true,
+		Workflow: "ops/triage", WorkflowVersion: 2,
+		Cron: "0 * * * *", Timezone: "UTC",
+		MissedPolicy: missedSkip, OverlapPolicy: overlapSkip,
+		Cooldown: "0s", CooldownFrom: cooldownFromStart, CooldownScope: cooldownScopeSchedule,
+		Input: ScheduleInput{Mode: inputModeEmpty},
+	}
+	raw, _ := json.Marshal(sched)
+	_, _ = store.PutIfAbsent(t.Context(), scheduleObject(sched.ID), raw, pipeline.Meta{Creator: "test"})
+	_ = store.Put(t.Context(), "runs/run-failed/metadata.json", []byte(`{"status":"failed","error":"step crashed"}`), pipeline.Meta{Creator: "orchestrator"})
+	_ = store.Put(t.Context(), "runs/run-blocked/metadata.json", []byte(`{"status":"blocked","error":"needs credentials"}`), pipeline.Meta{Creator: "orchestrator"})
+
+	httpSrv := httptest.NewServer(srv.routes())
+	defer httpSrv.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpSrv.URL+"/api/schedules/s-batch/runs", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var body struct {
+		Runs []ScheduleRunItem `json:"runs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	gotErr := map[string]string{}
+	for _, r := range body.Runs {
+		gotErr[r.TraceID] = r.Error
+	}
+	if gotErr["run-failed"] != "step crashed" || gotErr["run-blocked"] != "needs credentials" || gotErr["run-completed"] != "" || gotErr["run-running"] != "" || gotErr["run-missing-meta"] != "" {
+		t.Fatalf("unexpected errors = %+v", gotErr)
+	}
+	// Completed and Running runs must not be requested from blobstore.
+	for _, id := range store.lastBatchIDs {
+		if strings.Contains(id, "run-completed") || strings.Contains(id, "run-running") {
+			t.Fatalf("unexpected batch ID %q in %v", id, store.lastBatchIDs)
+		}
+	}
+}
+
+func TestPopulateRunErrorsEdgeCases(t *testing.T) {
+	// Nil store is a no-op.
+	svcNil := &schedulerService{server: &server{}}
+	items := []ScheduleRunItem{{TraceID: "run-1", Status: "Failed"}}
+	svcNil.populateRunErrors(t.Context(), items)
+	if items[0].Error != "" {
+		t.Fatalf("expected empty error with nil store, got %q", items[0].Error)
+	}
+
+	// Empty traceID, existing error, running/completed status, and invalid traceID result in no batch fetch.
+	store := newSchedMemStore()
+	svc := &schedulerService{server: &server{}, store: store}
+	skipItems := []ScheduleRunItem{
+		{TraceID: "", Status: "Failed"},
+		{TraceID: "run-preset", Status: "Failed", Error: "already set"},
+		{TraceID: "run-running", Status: "Running"},
+		{TraceID: "run-done", Status: "Completed"},
+		{TraceID: "../escape", Status: "Failed"},
+	}
+	svc.populateRunErrors(t.Context(), skipItems)
+	if len(store.lastBatchIDs) != 0 {
+		t.Fatalf("expected no batch call, got %v", store.lastBatchIDs)
+	}
+
+	// Duplicate traceIDs share one batch ID; malformed JSON and empty error are ignored.
+	const dupErr = "duplicate run failed"
+	_ = store.Put(t.Context(), "runs/run-dup/metadata.json", []byte(`{"error":"`+dupErr+`"}`), pipeline.Meta{Creator: "test"})
+	_ = store.Put(t.Context(), "runs/run-badjson/metadata.json", []byte(`{bad`), pipeline.Meta{Creator: "test"})
+	_ = store.Put(t.Context(), "runs/run-noerr/metadata.json", []byte(`{"status":"failed"}`), pipeline.Meta{Creator: "test"})
+	dupItems := []ScheduleRunItem{
+		{TraceID: "run-dup", Status: "Failed"},
+		{TraceID: "run-dup", Status: "Failed"},
+		{TraceID: "run-badjson", Status: "Failed"},
+		{TraceID: "run-noerr", Status: "Failed"},
+	}
+	svc.populateRunErrors(t.Context(), dupItems)
+	if dupItems[0].Error != dupErr || dupItems[1].Error != dupErr {
+		t.Fatalf("expected both duplicate items populated, got %+v", dupItems[:2])
+	}
+	if dupItems[2].Error != "" || dupItems[3].Error != "" {
+		t.Fatalf("expected malformed/empty metadata to leave error blank, got %+v", dupItems[2:])
+	}
+	if len(store.lastBatchIDs) != 3 {
+		t.Fatalf("expected deduplicated 3 batch IDs, got %v", store.lastBatchIDs)
+	}
+
+	// BatchGet error logs a warning and leaves items unchanged.
+	var logBuf strings.Builder
+	store.batchGetErr = errors.New("blobstore down")
+	failSvc := &schedulerService{
+		server: &server{logger: slog.New(slog.NewTextHandler(&logBuf, nil))},
+		store:  store,
+	}
+	errItems := []ScheduleRunItem{{TraceID: "run-dup", Status: "Failed"}}
+	failSvc.populateRunErrors(t.Context(), errItems)
+	if errItems[0].Error != "" {
+		t.Fatalf("expected empty error on batch failure, got %q", errItems[0].Error)
+	}
+	if !strings.Contains(logBuf.String(), "blobstore down") {
+		t.Fatalf("expected warning log on batch failure, got %q", logBuf.String())
+	}
+}
+
+func TestValidateScheduleInputAndCheckOverlap(t *testing.T) {
+	store := newSchedMemStore()
+	_ = store.Put(t.Context(), "templates/tasks/daily.md", []byte("Daily: {{task}}"), pipeline.Meta{Creator: "test"})
+	_ = store.Put(t.Context(), "inputs/saved.txt", []byte("saved payload"), pipeline.Meta{Creator: "test"})
+
+	svc := &schedulerService{server: &server{}, store: store}
+
+	// Valid empty, prompt, and artifact inputs with template.
+	if err := svc.validateScheduleInput(t.Context(), &ScheduleInput{Mode: inputModeEmpty, Template: "daily"}); err != nil {
+		t.Fatalf("valid empty with template: %v", err)
+	}
+	if err := svc.validateScheduleInput(t.Context(), &ScheduleInput{Mode: inputModeArtifact, ArtifactID: "inputs/saved.txt"}); err != nil {
+		t.Fatalf("valid artifact: %v", err)
+	}
+
+	// Invalid template name, missing template, missing prompt, invalid/missing artifact, unknown mode.
+	badInputs := []ScheduleInput{
+		{Mode: inputModeEmpty, Template: "../bad"},
+		{Mode: inputModeEmpty, Template: "missing"},
+		{Mode: inputModePrompt, Prompt: "   "},
+		{Mode: inputModeArtifact, ArtifactID: "../bad"},
+		{Mode: inputModeArtifact, ArtifactID: "inputs/missing.txt"},
+		{Mode: "bogus"},
+	}
+	for _, in := range badInputs {
+		inCopy := in
+		if err := svc.validateScheduleInput(t.Context(), &inCopy); err == nil {
+			t.Fatalf("expected validation error for %+v", in)
+		}
+	}
+
+	// checkOverlap: sqldb reports running row, runner confirms Running vs Completed, and fallback to LastRunTrace.
+	dbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"runs": []sqldbRunRow{{TraceID: "run-db-1", Status: runStateRunning}},
+		})
+	}))
+	defer dbSrv.Close()
+
+	srv, _, runner, _ := newSchedulerTestHarness(t, time.Date(2026, 12, 1, 8, 10, 0, 0, time.UTC), dbSrv.URL)
+	sched := &Schedule{ID: "s-ov"}
+
+	// Runner confirms run-db-1 is Running.
+	runner.statuses["run-db-1"] = RunStatus{TraceID: "run-db-1", Status: runStateRunning}
+	if trace, active := srv.scheduler.checkOverlap(t.Context(), sched, &ScheduleState{}); !active || trace != "run-db-1" {
+		t.Fatalf("expected active run-db-1, got (%q, %v)", trace, active)
+	}
+
+	// Runner says run-db-1 is Completed, but LastRunTrace is still Running.
+	runner.statuses["run-db-1"] = RunStatus{TraceID: "run-db-1", Status: pipeline.RunCompleted}
+	runner.statuses["run-last"] = RunStatus{TraceID: "run-last", Status: runStateRunning}
+	if trace, active := srv.scheduler.checkOverlap(t.Context(), sched, &ScheduleState{LastRunTrace: "run-last"}); !active || trace != "run-last" {
+		t.Fatalf("expected active run-last, got (%q, %v)", trace, active)
+	}
+
+	// Runner has no status for run-db-1 (returns error) -> trusts sqldb Running row.
+	delete(runner.statuses, "run-db-1")
+	if trace, active := srv.scheduler.checkOverlap(t.Context(), sched, &ScheduleState{}); !active || trace != "run-db-1" {
+		t.Fatalf("expected fallback active run-db-1, got (%q, %v)", trace, active)
 	}
 }

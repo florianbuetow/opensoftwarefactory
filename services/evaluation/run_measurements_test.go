@@ -10,14 +10,19 @@ import (
 	"testing"
 )
 
+const (
+	testMeasurementsPath = "/api/measurements"
+	testTraceID          = "01900000000070008000000000000001"
+)
+
 func TestRunMeasurementsUsesTheIndexedKeyedEndpoint(t *testing.T) {
-	trace := "01900000000070008000000000000001"
+	trace := testTraceID
 	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/run-retention/"+trace {
 			writeJSON(w, http.StatusOK, map[string]any{"trace_id": trace, "retained": true, "evaluation_sets": []map[string]string{{"id": "set-1", "name": "Regression"}}})
 			return
 		}
-		if r.URL.Path == "/api/measurements" {
+		if r.URL.Path == testMeasurementsPath {
 			if r.URL.Query().Get("trace_id") != trace || r.URL.Query().Get("kind") != "judge" || r.URL.Query().Get("limit") != "7" {
 				t.Fatalf("index query = %s", r.URL.RawQuery)
 			}
@@ -50,6 +55,67 @@ func TestRunMeasurementsUsesTheIndexedKeyedEndpoint(t *testing.T) {
 	}
 	if code, body := request(t, http.MethodGet, srv.URL+"/api/run-retention/"+trace, ""); code != http.StatusOK || !strings.Contains(string(body), `"retained":true`) {
 		t.Fatalf("retention = %d %s", code, body)
+	}
+}
+
+func TestIndexedMeasurementsHydratesTextAndMissingViaBlobstoreBatch(t *testing.T) {
+	trace := testTraceID
+	fixture, blob, _ := newFixture(t)
+	textVal := "long judge text"
+	fixture.mu.Lock()
+	fixture.objects[measurementObject(kindJudge, "j-text")], _ = json.Marshal(Measurement{
+		SchemaVersion: 1, ID: "j-text", Kind: kindJudge, TraceID: trace,
+		TextValue: &textVal, Status: statusDerived, Missing: []string{},
+	})
+	fixture.objects[measurementObject(kindJudge, "j-invalid")], _ = json.Marshal(Measurement{
+		SchemaVersion: 1, ID: "j-invalid", Kind: kindJudge, TraceID: trace,
+		Status: statusInvalid, Missing: []string{"/score/expected number"},
+	})
+	fixture.mu.Unlock()
+
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testMeasurementsPath {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"measurements": []map[string]any{
+				{"id": "j-text", "kind": kindJudge, "trace_id": trace, "occurred_at": "2026-01-01T00:00:01Z", "status": statusDerived, "has_text": true},
+				{"id": "j-invalid", "kind": kindJudge, "trace_id": trace, "occurred_at": "2026-01-01T00:00:02Z", "status": statusInvalid, "has_text": false},
+				{"id": "j-num", "kind": kindJudge, "trace_id": trace, "occurred_at": "2026-01-01T00:00:03Z", "status": statusDerived, "number_value": 0.75, "has_text": false},
+			},
+			"next_cursor": "3",
+		})
+	}))
+	t.Cleanup(index.Close)
+
+	s := &service{
+		blobs: blob.URL, sqldb: index.URL, http: http.DefaultClient,
+		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		settings: testServiceSettings(),
+	}
+	srv := httptest.NewServer(s.routes())
+	t.Cleanup(srv.Close)
+
+	code, body := request(t, http.MethodGet, srv.URL+"/api/indexed-measurements?trace_id="+trace+"&kind=judge&limit=10", "")
+	if code != http.StatusOK {
+		t.Fatalf("indexed measurements = %d %s", code, body)
+	}
+	var page indexedMeasurementPage
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode page: %v", err)
+	}
+	if page.NextCursor != "3" || len(page.Measurements) != 3 {
+		t.Fatalf("page = %+v", page)
+	}
+	if page.Measurements[0].TextValue == nil || *page.Measurements[0].TextValue != textVal {
+		t.Fatalf("m[0].TextValue = %v, want %q", page.Measurements[0].TextValue, textVal)
+	}
+	if len(page.Measurements[1].Missing) != 1 || page.Measurements[1].Missing[0] != "/score/expected number" {
+		t.Fatalf("m[1].Missing = %v, want [/score/expected number]", page.Measurements[1].Missing)
+	}
+	if page.Measurements[2].NumberValue.String() != "0.75" || page.Measurements[2].TextValue != nil {
+		t.Fatalf("m[2] = %+v", page.Measurements[2])
 	}
 }
 

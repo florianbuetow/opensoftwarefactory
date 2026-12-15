@@ -1477,7 +1477,7 @@ test("the canvas menu keeps its twelve kinds of step in one Add step submenu", a
   assert.ok(labels.indexOf("Add group…") === labels.indexOf("Add step") + 1, "Add group… follows Add step");
   assert.ok(!labels.some((label) => label.startsWith("Add ") && label !== "Add step" && label !== "Add group…"), "no kind of step at the top level");
   const kinds = top.find((entry) => entry[0] === "Add step")[5].map((entry) => entry[0]);
-  assert.deepEqual([...kinds], ["Add agent", "Add human gate", "Add interactive session", "Add workflow", "Add team", "Add router", "Add service", "Add merge", "Add batch", "Add dev pod", "Add command", "Add stop dev pod"]);
+  assert.deepEqual([...kinds], ["Add agent", "Add function", "Add human gate", "Add interactive session", "Add workflow", "Add team", "Add router", "Add service", "Add merge", "Add batch", "Add dev pod", "Add command", "Add stop dev pod"]);
   assert.ok(top.length <= 9, `a short menu: ${top.length} items`);
   // The menu opens a submenu in its place, its label first to go back, by click and by the arrow keys.
   const app = fs.readFileSync(new URL("web/app.js", import.meta.url), "utf8");

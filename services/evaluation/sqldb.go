@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 func (s *service) putEvaluationSetIndex(ctx context.Context, set *EvaluationSet) (err error) {
@@ -89,17 +90,133 @@ func (s *service) sendSQLDB(ctx context.Context, method, path string, query url.
 	}
 }
 
-func (s *service) syncMeasurementToSQLDB(ctx context.Context, raw json.RawMessage) {
-	if s.sqldb == "" || s.http == nil || len(raw) == 0 {
+type sqldbMeasurementRow struct {
+	ID                  string      `json:"id"`
+	Kind                string      `json:"kind"`
+	TraceID             string      `json:"trace_id,omitempty"`
+	ExecutionID         string      `json:"execution_id,omitempty"`
+	Workflow            string      `json:"workflow,omitempty"`
+	Agent               string      `json:"agent,omitempty"`
+	Vendor              string      `json:"vendor,omitempty"`
+	Model               string      `json:"model,omitempty"`
+	Effort              string      `json:"effort,omitempty"`
+	OccurredAt          string      `json:"occurred_at,omitempty"`
+	InputTokens         *int64      `json:"input_tokens,omitempty"`
+	OutputTokens        *int64      `json:"output_tokens,omitempty"`
+	CachedInputTokens   *int64      `json:"cached_input_tokens,omitempty"`
+	UncachedInputTokens *int64      `json:"uncached_input_tokens,omitempty"`
+	ReasoningTokens     *int64      `json:"reasoning_tokens,omitempty"`
+	DurationMS          *int64      `json:"duration_ms,omitempty"`
+	MetricName          string      `json:"metric_name,omitempty"`
+	NumberValue         json.Number `json:"number_value,omitempty"`
+	ProducerTraceID     string      `json:"producer_trace_id,omitempty"`
+	TargetTraceID       string      `json:"target_trace_id,omitempty"`
+	ArtifactID          string      `json:"artifact_id,omitempty"`
+	Status              string      `json:"status,omitempty"`
+	HasText             bool        `json:"has_text"`
+}
+
+type indexedMeasurementRow struct {
+	Measurement
+	HasText bool `json:"has_text,omitempty"`
+}
+
+type indexedMeasurementRawPage struct {
+	NextCursor   string                  `json:"next_cursor"`
+	Measurements []indexedMeasurementRow `json:"measurements"`
+}
+
+func needsMeasurementHydration(row *indexedMeasurementRow) bool {
+	return row.HasText || row.Status == statusMissing || row.Status == statusInvalid
+}
+
+func (s *service) hydrateIndexedMeasurements(ctx context.Context, rows []indexedMeasurementRow) ([]Measurement, error) {
+	out := make([]Measurement, len(rows))
+	ids := make([]string, 0)
+	seen := make(map[string]struct{})
+	needIdx := make([]int, 0)
+	for i := range rows {
+		out[i] = rows[i].Measurement
+		if !needsMeasurementHydration(&rows[i]) {
+			continue
+		}
+		if rows[i].Kind == "" || rows[i].ID == "" {
+			return nil, fmt.Errorf("indexed measurement missing kind or id for hydration")
+		}
+		objectID := measurementObject(rows[i].Kind, rows[i].ID)
+		needIdx = append(needIdx, i)
+		if _, dup := seen[objectID]; !dup {
+			seen[objectID] = struct{}{}
+			ids = append(ids, objectID)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	blobs, err := s.readObjectsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, i := range needIdx {
+		objectID := measurementObject(rows[i].Kind, rows[i].ID)
+		raw, ok := blobs[objectID]
+		if !ok {
+			continue
+		}
+		var canonical struct {
+			TextValue *string  `json:"text_value,omitempty"`
+			Missing   []string `json:"missing"`
+		}
+		if err := json.Unmarshal(raw, &canonical); err != nil {
+			return nil, fmt.Errorf("decoding measurement blob %s: %w", objectID, err)
+		}
+		out[i].TextValue = canonical.TextValue
+		out[i].Missing = canonical.Missing
+	}
+	return out, nil
+}
+
+func (s *service) syncMeasurementToSQLDB(ctx context.Context, m *Measurement) {
+	if s.sqldb == "" || s.http == nil || m == nil || m.ID == "" {
 		return
 	}
-	var meta struct {
-		ID string `json:"id"`
+	occurredAt := ""
+	if !m.OccurredAt.IsZero() {
+		occurredAt = m.OccurredAt.UTC().Format(time.RFC3339Nano)
 	}
-	if json.Unmarshal(raw, &meta) != nil || meta.ID == "" {
+	row := sqldbMeasurementRow{
+		ID:                  m.ID,
+		Kind:                m.Kind,
+		TraceID:             m.TraceID,
+		ExecutionID:         m.ExecutionID,
+		Workflow:            m.Workflow,
+		Agent:               m.Agent,
+		Vendor:              m.Vendor,
+		Model:               m.Model,
+		Effort:              m.Effort,
+		OccurredAt:          occurredAt,
+		InputTokens:         m.InputTokens,
+		OutputTokens:        m.OutputTokens,
+		CachedInputTokens:   m.CachedInputTokens,
+		UncachedInputTokens: m.UncachedInputTokens,
+		ReasoningTokens:     m.ReasoningTokens,
+		DurationMS:          m.DurationMS,
+		MetricName:          m.MetricName,
+		NumberValue:         m.NumberValue,
+		ProducerTraceID:     m.ProducerTraceID,
+		TargetTraceID:       m.TargetTraceID,
+		ArtifactID:          m.ArtifactID,
+		Status:              m.Status,
+		HasText:             m.TextValue != nil,
+	}
+	raw, err := json.Marshal(row)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("marshaling measurement for sqldb failed", "id", m.ID, "error", err)
+		}
 		return
 	}
-	s.sendSQLDB(ctx, http.MethodPut, "/api/measurements/"+url.PathEscape(meta.ID), nil, raw, "syncing measurement to sqldb", "id", meta.ID)
+	s.sendSQLDB(ctx, http.MethodPut, "/api/measurements/"+url.PathEscape(m.ID), nil, raw, "syncing measurement to sqldb", "id", m.ID)
 }
 
 func (s *service) syncCostToSQLDB(ctx context.Context, cost *CurrentCost) {

@@ -62,7 +62,7 @@ func (s *service) prepareConfigRetirement(w http.ResponseWriter, r *http.Request
 			s.fail(w, http.StatusInternalServerError, err)
 			return
 		}
-		if state != "active" {
+		if state != configStateActive {
 			s.fail(w, http.StatusConflict, errors.New("configuration version is not active"))
 			return
 		}

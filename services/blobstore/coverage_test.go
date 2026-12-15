@@ -27,16 +27,19 @@ func newTestStore(t *testing.T) *store {
 	t.Helper()
 	root := t.TempDir()
 	s := &store{
-		objects:             filepath.Join(root, "objects"),
-		meta:                filepath.Join(root, "meta"),
-		traces:              filepath.Join(root, "traces"),
-		transactions:        filepath.Join(root, "transactions"),
-		logger:              slog.New(slog.DiscardHandler),
-		mu:                  &sync.Mutex{},
-		tx:                  &transactionState{},
-		indexed:             &atomic.Bool{},
-		maxObjectBytes:      testBlobLimits.MaxObjectBytes,
-		maxHeaderValueBytes: testBlobLimits.MaxHeaderValueBytes,
+		objects:               filepath.Join(root, "objects"),
+		meta:                  filepath.Join(root, "meta"),
+		traces:                filepath.Join(root, "traces"),
+		transactions:          filepath.Join(root, "transactions"),
+		logger:                slog.New(slog.DiscardHandler),
+		mu:                    &sync.Mutex{},
+		tx:                    &transactionState{},
+		indexed:               &atomic.Bool{},
+		maxObjectBytes:        testBlobLimits.MaxObjectBytes,
+		maxHeaderValueBytes:   testBlobLimits.MaxHeaderValueBytes,
+		maxBatchItems:         testBlobLimits.MaxBatchItems,
+		maxBatchRequestBytes:  testBlobLimits.MaxBatchRequestBytes,
+		maxBatchResponseBytes: testBlobLimits.MaxBatchResponseBytes,
 	}
 	for _, dir := range []string{s.objects, s.meta, s.traces, s.transactions} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -54,6 +57,7 @@ func TestHandlersFailWhenTransactionStateIsBroken(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /blobs/{id...}", s.put)
 	mux.HandleFunc("GET /blobs/{id...}", s.get)
+	mux.HandleFunc("POST /blobs/batch", s.batchGet)
 	mux.HandleFunc("DELETE /blobs/{id...}", s.delete)
 	mux.HandleFunc("GET /meta/{id...}", s.getMeta)
 	mux.HandleFunc("GET /list/{prefix...}", s.list)
@@ -66,6 +70,7 @@ func TestHandlersFailWhenTransactionStateIsBroken(t *testing.T) {
 	}{
 		{http.MethodPut, "/blobs/runs/a", "data"},
 		{http.MethodGet, "/blobs/runs/a", ""},
+		{http.MethodPost, "/blobs/batch", `{"ids":["runs/a"]}`},
 		{http.MethodDelete, "/blobs/runs/a", ""},
 		{http.MethodGet, "/meta/runs/a", ""},
 		{http.MethodGet, "/list/", ""},

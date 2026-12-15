@@ -694,8 +694,8 @@ func TestGatewayReadHealthSaveAndRemoveErrors(t *testing.T) {
 		t.Fatalf("save invalid body = %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	bareToken := `{"mcpconfig":{"transport":"streamable-http","url":"http://new.invalid/mcp","headers":{"Authorization":"Basic ${API_TOKEN}"},"api_token":"raw-token"}}`
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/services/svc", strings.NewReader(bareToken)))
+	bareAuthPayload := `{"mcpconfig":{"transport":"streamable-http","url":"http://new.invalid/mcp","headers":{"Authorization":"Basic ${API_TOKEN}"},"api_token":"raw-token"}}`
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/services/svc", strings.NewReader(bareAuthPayload)))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "requires a username or account email") || oldUp.closed {
 		t.Fatalf("saving a raw Basic auth token without a username = %d %s", rec.Code, rec.Body.String())
 	}

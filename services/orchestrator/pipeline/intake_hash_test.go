@@ -69,6 +69,9 @@ func fullDefinition() Definition {
 				TimeoutMode:     "after_start",
 				ReadOnly:        true,
 				StopOnExit:      true,
+				Function:        "demo/fn@v1",
+				Params:          map[string]any{"k": "v"},
+				Files:           []FileBinding{{Name: "in.txt", From: "earlier", Pointer: "/text"}},
 				Position:        &Point{X: 10, Y: 20.25},
 			},
 			{ID: "required-only", Service: "svc"},
@@ -94,6 +97,9 @@ func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 	withoutNewTeamFields.Steps[0].Human = false
 	withoutNewTeamFields.Steps[0].EntryChannel = ""
 	withoutNewTeamFields.Steps[0].StopOnExit = false
+	withoutNewTeamFields.Steps[0].Function = ""
+	withoutNewTeamFields.Steps[0].Params = nil
+	withoutNewTeamFields.Steps[0].Files = nil
 	withoutReadOnly := withoutNewTeamFields
 	withoutReadOnly.Steps = append([]Step(nil), withoutNewTeamFields.Steps...)
 	withoutReadOnly.Steps[0].ReadOnly = false

@@ -1334,11 +1334,22 @@ const RunsLogic = (() => {
             // A step without an agent or a link gives its name those columns (see .step-list).
             // A nested step is indented under its workflow node and named by its own ID.
             const focused = focusedStep.trace === trace && focusedStep.id === id ? "step-focus" : "";
-            const row = h("li", { className: [ref ? "" : "no-agent", link ? "" : "no-link", depth ? "step-child" : "", focused].join(" ").trim(), style: depth ? `--step-depth:${depth}` : undefined, dataset: { step: id } }, statusChip(stepState(id)),
+            const defStep = definedStep(id);
+            const fnRef = defStep?.service === "function" ? defStep.function || "" : "";
+            const [fnName, fnVer] = fnRef.split("@");
+            const fnDebugLink = fnName && fnVer && stepState(id) !== "idle"
+              ? h("a", {
+                className: "step-output step-action",
+                href: `#functions/${fnName}/${fnVer}?debug=${encodeURIComponent(trace)}&step=${encodeURIComponent(id)}`,
+                title: "Opens this function in test mode with the exact recorded inputs, files, and parameters",
+              }, "Debug with this input")
+              : null;
+            const row = h("li", { className: [ref || fnRef ? "" : "no-agent", link || fnDebugLink ? "" : "no-link", depth ? "step-child" : "", focused].join(" ").trim(), style: depth ? `--step-depth:${depth}` : undefined, dataset: { step: id } }, statusChip(stepState(id)),
               h("span", { className: "step-name", dataset: { full: id.split("/").map(titleCase).join(" / ") } }, titleCase(id.split("/").pop())), // a cut-off name shows in full on hover
               // An agent moved or deleted since the run shows as text, not as a link to another agent.
-              !ref ? null : known.has(ref) ? h("a", { className: "step-agent", href: `#agents/${name}/${version}`, title: "Opens the agent in Agents" }, ref) : h("span", { className: "step-agent" }, ref),
-              link,
+              fnRef ? h("a", { className: "step-agent", href: `#functions/${fnName}/${fnVer}`, title: "Opens the function in Functions" }, fnRef)
+                : !ref ? null : known.has(ref) ? h("a", { className: "step-agent", href: `#agents/${name}/${version}`, title: "Opens the agent in Agents" }, ref) : h("span", { className: "step-agent" }, ref),
+              link && fnDebugLink ? h("span", { className: "step-output-group" }, link, fnDebugLink) : (link || fnDebugLink),
               // A merge or batch step says what it holds, under its name.
               notes.length || failureNote ? h("span", { className: "step-notes" },
                 failureNote ? h("span", { className: "step-note error-line" }, failureNote) : null,

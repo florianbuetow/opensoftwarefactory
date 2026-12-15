@@ -38,7 +38,6 @@ type RunRow struct {
 	StartedBy       string `json:"started_by,omitempty"`
 	InputArtifact   string `json:"input_artifact,omitempty"`
 	Source          string `json:"source,omitempty"`
-	Error           string `json:"error,omitempty"`
 	WorkflowVersion int    `json:"workflow_version"`
 }
 
@@ -62,13 +61,12 @@ type MeasurementRow struct {
 	DurationMS          *int64   `json:"duration_ms,omitempty"`
 	MetricName          string   `json:"metric_name,omitempty"`
 	NumberValue         *float64 `json:"number_value,omitempty"`
-	TextValue           *string  `json:"text_value,omitempty"`
 	BoolValue           *bool    `json:"bool_value,omitempty"`
 	ProducerTraceID     string   `json:"producer_trace_id,omitempty"`
 	TargetTraceID       string   `json:"target_trace_id,omitempty"`
 	ArtifactID          string   `json:"artifact_id,omitempty"`
 	Status              string   `json:"status,omitempty"`
-	Missing             []string `json:"missing,omitempty"`
+	HasText             bool     `json:"has_text,omitempty"`
 }
 
 // CostRow is the current calculated cost for one usage measurement.
@@ -196,6 +194,15 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("POST /api/config-retirements/commit", s.commitConfigRetirement)
 	mux.HandleFunc("POST /api/config-retirements/abort", s.abortConfigRetirement)
 	mux.HandleFunc("POST /api/backfill", s.handleBackfill)
+	mux.HandleFunc("POST /api/function-builds", s.postFunctionBuild)
+	mux.HandleFunc("GET /api/function-builds/{id}", s.getFunctionBuild)
+	mux.HandleFunc("DELETE /api/function-builds/{id}", s.deleteFunctionBuild)
+	mux.HandleFunc("GET /api/function-builds/expired", s.listExpiredFunctionBuilds)
+	mux.HandleFunc("POST /api/function-diagnostics", s.postFunctionDiagnostic)
+	mux.HandleFunc("GET /api/function-diagnostics/{id}", s.getFunctionDiagnostic)
+	mux.HandleFunc("GET /api/function-diagnostics", s.listFunctionDiagnostics)
+	mux.HandleFunc("POST /api/function-artifacts", s.postRunArtifact)
+	mux.HandleFunc("GET /api/function-artifacts/authorize", s.authorizeRunArtifact)
 	return mux
 }
 
@@ -273,8 +280,8 @@ func (s *service) upsertRun(ctx context.Context, row *RunRow, removed bool) erro
 		removedInt = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO runs (trace_id, workflow, workflow_version, started_at, finished_at, status, started_by, input_artifact, source, error, removed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO runs (trace_id, workflow, workflow_version, started_at, finished_at, status, started_by, input_artifact, source, removed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(trace_id) DO UPDATE SET
 			workflow         = CASE WHEN excluded.workflow != '' THEN excluded.workflow ELSE runs.workflow END,
 			workflow_version = CASE WHEN excluded.workflow_version > 0 THEN excluded.workflow_version ELSE runs.workflow_version END,
@@ -284,9 +291,8 @@ func (s *service) upsertRun(ctx context.Context, row *RunRow, removed bool) erro
 			started_by       = CASE WHEN excluded.started_by != '' THEN excluded.started_by ELSE runs.started_by END,
 			input_artifact   = CASE WHEN excluded.input_artifact != '' THEN excluded.input_artifact ELSE runs.input_artifact END,
 			source           = CASE WHEN excluded.source != '' THEN excluded.source ELSE runs.source END,
-			error            = CASE WHEN excluded.error != '' OR excluded.status != 'Running' THEN excluded.error ELSE runs.error END,
 			removed          = CASE WHEN excluded.removed = 1 THEN 1 ELSE runs.removed END
-	`, row.TraceID, row.Workflow, row.WorkflowVersion, row.Started, row.Finished, row.Status, row.StartedBy, row.InputArtifact, row.Source, row.Error, removedInt)
+	`, row.TraceID, row.Workflow, row.WorkflowVersion, row.Started, row.Finished, row.Status, row.StartedBy, row.InputArtifact, row.Source, removedInt)
 	return err
 }
 
@@ -302,6 +308,12 @@ func (s *service) deleteRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
+	}
+	if _, err := s.db.ExecContext(r.Context(), `DELETE FROM function_diagnostics WHERE trace_id = ?`, traceID); err != nil {
+		s.log.Warn("deleting function diagnostics for removed run failed", "trace_id", traceID, "error", err)
+	}
+	if _, err := s.db.ExecContext(r.Context(), `DELETE FROM run_artifacts WHERE trace_id = ?`, traceID); err != nil {
+		s.log.Warn("deleting run artifacts for removed run failed", "trace_id", traceID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -363,7 +375,7 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 		runLimit = n
 	}
 	const query = `
-		SELECT trace_id, workflow, workflow_version, started_at, finished_at, status, started_by, input_artifact, source, error
+		SELECT trace_id, workflow, workflow_version, started_at, finished_at, status, started_by, input_artifact, source
 		FROM runs
 		WHERE removed = 0
 		  AND (? = '' OR started_at >= ?)
@@ -383,7 +395,7 @@ func (s *service) listRuns(w http.ResponseWriter, r *http.Request) {
 	out := []RunRow{}
 	for rows.Next() {
 		var r RunRow
-		if err := rows.Scan(&r.TraceID, &r.Workflow, &r.WorkflowVersion, &r.Started, &r.Finished, &r.Status, &r.StartedBy, &r.InputArtifact, &r.Source, &r.Error); err != nil {
+		if err := rows.Scan(&r.TraceID, &r.Workflow, &r.WorkflowVersion, &r.Started, &r.Finished, &r.Status, &r.StartedBy, &r.InputArtifact, &r.Source); err != nil {
 			s.fail(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -422,11 +434,9 @@ func (s *service) upsertMeasurement(ctx context.Context, m *MeasurementRow) erro
 	if m.TraceID == "" && m.TargetTraceID != "" {
 		m.TraceID = m.TargetTraceID
 	}
-	missingJSON := "[]"
-	if len(m.Missing) > 0 {
-		if b, err := json.Marshal(m.Missing); err == nil {
-			missingJSON = string(b)
-		}
+	hasText := 0
+	if m.HasText {
+		hasText = 1
 	}
 	var boolVal *int
 	if m.BoolValue != nil {
@@ -440,9 +450,9 @@ func (s *service) upsertMeasurement(ctx context.Context, m *MeasurementRow) erro
 		INSERT INTO measurements (
 			id, kind, trace_id, execution_id, workflow, agent, vendor, model, effort, occurred_at,
 			input_tokens, output_tokens, cached_input_tokens, uncached_input_tokens, reasoning_tokens,
-			duration_ms, metric_name, number_value, text_value, bool_value,
-			producer_trace_id, target_trace_id, artifact_id, status, missing_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			duration_ms, metric_name, number_value, has_text, bool_value,
+			producer_trace_id, target_trace_id, artifact_id, status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			kind = excluded.kind,
 			trace_id = excluded.trace_id,
@@ -461,18 +471,17 @@ func (s *service) upsertMeasurement(ctx context.Context, m *MeasurementRow) erro
 			duration_ms = excluded.duration_ms,
 			metric_name = excluded.metric_name,
 			number_value = excluded.number_value,
-			text_value = excluded.text_value,
+			has_text = excluded.has_text,
 			bool_value = excluded.bool_value,
 			producer_trace_id = excluded.producer_trace_id,
 			target_trace_id = excluded.target_trace_id,
 			artifact_id = excluded.artifact_id,
-			status = excluded.status,
-			missing_json = excluded.missing_json
+			status = excluded.status
 	`,
 		m.ID, m.Kind, m.TraceID, m.ExecutionID, m.Workflow, m.Agent, m.Vendor, m.Model, m.Effort, normalizeRFC3339(m.OccurredAt),
 		m.InputTokens, m.OutputTokens, m.CachedInputTokens, m.UncachedInputTokens, m.ReasoningTokens,
-		m.DurationMS, m.MetricName, m.NumberValue, m.TextValue, boolVal,
-		m.ProducerTraceID, m.TargetTraceID, m.ArtifactID, m.Status, missingJSON,
+		m.DurationMS, m.MetricName, m.NumberValue, hasText, boolVal,
+		m.ProducerTraceID, m.TargetTraceID, m.ArtifactID, m.Status,
 	)
 	return err
 }
@@ -508,8 +517,8 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	const query = `
 		SELECT id, kind, trace_id, execution_id, workflow, agent, vendor, model, effort, occurred_at,
 		       input_tokens, output_tokens, cached_input_tokens, uncached_input_tokens, reasoning_tokens,
-		       duration_ms, metric_name, number_value, text_value, bool_value,
-		       producer_trace_id, target_trace_id, artifact_id, status, missing_json
+		       duration_ms, metric_name, number_value, has_text, bool_value,
+		       producer_trace_id, target_trace_id, artifact_id, status
 		FROM measurements
 		WHERE (? = '' OR kind = ?)
 		  AND (? = '' OR trace_id = ?)
@@ -526,26 +535,21 @@ func (s *service) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	items := []MeasurementRow{}
 	for rows.Next() {
 		var m MeasurementRow
+		var hasText int
 		var boolVal sql.NullInt64
-		var missingJSON string
 		if err := rows.Scan(
 			&m.ID, &m.Kind, &m.TraceID, &m.ExecutionID, &m.Workflow, &m.Agent, &m.Vendor, &m.Model, &m.Effort, &m.OccurredAt,
 			&m.InputTokens, &m.OutputTokens, &m.CachedInputTokens, &m.UncachedInputTokens, &m.ReasoningTokens,
-			&m.DurationMS, &m.MetricName, &m.NumberValue, &m.TextValue, &boolVal,
-			&m.ProducerTraceID, &m.TargetTraceID, &m.ArtifactID, &m.Status, &missingJSON,
+			&m.DurationMS, &m.MetricName, &m.NumberValue, &hasText, &boolVal,
+			&m.ProducerTraceID, &m.TargetTraceID, &m.ArtifactID, &m.Status,
 		); err != nil {
 			s.fail(w, http.StatusInternalServerError, err)
 			return
 		}
+		m.HasText = hasText != 0
 		if boolVal.Valid {
 			v := boolVal.Int64 != 0
 			m.BoolValue = &v
-		}
-		if missingJSON != "" {
-			if err := json.Unmarshal([]byte(missingJSON), &m.Missing); err != nil {
-				s.fail(w, http.StatusInternalServerError, fmt.Errorf("decoding missing fields for measurement %s: %w", m.ID, err))
-				return
-			}
 		}
 		items = append(items, m)
 	}

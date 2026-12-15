@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -120,5 +125,130 @@ func TestExecutionMeasurementUsesTemporalTimestampsAndIdentity(t *testing.T) {
 	}
 	if measurement["duration_ms"] != int64(3250) || measurement["execution_id"] != "temporal-run" || measurement["parent_execution_id"] != "parent-run" {
 		t.Fatalf("measurement=%v", measurement)
+	}
+}
+
+type fakeWorkflowRun struct {
+	client.WorkflowRun
+	runID string
+}
+
+func (f fakeWorkflowRun) GetRunID() string { return f.runID }
+
+type fakeIntakeTemporalClient struct {
+	client.Client
+	execRun     client.WorkflowRun
+	execErr     error
+	describeRes *workflowservice.DescribeWorkflowExecutionResponse
+	describeErr error
+}
+
+func (f *fakeIntakeTemporalClient) ExecuteWorkflow(context.Context, client.StartWorkflowOptions, any, ...any) (client.WorkflowRun, error) {
+	return f.execRun, f.execErr
+}
+
+func (f *fakeIntakeTemporalClient) DescribeWorkflowExecution(context.Context, string, string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+	return f.describeRes, f.describeErr
+}
+
+func TestTemporalRunnerStartIntake(t *testing.T) {
+	dc := converter.GetDefaultDataConverter()
+	toPayload := func(v any) *commonpb.Payload {
+		p, err := dc.ToPayload(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	in := &pipeline.Input{
+		TraceID:    "trace-intake-1",
+		Prefix:     "runs/trace-intake-1",
+		Definition: pipeline.Definition{Name: "ops/triage", Version: 1},
+		Intake:     &pipeline.IntakeInput{BindingID: "b-1", EventID: "e-1"},
+	}
+
+	// Fresh start succeeds.
+	r := temporalRunner{c: &fakeIntakeTemporalClient{execRun: fakeWorkflowRun{runID: "run-fresh"}}}
+	execID, reused, err := r.StartIntake(t.Context(), in, "hash-1")
+	if err != nil || reused || execID != "run-fresh" {
+		t.Fatalf("fresh StartIntake = (%q, %v, %v)", execID, reused, err)
+	}
+
+	// Non-AlreadyStarted error is returned directly.
+	r = temporalRunner{c: &fakeIntakeTemporalClient{execErr: errors.New("temporal unavailable")}}
+	if _, _, err = r.StartIntake(t.Context(), in, "hash-1"); err == nil {
+		t.Fatal("expected non-already-started error")
+	}
+
+	alreadyErr := serviceerror.NewWorkflowExecutionAlreadyStarted("already started", "", "run-existing")
+
+	// Describe failure propagates.
+	r = temporalRunner{c: &fakeIntakeTemporalClient{execErr: alreadyErr, describeErr: errors.New("describe failed")}}
+	if _, _, err = r.StartIntake(t.Context(), in, "hash-1"); err == nil {
+		t.Fatal("expected describe error")
+	}
+
+	// Missing/corrupt memo fails decode.
+	r = temporalRunner{c: &fakeIntakeTemporalClient{
+		execErr: alreadyErr,
+		describeRes: &workflowservice.DescribeWorkflowExecutionResponse{
+			WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
+				Memo: &commonpb.Memo{Fields: map[string]*commonpb.Payload{
+					"intake_hash": toPayload(123), // wrong type for string
+				}},
+			},
+		},
+	}}
+	if _, _, err = r.StartIntake(t.Context(), in, "hash-1"); err == nil {
+		t.Fatal("expected memo decode error")
+	}
+
+	// Mismatched hash/binding/event returns errIntakeConflict.
+	r = temporalRunner{c: &fakeIntakeTemporalClient{
+		execErr: alreadyErr,
+		describeRes: &workflowservice.DescribeWorkflowExecutionResponse{
+			WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
+				Execution: &commonpb.WorkflowExecution{RunId: "run-existing"},
+				Memo: &commonpb.Memo{Fields: map[string]*commonpb.Payload{
+					"intake_hash":       toPayload("hash-other"),
+					"intake_binding_id": toPayload("b-1"),
+					"intake_event_id":   toPayload("e-1"),
+				}},
+			},
+		},
+	}}
+	if _, _, err = r.StartIntake(t.Context(), in, "hash-1"); !errors.Is(err, errIntakeConflict) {
+		t.Fatalf("expected errIntakeConflict, got %v", err)
+	}
+
+	// Missing RunId returns an error.
+	matchingMemo := &commonpb.Memo{Fields: map[string]*commonpb.Payload{
+		"intake_hash":       toPayload("hash-1"),
+		"intake_binding_id": toPayload("b-1"),
+		"intake_event_id":   toPayload("e-1"),
+	}}
+	r = temporalRunner{c: &fakeIntakeTemporalClient{
+		execErr: alreadyErr,
+		describeRes: &workflowservice.DescribeWorkflowExecutionResponse{
+			WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{Memo: matchingMemo},
+		},
+	}}
+	if _, _, err = r.StartIntake(t.Context(), in, "hash-1"); err == nil {
+		t.Fatal("expected error when RunId is empty")
+	}
+
+	// Matching memo and RunId returns reused=true.
+	r = temporalRunner{c: &fakeIntakeTemporalClient{
+		execErr: alreadyErr,
+		describeRes: &workflowservice.DescribeWorkflowExecutionResponse{
+			WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
+				Execution: &commonpb.WorkflowExecution{RunId: "run-existing"},
+				Memo:      matchingMemo,
+			},
+		},
+	}}
+	execID, reused, err = r.StartIntake(t.Context(), in, "hash-1")
+	if err != nil || !reused || execID != "run-existing" {
+		t.Fatalf("reused StartIntake = (%q, %v, %v)", execID, reused, err)
 	}
 }

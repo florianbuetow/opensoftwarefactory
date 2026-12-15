@@ -185,7 +185,7 @@ func (s *service) extractMetrics(w http.ResponseWriter, r *http.Request) {
 		default:
 			m.Revision = revision
 			created++
-			s.syncMeasurementToSQLDB(r.Context(), data)
+			s.syncMeasurementToSQLDB(r.Context(), &m)
 		}
 		records = append(records, m)
 	}

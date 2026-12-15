@@ -146,7 +146,6 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 				"trace_id": req.TraceID,
 				"status":   req.Status,
 				"finished": finishedAt,
-				"error":    req.Error,
 			})
 			if marshalErr != nil {
 				return marshalErr

@@ -1,0 +1,13 @@
+rules:
+  - id: go.no-sqlite-outside-sqldb
+    languages: [go]
+    severity: ERROR
+    message: >
+      SQLite is owned exclusively by services/sqldb as a bounded metadata index
+      over blobstore. Other services must not import SQLite drivers directly;
+      use the sqldb service API instead.
+    paths:
+      exclude:
+        - "/services/sqldb/**"
+        - "/config/ci/semgrep/**"
+    pattern-regex: '(?m)^\s*(?:import\s+)?(?:(?:\.|[A-Za-z_][A-Za-z0-9_]*)\s+)?["`](?:modernc\.org/sqlite|github\.com/mattn/go-sqlite3|github\.com/ncruces/go-sqlite3|zombiezen\.com/go/sqlite|github\.com/glebarez/go-sqlite|crawshaw\.io/sqlite)(?:/[^"`]*)?["`]'

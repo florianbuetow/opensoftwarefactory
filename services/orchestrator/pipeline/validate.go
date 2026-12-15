@@ -142,6 +142,10 @@ func validate(d *Definition, limits *OperationalLimits) error {
 			if err := validateDevPod(d.Name, s); err != nil {
 				return err
 			}
+		case FunctionService:
+			if err := validateFunction(d.Name, s); err != nil {
+				return err
+			}
 		case CommandService:
 			if strings.TrimSpace(s.Command) == "" {
 				return fmt.Errorf("workflow %q: command step %q needs the command it runs", d.Name, s.ID)
@@ -164,6 +168,9 @@ func validate(d *Definition, limits *OperationalLimits) error {
 		}
 		if s.Service != CommandService && (s.Command != "" || s.AllowFailure) {
 			return fmt.Errorf("workflow %q: step %q sets command or allow_failure, which only a command step can have", d.Name, s.ID)
+		}
+		if s.Service != FunctionService && (s.Function != "" || len(s.Params) > 0 || len(s.Files) > 0) {
+			return fmt.Errorf("workflow %q: step %q sets function, params, or files, which only a function step can have", d.Name, s.ID)
 		}
 		if s.MaxRejections != 0 && (s.Service != GateService || s.OnReject == "") {
 			return fmt.Errorf("workflow %q: step %q sets max_rejections, which only a gate step with on_reject can have", d.Name, s.ID)
@@ -707,6 +714,63 @@ func ValidateSet(definitions []Definition) error {
 	for i := range newest {
 		if err := visit(&newest[i]); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateFunction(workflowName string, s *Step) error {
+	if !agentRefPattern.MatchString(s.Function) {
+		return fmt.Errorf("workflow %q: function step %q needs a pinned function such as reports/summarize@v1", workflowName, s.ID)
+	}
+	if s.Agent != "" || len(s.Agents) > 0 || s.Question != "" || s.Workflow != "" || len(s.Workflows) > 0 || len(s.Channels) > 0 {
+		return fmt.Errorf("workflow %q: function step %q sets fields that do not belong to a function step", workflowName, s.ID)
+	}
+	depSet := map[string]bool{}
+	for _, dep := range s.DependsOn {
+		depSet[dep] = true
+	}
+	seenNames := map[string]bool{}
+	for _, fb := range s.Files {
+		name := strings.TrimSpace(fb.Name)
+		if name == "" {
+			return fmt.Errorf("workflow %q: function step %q has a file binding with an empty name", workflowName, s.ID)
+		}
+		if seenNames[name] {
+			return fmt.Errorf("workflow %q: function step %q has duplicate file binding %q", workflowName, s.ID, name)
+		}
+		seenNames[name] = true
+		from := strings.TrimSpace(fb.From)
+		if from == "" {
+			return fmt.Errorf("workflow %q: function step %q file binding %q needs a source step", workflowName, s.ID, name)
+		}
+		if len(s.DependsOn) == 0 {
+			if from != InputSource {
+				return fmt.Errorf("workflow %q: function step %q file binding %q references %q, which is not a direct input source", workflowName, s.ID, name, from)
+			}
+		} else if !depSet[from] {
+			return fmt.Errorf("workflow %q: function step %q file binding %q references %q, which is not in depends_on", workflowName, s.ID, name, from)
+		}
+		if err := validateJSONPointer(fb.Pointer); err != nil {
+			return fmt.Errorf("workflow %q: function step %q file binding %q: %w", workflowName, s.ID, name, err)
+		}
+	}
+	return nil
+}
+
+func validateJSONPointer(ptr string) error {
+	if ptr == "" {
+		return fmt.Errorf("JSON pointer must not be empty")
+	}
+	if !strings.HasPrefix(ptr, "/") {
+		return fmt.Errorf("JSON pointer %q must start with '/'", ptr)
+	}
+	for i := 0; i < len(ptr); i++ {
+		if ptr[i] == '~' {
+			if i+1 >= len(ptr) || (ptr[i+1] != '0' && ptr[i+1] != '1') {
+				return fmt.Errorf("JSON pointer %q contains an invalid escape sequence", ptr)
+			}
+			i++
 		}
 	}
 	return nil

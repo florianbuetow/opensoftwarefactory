@@ -1,0 +1,15 @@
+rules:
+  - id: python.no-sqlite-in-python
+    languages: [python]
+    severity: ERROR
+    message: >
+      SQLite is owned exclusively by services/sqldb as a bounded metadata index
+      over blobstore. Python services and scripts must not import sqlite3 directly;
+      use the sqldb service API instead.
+    paths:
+      include:
+        - services/
+        - scripts/
+      exclude:
+        - "/config/ci/semgrep/**"
+    pattern-regex: '(?m)^\s*(?:import\s+(?:[A-Za-z0-9_.,\s]*,\s*)?sqlite3\b|from\s+sqlite3(?:\.[A-Za-z0-9_]+)*\s+import\b)'

@@ -244,6 +244,9 @@ func (r *registry) routes() http.Handler {
 	mux.HandleFunc("GET /"+r.prefix+"/{path...}", r.getPath)
 	mux.HandleFunc("POST /"+r.prefix+"/{name...}", r.createVersion)
 	mux.HandleFunc("DELETE /"+r.prefix+"/{name...}", r.deleteEntry)
+	if r.prefix == agentsPrefix {
+		newFunctionsRegistry(r).mountFunctionRoutes(mux)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/healthz" && r.registryKey != "" && subtle.ConstantTimeCompare([]byte(req.Header.Get("X-Factory-Registry-Key")), []byte(r.registryKey)) != 1 {
 			writeError(w, http.StatusUnauthorized, "registry authorization required")
@@ -658,6 +661,8 @@ func (r *registry) resourceKind() string {
 	switch r.prefix {
 	case "agents":
 		return "agent"
+	case "functions":
+		return "function"
 	case "policies":
 		return "policy"
 	case "skills":
@@ -815,10 +820,17 @@ func (r *registry) indexedVersionHead(ctx context.Context, name string) (int, er
 func (r *registry) readIndexJSON(ctx context.Context, path string, target any) error {
 	ctx, cancel := context.WithTimeout(ctx, r.statusFetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.sqldbURL+path, http.NoBody)
+	base, err := url.Parse(r.sqldbURL)
 	if err != nil {
 		return err
 	}
+	rawPath, rawQuery, _ := strings.Cut(path, "?")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), http.NoBody)
+	if err != nil {
+		return err
+	}
+	req.URL.Path = strings.TrimRight(base.Path, "/") + rawPath
+	req.URL.RawQuery = rawQuery
 	resp, err := r.http.Do(req)
 	if err != nil {
 		return err

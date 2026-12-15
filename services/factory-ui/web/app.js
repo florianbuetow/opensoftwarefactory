@@ -22,6 +22,7 @@ const PAGES = [
   { name: "sessions", title: "Sessions", icon: "chat", tip: "Interactive sessions waiting for a person" },
   { name: "chats", title: "Chats", icon: "chat", tip: "Live team chats waiting for a person" },
   { name: "agents", title: "Agents", icon: "agent", tip: "Versioned agent definitions" },
+  { name: "functions", title: "Functions", icon: "fn", tip: "Versioned Go WASI functions" },
   { name: "policies", title: "Policies", icon: "policy", tip: "Versioned policies" },
   { name: "skills", title: "Skills", icon: "skill", tip: "Versioned skills" },
   { name: "mcp-gateway", title: "MCP Gateway", icon: "gateway", tip: "MCP passthrough services" },
@@ -43,7 +44,7 @@ Object.assign(SUBPAGES, { judges: { name: "judges", title: "Judges", menu: "eval
 const NAV_GROUPS = [
   { name: "Main", icon: "metrics", pages: ["overview", "metrics", "cluster", "system-diagram"] },
   { name: "Automation", icon: "history", pages: ["intake", "schedules", "events"] },
-  { name: "Factory", icon: "workflow", pages: ["workflows", "agents", "runs", "devpods", "evaluations"] },
+  { name: "Factory", icon: "workflow", pages: ["workflows", "agents", "functions", "runs", "devpods", "evaluations"] },
   { name: "Human", icon: "gate", pages: ["decisions", "sessions", "chats"] },
   { name: "Connectors", icon: "connector", pages: ["connectors", "llm-gateway", "mcp-gateway", "tools"] },
   { name: "Context", icon: "memory", pages: ["policies", "skills", "artifacts"], planned: [{ before: "artifacts", title: "Memory", note: "Planned feature", icon: "memory" }] },
@@ -58,6 +59,7 @@ const ICONS = {
   evaluation: '<path d="M3 3h10v10H3z"/><path d="M5.5 7.5l1.5 1.5 3.5-4M5.5 11h5"/>',
   gate: '<path d="M3 13V5l5-3 5 3v8"/><path d="M6 13V9h4v4"/>',
   agent: '<rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3M6 9h.01M10 9h.01"/>',
+  fn: '<path d="M11 3.5c-1.5 0-2.2.8-2.5 2.5L7.5 11c-.3 1.7-1 2.5-2.5 2.5M5.5 7.5h5"/>',
   policy: '<path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/>',
   skill: '<path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/>',
   gateway: '<path d="M2 4h4M10 4h4M6 2v4M10 2v4M4 12h8M8 6v6"/>',
@@ -1089,6 +1091,29 @@ async function pool(items, limit, fn) {
   return results;
 }
 
+// batchBlobs fetches multiple blobs in bounded POST /api/blobs/blobs/batch calls and returns
+// a Map of found blob ID -> decoded UTF-8 text.
+const BLOB_BATCH_SIZE = 200;
+async function batchBlobs(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  const out = new Map();
+  if (!unique.length) return out;
+  const decoder = new TextDecoder();
+  for (let i = 0; i < unique.length; i += BLOB_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + BLOB_BATCH_SIZE);
+    const res = await api("POST", "/api/blobs/blobs/batch", { ids: chunk });
+    const items = res?.items && typeof res.items === "object" ? res.items : {};
+    for (const [id, item] of Object.entries(items)) {
+      if (!item?.found) continue;
+      const raw = typeof item.data === "string" ? item.data : "";
+      const bytes = raw ? Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)) : new Uint8Array(0);
+      out.set(id, decoder.decode(bytes));
+    }
+  }
+  return out;
+}
+api.batchBlobs = batchBlobs;
+
 // traceQueue limits a slow request that many rows ask for at once (the listing of a run's
 // objects, which makes the blobstore scan every object): at most `limit` are in flight, so the
 // browser's few connections per host stay free for the live polls. One request per key is
@@ -1266,6 +1291,7 @@ const runIndex = {
         if (!present.has(trace)) this.forget(trace);
       }
       const now = Date.now();
+      const needMeta = [];
       for (const r of runs) {
         this.records.set(r.trace_id, r);
         if (r.status && r.status !== "Running") {
@@ -1277,11 +1303,34 @@ const runIndex = {
               workflow: r.workflow || prev?.workflow || "",
               started: r.started || prev?.started || "",
               artifacts: prev?.artifacts || {},
-              error: r.error || "",
-              blocked: r.status === "Blocked" ? String(r.error || "") : "",
+              error: "",
+              blocked: "",
               at: now,
             });
           }
+          const entry = this.statuses.get(r.trace_id);
+          if ((r.status === "Failed" || r.status === "Blocked") && entry && !entry.error && !entry.errorLoaded) {
+            needMeta.push({ trace: r.trace_id, generation: this.generations.get(r.trace_id) || 0 });
+          }
+        }
+      }
+      if (needMeta.length) {
+        const blobs = await batchBlobs(needMeta.map((item) => `runs/${item.trace}/metadata.json`));
+        for (const { trace, generation } of needMeta) {
+          if (generation !== (this.generations.get(trace) || 0)) continue;
+          const entry = this.statuses.get(trace);
+          if (!entry || entry.status === "Running") continue;
+          const raw = blobs.get(`runs/${trace}/metadata.json`);
+          let errText = "";
+          if (raw) {
+            try {
+              const meta = JSON.parse(raw);
+              if (typeof meta?.error === "string") errText = meta.error;
+            } catch { /* ignore invalid metadata JSON */ }
+          }
+          entry.error = errText || entry.error || "";
+          entry.blocked = entry.status === "Blocked" ? String(entry.error || "") : "";
+          entry.errorLoaded = true;
         }
       }
     })().finally(() => { this.loading = null; });
@@ -1799,7 +1848,7 @@ function setupPanels() {
 }
 
 // Pages whose actions record the acting person: the chip turns red there when empty.
-const NEEDS_NAME = new Set(["workflows", "decisions", "sessions", "agents", "policies", "skills", "artifacts"]);
+const NEEDS_NAME = new Set(["workflows", "decisions", "sessions", "agents", "functions", "policies", "skills", "artifacts"]);
 
 function updateNameWarning() {
   const missing = NEEDS_NAME.has(activeTab) && !creator();

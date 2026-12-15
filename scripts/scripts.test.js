@@ -16,7 +16,7 @@ test("e2e.sh dispatches the end-to-end tests, each to a script that exists, afte
   const found = cases(script);
   assert.deepEqual(found.map(([name]) => name), ["factory-tools", "ui", "ui-pages", "ui-sweep", "openobserve", "measurements-live"]);
   for (const [, file] of found) assert.ok(existsSync(path.join(root, file)), `${file} exists`);
-  assert.match(script, /tests="factory-tools ui openobserve measurements-live"/, "all of them without a test");
+  assert.match(script, /tests="factory-tools ui functions openobserve measurements-live"/, "all of them without a test");
   assert.match(script, /if ! just status >\/dev\/null 2>&1; then\n\s+printf 'The factory is not running: start it with just start\\n' >&2\n\s+exit 1/, "a stopped factory fails at once");
   assert.match(script, /node scripts\/e2e-ui\.js preflight/, "then it must be fully up");
   assert.equal((script.match(/^\s+preflight$/gm) || []).length, 2, "before all tests and before one");
@@ -25,7 +25,7 @@ test("e2e.sh dispatches the end-to-end tests, each to a script that exists, afte
 test("integration.sh dispatches the integration tests, each to a script that exists, without the cluster", () => {
   const script = read("scripts/integration.sh");
   const found = cases(script);
-  assert.deepEqual(found.map(([name]) => name), ["measurements", "factory-tools", "workflow-events", "scheduler", "github-connector", "integrations"]);
+  assert.deepEqual(found.map(([name]) => name), ["measurements", "factory-tools", "workflow-events", "scheduler", "github-connector", "integrations", "functions"]);
   for (const [, file] of found) assert.ok(existsSync(path.join(root, file)), `${file} exists`);
   assert.doesNotMatch(script, /just status|preflight/);
 });

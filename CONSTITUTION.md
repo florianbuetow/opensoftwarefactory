@@ -89,6 +89,14 @@ No service or background loop may recursively crawl or periodically scan `blobst
 
 Why: crawling and listing growing `blobstore` directories over a host-mapped filesystem is a performance antipattern that generates thousands of filesystem calls, saturates `blobstore`, and stalls the entire factory. Use key-based lookups or `sqldb` for queries and indexing instead.
 
+## SQLite is a bounded metadata index, never a data store
+
+Only `services/sqldb` may use SQLite (enforced in CI by Semgrep `go.no-sqlite-outside-sqldb` and `python.no-sqlite-in-python`).
+
+SQLite stores only short, bounded metadata and `blobstore` references: all tables are `STRICT`, no `BLOB` or payload/`*_json` columns are permitted, and every `TEXT` column is constrained to `<= 128` characters via `CHECK(length(...) <= 128)` (enforced at runtime and in `just ci`).
+
+Actual data always lives in `blobstore` (fetched by key or bounded batch key retrieval); SQLite is a rebuildable index over `blobstore`.
+
 ## Never write partial data
 
 Never persist partial or in-progress data to storage. Write a record or artifact only once it is complete. For example, while a model response is being generated or streamed, do not write incremental updates to storage as tokens arrive; write the response only after generation finishes (or fails).
@@ -167,6 +175,7 @@ Why: keeping one canonical internal unit (seconds) avoids unit mismatches across
 - Only the UI caches data. See "Only the UI caches data".
 - Workflow run operations use key-based lookups. See "Workflow run operations use key-based lookups".
 - Never crawl or scan the blobstore. See "Never crawl or scan the blobstore".
+- SQLite is a bounded metadata index, never a data store. See "SQLite is a bounded metadata index, never a data store".
 - Never write partial data. See "Never write partial data".
 - Configuration is never hardcoded. See "Configuration is never hardcoded".
 - All timeouts are config-driven. See "All timeouts are config-driven".

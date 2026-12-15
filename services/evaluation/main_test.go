@@ -135,6 +135,23 @@ func (f *fixture) blobHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, 200, map[string]any{"objects": objects})
+	case r.Method == http.MethodPost && r.URL.Path == "/blobs/batch":
+		var req struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid batch request", http.StatusBadRequest)
+			return
+		}
+		items := make(map[string]map[string]any, len(req.IDs))
+		for _, id := range req.IDs {
+			if data, ok := f.objects[id]; ok {
+				items[id] = map[string]any{"found": true, "content_type": "application/octet-stream", "data": data}
+			} else {
+				items[id] = map[string]any{"found": false}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	case strings.HasPrefix(r.URL.Path, "/blobs/"):
 		id := strings.TrimPrefix(r.URL.Path, "/blobs/")
 		if r.Method == http.MethodPut {

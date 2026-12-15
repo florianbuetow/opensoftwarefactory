@@ -42,7 +42,7 @@ func TestIndexedMeasurementEndpointsRejectInvalidQueries(t *testing.T) {
 }
 
 func TestMeasurementIndexProxyFailsClosed(t *testing.T) {
-	trace := "01900000000070008000000000000001"
+	trace := testTraceID
 	for _, test := range []struct {
 		client *http.Client
 		name   string
@@ -74,7 +74,7 @@ func TestMeasurementIndexProxyFailsClosed(t *testing.T) {
 }
 
 func TestEvaluationSetIndexClientsHandleUnavailableAndErrorResponses(t *testing.T) {
-	set := &EvaluationSet{ID: "set-1", Name: "Regression", Runs: []RunSnapshot{{TraceID: "01900000000070008000000000000001"}}}
+	set := &EvaluationSet{ID: "set-1", Name: "Regression", Runs: []RunSnapshot{{TraceID: testTraceID}}}
 	missing := &service{}
 	if err := missing.putEvaluationSetIndex(t.Context(), set); err == nil {
 		t.Fatal("put succeeded without index")
@@ -105,5 +105,42 @@ func TestEvaluationSetIndexClientsHandleUnavailableAndErrorResponses(t *testing.
 		if (status != http.StatusInternalServerError) != (deleteErr == nil) {
 			t.Fatalf("delete status %d, err %v", status, deleteErr)
 		}
+	}
+}
+
+func TestIndexedMeasurementsHydrationSkipsBatchWhenUnneededAndFailsClosedOnBatchError(t *testing.T) {
+	trace := testTraceID
+	batchCalls := 0
+	blobs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		batchCalls++
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(blobs.Close)
+
+	indexPayload := `{"measurements":[{"id":"m-1","kind":"usage","trace_id":"` + trace + `","occurred_at":"2026-01-01T00:00:01Z","status":"reported","has_text":false}],"next_cursor":""}`
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, indexPayload)
+	}))
+	t.Cleanup(index.Close)
+
+	s := &service{
+		blobs: blobs.URL, sqldb: index.URL, http: http.DefaultClient,
+		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		settings: testServiceSettings(),
+	}
+	handler := s.routes()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/indexed-measurements?trace_id="+trace+"&limit=10", http.NoBody))
+	if rec.Code != http.StatusOK || batchCalls != 0 {
+		t.Fatalf("no-hydration status=%d batchCalls=%d body=%s", rec.Code, batchCalls, rec.Body.String())
+	}
+
+	indexPayload = `{"measurements":[{"id":"m-2","kind":"judge","trace_id":"` + trace + `","occurred_at":"2026-01-01T00:00:01Z","status":"derived","has_text":true}],"next_cursor":""}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/indexed-measurements?trace_id="+trace+"&limit=10", http.NoBody))
+	if rec.Code != http.StatusBadGateway || batchCalls != 1 {
+		t.Fatalf("hydration-error status=%d batchCalls=%d body=%s", rec.Code, batchCalls, rec.Body.String())
 	}
 }

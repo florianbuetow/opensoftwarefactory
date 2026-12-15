@@ -72,7 +72,7 @@ func (c *Config) validate() error {
 				return fmt.Errorf("invalid Basic auth username")
 			}
 			if !basicToken {
-				return fmt.Errorf("Basic auth username requires Authorization: Basic %s", apiTokenPlaceholder)
+				return fmt.Errorf("basic auth username requires Authorization: Basic %s", apiTokenPlaceholder)
 			}
 		}
 	case "stdio":

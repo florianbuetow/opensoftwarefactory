@@ -223,6 +223,19 @@ func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.functions != nil {
+		for _, fnRef := range pipeline.FunctionRefs(def) {
+			fSettings, fnErr := s.functions(r.Context(), fnRef)
+			if fnErr != nil {
+				s.fail(w, http.StatusUnprocessableEntity, fmt.Errorf("workflow %q: function %q is not available: %w", def.Name, fnRef, fnErr))
+				return
+			}
+			if fSettings.ProtocolVersion != 0 && fSettings.ProtocolVersion != 1 {
+				s.fail(w, http.StatusUnprocessableEntity, fmt.Errorf("workflow %q: function %q uses unsupported ABI version %d", def.Name, fnRef, fSettings.ProtocolVersion))
+				return
+			}
+		}
+	}
 	var stored workflowView
 	err = s.change(func(c *Config) error {
 		newest, exists := c.find(def.Name, 0)

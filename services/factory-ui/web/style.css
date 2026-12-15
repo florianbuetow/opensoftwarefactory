@@ -1384,6 +1384,54 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px soli
   .ov-charts { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Functions page */
+.page-functions { display: grid; grid-template-columns: var(--list-fit, 260px) minmax(0, 1fr) var(--detail-fit, 460px); height: 100%; min-height: 0; }
+.fn-editor-panel, .fn-test-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.fn-editor-panel .panel-head { gap: 12px; }
+.fn-editor-panel .panel-body, .fn-test-panel .panel-body { padding: 24px; overflow: auto; display: flex; flex-direction: column; gap: 16px; }
+.fn-desc-row { display: flex; align-items: center; gap: 8px; }
+.fn-desc-input { flex: 1; min-width: 0; }
+.fn-field-label { font-size: .75rem; font-weight: 600; color: var(--muted); }
+.fn-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fn-imports-box { border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--canvas); }
+.fn-import-row, .fn-binding-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fn-import-row input:first-child { flex: 1; min-width: 180px; }
+.fn-ver-input { width: 110px; }
+.fn-editor-wrap { display: grid; grid-template-columns: 44px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); min-height: 360px; flex: 1; overflow: hidden; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; line-height: 1.5; }
+.fn-gutter { padding: 12px 8px; text-align: right; color: var(--muted); border-right: 1px solid var(--line); user-select: none; white-space: pre; overflow: hidden; background: var(--rail); }
+.fn-editor-stage { position: relative; min-width: 0; min-height: 360px; overflow: hidden; }
+.fn-highlight, .fn-code-input { position: absolute; inset: 0; margin: 0; padding: 12px; font: inherit; line-height: inherit; tab-size: 4; white-space: pre; overflow: auto; border: 0; box-sizing: border-box; }
+.fn-highlight { pointer-events: none; color: var(--text); }
+.fn-code-input { background: transparent; color: transparent; caret-color: var(--text); resize: none; outline: none; }
+.go-kw { color: #2f6fde; font-weight: 600; }
+.go-type { color: #7c3aed; }
+.go-string { color: #1f8a4c; }
+.go-comment { color: var(--muted); font-style: italic; }
+.go-number { color: #b7791f; }
+@media (prefers-color-scheme: dark) {
+  .go-kw { color: #6b9cf5; }
+  .go-type { color: #c4b5fd; }
+  .go-string { color: #4ade80; }
+  .go-number { color: #f5a461; }
+}
+.fn-diagnostics { border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; background: var(--canvas); }
+.fn-diag-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.fn-diag-item { display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+.fn-diag-item:hover { background: var(--hover); }
+.fn-diag-item.error .fn-diag-loc { color: var(--failed); font-weight: 600; }
+.fn-cases-bar, .fn-expected-row { display: flex; gap: 8px; align-items: center; }
+.fn-cases-bar select, .fn-expected-row input { flex: 1; min-width: 0; }
+.fn-block-label { display: flex; flex-direction: column; gap: 6px; font-size: .75rem; font-weight: 600; color: var(--muted); }
+.fn-mono-area { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; width: 100%; box-sizing: border-box; resize: vertical; }
+.fn-files-box, .fn-file-item { display: flex; flex-direction: column; gap: 8px; }
+.fn-file-head { display: flex; gap: 8px; align-items: center; }
+.fn-file-head input { flex: 1; }
+.fn-result-box { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--canvas); }
+.fn-result-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.fn-debug-banner { padding: 8px 12px; border-radius: 6px; background: var(--accent-tint); font-size: 13px; }
+.fn-step-editor { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.step-output-group { display: inline-flex; gap: 10px; align-items: center; }
+
 @media (prefers-reduced-motion: reduce) {
   .chip-running .dot, .tile.state-running .state-dot, .ctx-menu, .dialog, .panel-reveal { animation: none; }
   .caret .icon, .template-toggle .icon, .product:hover .logo-leaf, .json-summary::before { transition: none; }

@@ -11,10 +11,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tests="factory-tools ui openobserve measurements-live"
+tests="factory-tools ui functions openobserve measurements-live"
 
 usage() {
-  printf 'usage: %s [factory-tools|ui|ui-pages|ui-sweep|openobserve|measurements-live]\n' "$0" >&2
+  printf 'usage: %s [factory-tools|ui|ui-pages|ui-sweep|functions|openobserve|measurements-live]\n' "$0" >&2
   exit 2
 }
 
@@ -32,6 +32,12 @@ run() {
     ui) node scripts/e2e-ui.js ;;
     ui-pages) node scripts/e2e-ui.js pages ;;
     ui-sweep) node scripts/e2e-ui.js sweep ;;
+    functions)
+      rc=0
+      node scripts/e2e-functions.js || rc=$?
+      node scripts/e2e-ui.js sweep || rc=1
+      return "$rc"
+      ;;
     openobserve) node scripts/verify-openobserve.js ;;
     measurements-live) VERIFY_REAL_OPENOBSERVE=1 node scripts/verify-factory-measurements.js ;;
     *) usage ;;
@@ -46,7 +52,7 @@ case "${1:-}" in
       run "$test"
     done
     ;;
-  factory-tools | ui | ui-pages | ui-sweep | openobserve | measurements-live)
+  factory-tools | ui | ui-pages | ui-sweep | functions | openobserve | measurements-live)
     preflight
     run "$1"
     ;;

@@ -18,6 +18,7 @@ modules=(
     evaluation
     sqldb
     agent
+    function-runner
     factory-ui
 )
 
@@ -111,8 +112,13 @@ run_gosec() {
     local module_name=${module_path##*/}
     mkdir -p "$report_dir/security"
     # Path-scoped exceptions for operator-configured transports/URLs and HTTP localhost ingress cookie checks.
-    local exclude_rules='services/mcp-gateway/stdio\.go$:G204,G702;services/mcp-gateway/http\.go$:G704;services/connectors/github_(app|events|mcp)\.go$:G704;services/connectors/github_connect\.go$:G124,G704;services/integrations/internal/mcp/proxy\.go$:G704;services/integrations/internal/store/store\.go$:G704;services/integrations/internal/transport/client\.go$:G704'
-    if ! (cd "$module_path" && "$tool_dir/gosec" -exclude-rules="$exclude_rules" -fmt text -out "$report_dir/security/$module_name.txt" ./...); then
+    local exclude_rules='services/mcp-gateway/stdio\.go$:G204,G702;services/function-runner/internal/builder/builder\.go$:G204;services/mcp-gateway/http\.go$:G704;services/connectors/github_(app|events|mcp)\.go$:G704;services/connectors/github_connect\.go$:G124,G704;services/integrations/internal/mcp/proxy\.go$:G704;services/integrations/internal/store/store\.go$:G704;services/integrations/internal/transport/client\.go$:G704'
+    local extra_args=()
+    if [[ "$module_name" == "blobstore" ]]; then
+        # Runtime data lives below services/blobstore/data (including stored function source blobs).
+        extra_args=(-exclude-dir=data)
+    fi
+    if ! (cd "$module_path" && "$tool_dir/gosec" "${extra_args[@]}" -exclude-rules="$exclude_rules" -fmt text -out "$report_dir/security/$module_name.txt" ./...); then
         printf 'gosec report [%s]: %s\n' "$module_name" "$report_dir/security/$module_name.txt" >&2
         cat "$report_dir/security/$module_name.txt" >&2
         return 1

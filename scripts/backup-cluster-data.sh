@@ -11,7 +11,7 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 mkdir -p backups "$staging/blobstore" "$staging/config"
 
-for kind in agents teams workflows skills policies llm-gateway mcp-gateway connectors \
+for kind in agents functions teams workflows skills policies llm-gateway mcp-gateway connectors \
     schedules intake-bindings templates measurement-config; do
     found=0
     for part in meta objects; do

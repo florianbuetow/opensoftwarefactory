@@ -9,6 +9,7 @@ import (
 
 const (
 	configKindAgent    = "agent"
+	configKindFunction = "function"
 	configKindRun      = "run"
 	configKindWorkflow = "workflow"
 	configStateActive  = "active"
@@ -37,7 +38,7 @@ func validConfigIdentity(id ConfigIdentity) bool {
 		return false
 	}
 	switch id.Kind {
-	case configKindAgent, "binding", "policy", configKindRun, "schedule", "skill", configKindWorkflow:
+	case configKindAgent, configKindFunction, "binding", "policy", configKindRun, "schedule", "skill", configKindWorkflow:
 		return true
 	default:
 		return false
@@ -46,7 +47,7 @@ func validConfigIdentity(id ConfigIdentity) bool {
 
 func immutableConfigKind(kind string) bool {
 	switch kind {
-	case configKindAgent, "policy", "skill", configKindWorkflow:
+	case configKindAgent, configKindFunction, "policy", "skill", configKindWorkflow:
 		return true
 	default:
 		return false

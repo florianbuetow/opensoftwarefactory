@@ -78,8 +78,8 @@ issues:
         - gocritic
       text: "^hugeParam: "
       source: "jetstream\\.(StreamConfig|ConsumerConfig)"
-    # Operator-configured command in mcpconfig.json (stdio transport) and test fixture subprocesses.
-    - path: ^stdio\.go$
+    # Operator-configured command in mcpconfig.json (stdio transport), function-runner Go toolchain, and test fixture subprocesses.
+    - path: ^(stdio|internal/builder/builder)\.go$
       linters:
         - gosec
       text: "G204|G702"

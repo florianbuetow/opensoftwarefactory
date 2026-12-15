@@ -27,7 +27,7 @@ function setup(page, responder) {
   }
   for (const id of ["tab-evaluations", "tab-events", "tab-intake", "tab-pricing", "tab-metrics", "tab-judges", "evaluation-new-slot"]) h("div", { id });
   elements.get("evaluation-new-slot").parentElement = h("div");
-  const context = { h, $: id => elements.get(id), tabs: {}, URLSearchParams, Date, Set, Map, JSON, Number, crypto: { randomUUID: () => "test-id" },
+  const context = { h, $: id => elements.get(id), tabs: {}, URLSearchParams, Date, Set, Map, JSON, Number, atob, TextDecoder, crypto: { randomUUID: () => "test-id" },
     localStorage: { getItem: () => null, setItem() {} },
     titleCase: id => `Title(${id})`, midTruncate: (text, max) => text.length <= max ? text : `${text.slice(0, 4)}…`,
     document: { createElementNS: (_, tag) => h(tag) },
@@ -39,6 +39,9 @@ function setup(page, responder) {
     api: async (...args) => { requests.push(args); return responder(...args); },
   };
   vm.createContext(context);
+  const app = fs.readFileSync(new URL("web/app.js", import.meta.url), "utf8");
+  const batchSrc = app.slice(app.indexOf("const BLOB_BATCH_SIZE ="), app.indexOf("// traceQueue limits"));
+  vm.runInContext(batchSrc, context);
   for (const file of ["measurement-controls", page]) vm.runInContext(fs.readFileSync(new URL(`web/${file}.js`, import.meta.url), "utf8"), context);
   return { context, elements, nodes, requests, timers };
 }
@@ -67,12 +70,36 @@ test("event viewer bounds retained rows and closes only its viewer session", asy
   assert.ok(f.requests.every(([, p]) => !p.includes("intake")));
 });
 
-test("text judge findings retain target, producer and artifact links", async () => {
-  const f = setup("metrics", (_, route) => route.includes("/measurements?") ? { items: [{ metric_name: "explanation", text_value: "The output preserves evidence.", target_trace_id: "target", producer_trace_id: "producer", artifact_id: "runs/producer/output.json", status: "derived" }] } : { series: [], coverage: { known: 0, missing: 0 } });
+test("text judge findings batch-fetch blob details and retain target, producer and artifact links", async () => {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+  const f = setup("metrics", (method, route) => {
+    if (route.includes("/measurements?")) {
+      return {
+        items: [
+          { id: "m-1", metric_name: "explanation", has_text: true, target_trace_id: "target", producer_trace_id: "producer", artifact_id: "runs/producer/output.json", status: "derived" },
+          { id: "m-2", metric_name: "coverage", has_text: false, target_trace_id: "target", status: "missing" },
+          { id: "m-3", metric_name: "score", has_text: false, target_trace_id: "target", status: "derived" },
+        ],
+      };
+    }
+    if (method === "POST" && route === "/api/blobs/blobs/batch") {
+      return {
+        items: {
+          "measurements/judge/m-1.json": { found: true, data: b64({ text_value: "The output preserves evidence." }) },
+          "measurements/judge/m-2.json": { found: true, data: b64({ missing: ["field /score absent"] }) },
+        },
+      };
+    }
+    return { series: [], coverage: { known: 0, missing: 0 } };
+  });
   f.context.tabs.metrics.show(); f.elements.get("metric-name").value = "input_tokens"; f.elements.get("metric-name").onchange(); f.elements.get("metric-group").value = "model";
   f.elements.get("metric-from").value = "2026-11-21T09:00"; f.elements.get("metric-to").value = "2026-11-21T11:00";
   f.nodes.find(n => n.tag === "form").onsubmit({ preventDefault() {} }); await settle();
+  const batchCalls = f.requests.filter(([m, p]) => m === "POST" && p === "/api/blobs/blobs/batch");
+  assert.equal(batchCalls.length, 1);
+  assert.deepEqual(Array.from(batchCalls[0][2].ids), ["measurements/judge/m-1.json", "measurements/judge/m-2.json"]);
   assert.ok(f.nodes.some(n => n.tag === "p" && n.children.includes("The output preserves evidence.")));
+  assert.ok(f.nodes.some(n => n.tag === "p" && n.children.includes("field /score absent")));
   for (const href of ["#runs/target", "#runs/producer", "#artifacts/runs/producer/output.json"]) assert.ok(f.nodes.some(n => n.href === href));
 });
 

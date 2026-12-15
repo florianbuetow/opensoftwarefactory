@@ -18,8 +18,9 @@ import (
 )
 
 type transactionState struct {
-	err  atomic.Pointer[error]
-	keys [64]sync.RWMutex
+	err   atomic.Pointer[error]
+	dirMu sync.RWMutex
+	keys  [64]sync.RWMutex
 }
 
 func (t *transactionState) fatalErr() error {
@@ -156,6 +157,8 @@ func (s *store) commitPut(id string, body io.Reader, meta *Meta, condition putCo
 	if condition.kind == conditionMatch && (!exists || current.Revision == "" || current.Revision != condition.revision) {
 		return "", http.StatusPreconditionFailed, nil
 	}
+	s.tx.dirMu.RLock()
+	defer s.tx.dirMu.RUnlock()
 	err = ensureDirDurable(filepath.Dir(object), s.objects)
 	if err != nil {
 		return "", 0, err
@@ -277,6 +280,9 @@ func (s *store) replayTransaction(journalPath string, j *transactionJournal) err
 				return errors.New("invalid staged object path")
 			}
 		}
+		if err := ensureDirDurable(filepath.Dir(object), s.objects); err != nil {
+			return err
+		}
 		if j.Stage != "" {
 			if err := os.Rename(j.Stage, object); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -308,11 +314,15 @@ func (s *store) replayTransaction(journalPath string, j *transactionJournal) err
 			s.dropTraceEntry(j.PreviousTrace, j.ID)
 			s.mu.Unlock()
 		}
-		if err := pruneEmpty(filepath.Dir(object), s.objects); err != nil {
-			return err
+		s.tx.dirMu.Lock()
+		objPruneErr := pruneEmpty(filepath.Dir(object), s.objects)
+		metaPruneErr := pruneEmpty(filepath.Dir(metaPath), s.meta)
+		s.tx.dirMu.Unlock()
+		if objPruneErr != nil {
+			return objPruneErr
 		}
-		if err := pruneEmpty(filepath.Dir(metaPath), s.meta); err != nil {
-			return err
+		if metaPruneErr != nil {
+			return metaPruneErr
 		}
 	}
 	if err := os.Remove(journalPath); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -11,10 +11,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tests="measurements factory-tools workflow-events scheduler github-connector integrations"
+tests="measurements factory-tools workflow-events scheduler github-connector integrations functions"
 
 usage() {
-  printf 'usage: %s [measurements|factory-tools|workflow-events|scheduler|github-connector|integrations]\n' "$0" >&2
+  printf 'usage: %s [measurements|factory-tools|workflow-events|scheduler|github-connector|integrations|functions]\n' "$0" >&2
   exit 2
 }
 
@@ -26,6 +26,7 @@ run() {
     scheduler) node scripts/verify-scheduler.js ;;
     github-connector) node scripts/verify-github-connector.js ;;
     integrations) node scripts/verify-integrations.js ;;
+    functions) node scripts/verify-functions-integration.js ;;
     *) usage ;;
   esac
 }
@@ -37,6 +38,6 @@ case "${1:-}" in
       run "$test"
     done
     ;;
-  measurements | factory-tools | workflow-events | scheduler | github-connector | integrations) run "$1" ;;
+  measurements | factory-tools | workflow-events | scheduler | github-connector | integrations | functions) run "$1" ;;
   *) usage ;;
 esac

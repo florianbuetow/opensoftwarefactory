@@ -656,10 +656,10 @@ const WorkflowLogic = (() => {
   const G = WorkflowGraph;
   const { TILE_W, TILE_H, TOP, ROW_H, COL_W, el, inPort, outPort, kind, edgePath, fit } = G;
   const L = WorkflowLogic;
-  const SPECIAL = ["agent", "gate", "interactive", "route", "workflow", "team", "merge", "batch", ...L.POD_KINDS];
-  const TYPE_NAME = { agent: "Agent", gate: "Human Gate", interactive: "Interactive Session", route: "Router", workflow: "Workflow", team: "Team", merge: "Merge", batch: "Batch", devpod: "Dev Pod", "devpod-stop": "Stop Dev Pod", command: "Command" };
+  const SPECIAL = ["agent", "function", "gate", "interactive", "route", "workflow", "team", "merge", "batch", ...L.POD_KINDS];
+  const TYPE_NAME = { agent: "Agent", function: "Function", gate: "Human Gate", interactive: "Interactive Session", route: "Router", workflow: "Workflow", team: "Team", merge: "Merge", batch: "Batch", devpod: "Dev Pod", "devpod-stop": "Stop Dev Pod", command: "Command" };
   // A new step is named by its kind and the lowest free number: Step 1, Dev Pod 1, Stop Dev Pod 1.
-  const STEP_WORD = { agent: "step", devpod: "dev-pod", "devpod-stop": "stop-dev-pod" };
+  const STEP_WORD = { agent: "step", function: "function", devpod: "dev-pod", "devpod-stop": "stop-dev-pod" };
   // An agent step runs one agent; an interactive step lets a person chat with its main agent
   // (agent) and any further ones (agents).
   const usesAgent = (s) => s.service === "agent" || s.service === "interactive";
@@ -671,7 +671,7 @@ const WorkflowLogic = (() => {
     edit: null, // the copy on the canvas: a stored version with the edits made since
     baseline: "", // the fingerprint of that version as stored
     selected: null, dirty: false, saving: false, loaded: false,
-    loadError: "", stale: true, agentRefs: [], agentsLoaded: false, inspectorOpen: true,
+    loadError: "", stale: true, agentRefs: [], agentsLoaded: false, functionEntries: [], functionsLoaded: false, inspectorOpen: true,
     repos: [], reposLoaded: false, reposError: "", // the Git repositories of the Connectors page, for a dev pod step
     podDefaults: null,
     path: [], // references of the workflows the current one was opened through, root first
@@ -900,6 +900,7 @@ const WorkflowLogic = (() => {
   function subtitle(s) {
     switch (s.service) {
       case "agent": case "interactive": return missingAgent(s) ? `Missing: ${missingRef(s)}` : s.agent || "";
+      case "function": return s.function || "No function";
       case "gate": return s.question || "";
       case "route": return "";
       case "merge": case "batch": return L.nodeSubtitle(s);
@@ -1817,6 +1818,143 @@ const WorkflowLogic = (() => {
 
   // rulesEditor is the small list editor of a dev pod's rules: each blocks a tool call of the
   // agent (by tool, path and content or command) and answers it with a message.
+  function functionEditor(step) {
+    if (!state.functionsLoaded) {
+      state.functionsLoaded = true;
+      fetch("/api/functions/functions").then((r) => (r.ok ? r.json() : [])).then((data) => {
+        state.functionEntries = Array.isArray(data) ? data : (data.entries || []);
+        renderInspector();
+      }).catch(() => {});
+    }
+    const [curName = "", curVer = ""] = String(step.function || "").split("@");
+    const entryNames = state.functionEntries.map((e) => e.name);
+    if (curName && !entryNames.includes(curName)) entryNames.unshift(curName);
+    const fnSel = h("select", {
+      "aria-label": "Function",
+      onchange: (e) => {
+        const picked = e.target.value;
+        if (!picked) { delete step.function; } else {
+          const ent = state.functionEntries.find((x) => x.name === picked);
+          const newest = ent?.latest || ent?.versions?.[ent.versions.length - 1] || "v1";
+          step.function = `${picked}@${newest}`;
+        }
+        markDirty();
+        renderCanvas();
+        renderInspector();
+      },
+    },
+      h("option", { value: "", selected: !curName }, "No function"),
+      ...entryNames.map((n) => h("option", { value: n, selected: n === curName }, titleCase(n))),
+    );
+
+    const curEntry = state.functionEntries.find((x) => x.name === curName);
+    const versions = [...(curEntry?.versions || [])].reverse();
+    if (curVer && !versions.includes(curVer)) versions.unshift(curVer);
+    const verSel = h("select", {
+      "aria-label": "Function version",
+      disabled: !curName,
+      onchange: (e) => {
+        step.function = `${curName}@${e.target.value}`;
+        markDirty();
+        renderCanvas();
+        renderInspector();
+      },
+    }, ...versions.map((v, idx) => h("option", { value: v, selected: v === curVer }, idx === 0 && curEntry?.versions?.includes(v) ? `${v} (newest)` : v)));
+
+    const openLink = curName && curVer
+      ? h("a", { className: "inline-link", href: `#functions/${curName}/${curVer}`, title: "Opens this pinned function version in Functions" }, "Open function")
+      : null;
+
+    const paramsErr = h("div", { className: "field-error" });
+    const paramsText = step.params && Object.keys(step.params).length ? JSON.stringify(step.params, null, 2) : "{}";
+    const paramsArea = h("textarea", {
+      className: "fn-mono-area",
+      rows: 3,
+      spellcheck: false,
+      "aria-label": "Parameters JSON",
+      oninput: (e) => {
+        const raw = e.target.value.trim();
+        if (!raw || raw === "{}") {
+          delete step.params;
+          paramsErr.textContent = "";
+          markDirty();
+          return;
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            paramsErr.textContent = "Parameters must be a JSON object.";
+            return;
+          }
+          step.params = parsed;
+          paramsErr.textContent = "";
+          markDirty();
+        } catch (err) {
+          paramsErr.textContent = `Invalid JSON: ${err.message}`;
+        }
+      },
+    });
+    paramsArea.value = paramsText;
+
+    const sources = (step.depends_on && step.depends_on.length) ? step.depends_on : ["input"];
+    const bindings = Array.isArray(step.files) ? step.files : [];
+    const bindRows = bindings.map((fb, idx) => {
+      const nameIn = h("input", {
+        value: fb.name || "",
+        placeholder: "report",
+        "aria-label": "File name",
+        oninput: (e) => { fb.name = e.target.value; markDirty(); },
+      });
+      const fromSel = h("select", {
+        "aria-label": "From step",
+        onchange: (e) => { fb.from = e.target.value; markDirty(); },
+      }, ...sources.map((src) => h("option", { value: src, selected: fb.from === src }, src)));
+      const ptrIn = h("input", {
+        value: fb.pointer || "",
+        placeholder: "/report/artifact_id",
+        "aria-label": "JSON pointer",
+        oninput: (e) => { fb.pointer = e.target.value; markDirty(); },
+      });
+      const rmBtn = h("button", {
+        type: "button",
+        className: "danger",
+        onclick: () => {
+          step.files.splice(idx, 1);
+          if (!step.files.length) delete step.files;
+          markDirty();
+          renderInspector();
+        },
+      }, "Remove");
+      return h("div", { className: "fn-binding-row" }, nameIn, fromSel, ptrIn, rmBtn);
+    });
+    const addBindBtn = h("button", {
+      type: "button",
+      onclick: () => {
+        if (!Array.isArray(step.files)) step.files = [];
+        step.files.push({ name: "report", from: sources[0], pointer: "/artifact_id" });
+        markDirty();
+        renderInspector();
+      },
+    }, "Add file binding");
+
+    return h("div", { className: "fn-step-editor" },
+      h("div", { className: "field-row" },
+        h("div", { className: "field" }, h("label", {}, "Function"), fnSel),
+        h("div", { className: "field" }, h("label", {}, "Version"), verSel),
+        ...(openLink ? [openLink] : []),
+      ),
+      h("div", { className: "field-wide" },
+        h("label", {}, "Parameters (JSON)"),
+        paramsArea,
+        paramsErr,
+      ),
+      h("div", { className: "field-wide" },
+        h("div", { className: "fn-section-bar" }, h("label", {}, "File bindings"), addBindBtn),
+        ...(bindRows.length ? bindRows : [h("div", { className: "muted" }, "No file bindings")]),
+      ),
+    );
+  }
+
   function rulesEditor(s) {
     const rules = Array.isArray(s.rules) ? s.rules : [];
     const part = (i, key, label, control, tip, className = "") => {
@@ -2003,7 +2141,8 @@ const WorkflowLogic = (() => {
       // A command gets its own full-width row, like a question; so do a dev pod's protected paths and rules.
       command ? field("Command", "command", command, false, "The command the step runs in the dev pod, in /workspace; its exit code decides the step") : null,
       protectedPaths ? h("div", { className: "field-wide" }, field("Protected paths", "protected", protectedPaths, false, "Files and folders the agent cannot change, one glob per line, such as tests/** or verify.sh")) : null,
-      s.service === "devpod" ? rulesEditor(s) : null);
+      s.service === "devpod" ? rulesEditor(s) : null,
+      s.service === "function" ? functionEditor(s) : null);
     if (allowFailure) { allowFailure.id = fid("allow_failure"); allowFailure.dataset.field = "allow_failure"; }
     if (readOnlyPod) { readOnlyPod.id = fid("read_only"); readOnlyPod.dataset.field = "read_only"; }
     if (stopOnExitPod) { stopOnExitPod.id = fid("stop_on_exit"); stopOnExitPod.dataset.field = "stop_on_exit"; }
@@ -2671,6 +2810,7 @@ const WorkflowLogic = (() => {
         // The twelve kinds of step sit in one submenu, so the menu itself stays short.
         ["Add step", null, "", "Adds a step of a kind you choose, without connections", false, [
           ["Add agent", () => addStep("agent"), "", "Adds an agent node without connections"],
+          ["Add function", () => addStep("function"), "", "Adds a Go WASI function node without connections"],
           ["Add human gate", () => addStep("gate"), "", "Adds a human approval node without connections"],
           ["Add interactive session", () => addStep("interactive"), "", "Adds a chat session node without connections"],
           ["Add workflow", () => addStep("workflow"), "", "Adds a child workflow node without connections"],

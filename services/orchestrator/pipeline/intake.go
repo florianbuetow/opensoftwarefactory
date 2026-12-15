@@ -24,7 +24,7 @@ var (
 		"member_positions", "on_reject", "max_rejections", "repository", "source_branch", "work_branch", "name",
 		"protected", "rules", "command", "allow_failure", "depends_on", "timeout", "max_attempts", "capacity", "size",
 		"input_timeout", "position", "source_commit", "timeout_seconds", "timeout_mode", "read_only",
-		"human", "entry_channel", "stop_on_exit",
+		"human", "entry_channel", "stop_on_exit", "function", "params", "files",
 	}
 )
 

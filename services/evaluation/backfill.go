@@ -370,7 +370,7 @@ func (s *service) enqueueBackfillMeasurement(ctx context.Context, m *Measurement
 	if _, err := s.writeObject(ctx, objectID, m, "*"); err != nil {
 		return 0, err
 	}
-	s.syncMeasurementToSQLDB(ctx, raw)
+	s.syncMeasurementToSQLDB(ctx, m)
 	if m.Kind == kindUsage {
 		if err := s.computeAndPersistCost(ctx, m, generation); err != nil {
 			return 0, err

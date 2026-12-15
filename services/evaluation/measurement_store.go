@@ -97,6 +97,57 @@ func (s *service) readObjectLimited(ctx context.Context, id string, limit int64)
 	return storedObject{Data: data, Revision: trimETag(resp.Header.Get("ETag")), Created: created}, total, nil
 }
 
+func (s *service) readObjectsBatch(ctx context.Context, ids []string) (found map[string][]byte, err error) {
+	if len(ids) == 0 {
+		return map[string][]byte{}, nil
+	}
+	if s.blobs == "" || s.http == nil {
+		return nil, errors.New("blobstore is unavailable")
+	}
+	payload, err := json.Marshal(struct {
+		IDs []string `json:"ids"`
+	}{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	req, err := s.newRequest(ctx, s.blobs, http.MethodPost, "/blobs/batch", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = closeAfter(err, resp.Body) }()
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("batch reading blobs: %s", resp.Status)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxJSONResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > s.settings.MaxJSONResponseBytes {
+		return nil, errors.New("batch blob response exceeds configured limit")
+	}
+	var result struct {
+		Items map[string]struct {
+			Data  []byte `json:"data"`
+			Found bool   `json:"found"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decoding batch blob response: %w", err)
+	}
+	found = make(map[string][]byte, len(result.Items))
+	for id, item := range result.Items {
+		if item.Found {
+			found[id] = item.Data
+		}
+	}
+	return found, nil
+}
+
 func (s *service) writeObject(ctx context.Context, id string, value any, condition string) (revision string, err error) {
 	data, err := json.Marshal(value)
 	if err != nil {

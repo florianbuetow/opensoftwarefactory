@@ -278,11 +278,6 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.Revision = ""
-	data, err := json.Marshal(m)
-	if err != nil {
-		s.dependencyFailure(w, err)
-		return
-	}
 	revision, err := s.writeObject(r.Context(), measurementObject(m.Kind, m.ID), m, condition)
 	if errors.Is(err, errPrecondition) {
 		s.fail(w, 412, err)
@@ -292,7 +287,7 @@ func (s *service) putMeasurement(w http.ResponseWriter, r *http.Request) {
 		s.dependencyFailure(w, err)
 		return
 	}
-	s.syncMeasurementToSQLDB(r.Context(), data)
+	s.syncMeasurementToSQLDB(r.Context(), &m)
 	if m.Kind == kindUsage {
 		if costErr := s.computeAndPersistCost(r.Context(), &m, 1); costErr != nil {
 			s.dependencyFailure(w, costErr)

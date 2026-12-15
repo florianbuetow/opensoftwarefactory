@@ -151,7 +151,7 @@ func TestStartupRecoversInterruptedPut(t *testing.T) {
 			if err = writeJSONAtomic(filepath.Join(transactions, "interrupted.json"), j); err != nil {
 				t.Fatal(err)
 			}
-			h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
+			h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +168,7 @@ func TestStartupRecoversInterruptedPut(t *testing.T) {
 
 func TestStartupRecoversInterruptedDelete(t *testing.T) {
 	root := t.TempDir()
-	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
+	h, err := newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestStartupRecoversInterruptedDelete(t *testing.T) {
 	if err = writeJSONAtomic(filepath.Join(root, "transactions", "interrupted-delete.json"), j); err != nil {
 		t.Fatal(err)
 	}
-	h, err = newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits)
+	h, err = newHandler(root, slog.New(slog.DiscardHandler), testBlobLimits, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,5 +308,62 @@ func TestSlowUploadDoesNotBlockOtherKeys(t *testing.T) {
 	}
 	if err := <-uploadDone; err != nil {
 		t.Fatalf("slow upload failed: %v", err)
+	}
+}
+
+func TestConcurrentPutAndDeleteInSameDirectoryNeverPrunesActiveDir(t *testing.T) {
+	srv, _ := newTestServer(t)
+	const workers = 6
+	const iterations = 25
+
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			client := &http.Client{Timeout: 5 * time.Second}
+			for i := range iterations {
+				key := fmt.Sprintf("workflow-events/w%d-k%d.json", workerID, i)
+				putReq, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/blobs/"+key, strings.NewReader(`{"ok":true}`))
+				if err != nil {
+					errCh <- err
+					return
+				}
+				putResp, err := client.Do(putReq)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				body, _ := io.ReadAll(putResp.Body)
+				_ = putResp.Body.Close()
+				if putResp.StatusCode != http.StatusNoContent {
+					errCh <- fmt.Errorf("PUT %s: %d %s", key, putResp.StatusCode, string(body))
+					return
+				}
+
+				delReq, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/blobs/"+key, http.NoBody)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				delResp, err := client.Do(delReq)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				delBody, _ := io.ReadAll(delResp.Body)
+				_ = delResp.Body.Close()
+				if delResp.StatusCode != http.StatusNoContent {
+					errCh <- fmt.Errorf("DELETE %s: %d %s", key, delResp.StatusCode, string(delBody))
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }

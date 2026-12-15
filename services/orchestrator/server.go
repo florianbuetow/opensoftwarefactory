@@ -164,6 +164,7 @@ type server struct {
 	httpClient            *http.Client
 	agents                func(ctx context.Context, ref string) (AgentSettings, error)
 	agentsWithPolicies    func(ctx context.Context, ref string, policies *replayPolicyPins) (AgentSettings, error)
+	functions             func(ctx context.Context, ref string) (FunctionSettings, error)
 	logger                *slog.Logger
 	events                *eventService
 	workflows             *workflowStore
@@ -416,6 +417,7 @@ func (s *server) launchWorkflowRunPinned(ctx context.Context, c Config, def *pip
 	if putErr := s.blobs.Put(runCtx, input, body, pipeline.Meta{Creator: startedBy, TraceID: traceID}); putErr != nil {
 		return RunRecord{}, putErr
 	}
+	s.recordRunArtifact(runCtx, input, traceID, run.ExecutionID, pipeline.InputSource, 1, startedBy)
 	record, err := json.MarshalIndent(run, "", "  ")
 	if err != nil {
 		return RunRecord{}, err

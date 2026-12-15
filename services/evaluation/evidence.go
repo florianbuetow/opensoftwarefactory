@@ -119,12 +119,17 @@ func (s *service) indexedExecutionMeasurements(r *http.Request, traceID, cursor 
 	if resp.StatusCode/100 != 2 {
 		return indexedMeasurementPage{}, fmt.Errorf("measurement index returned %s", resp.Status)
 	}
-	var page indexedMeasurementPage
+	var rawPage indexedMeasurementRawPage
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, s.settings.MaxJSONResponseBytes))
-	if decodeErr := decoder.Decode(&page); decodeErr != nil {
+	decoder.UseNumber()
+	if decodeErr := decoder.Decode(&rawPage); decodeErr != nil {
 		return indexedMeasurementPage{}, decodeErr
 	}
-	return page, nil
+	measurements, err := s.hydrateIndexedMeasurements(r.Context(), rawPage.Measurements)
+	if err != nil {
+		return indexedMeasurementPage{}, err
+	}
+	return indexedMeasurementPage{NextCursor: rawPage.NextCursor, Measurements: measurements}, nil
 }
 
 func validEvidenceArtifact(id string) bool {

@@ -8,8 +8,8 @@ const WorkflowGraph = (() => {
   const TILE_W = 220, TILE_H = 64;
   const BAND_W = 12; // the side bands of a workflow node
   const TOP = 40, ROW_H = TILE_H + 72, COL_W = TILE_W + 48, GRAPH_MARGIN = 32;
-  const BASE_KINDS = ["agent", "gate", "interactive", "route", "workflow", "team", "merge", "batch"];
-  const TYPE_ICON = { agent: "agent", gate: "gate", interactive: "chat", route: "workflow", workflow: "workflow" };
+  const BASE_KINDS = ["agent", "function", "gate", "interactive", "route", "workflow", "team", "merge", "batch"];
+  const TYPE_ICON = { agent: "agent", function: "fn", gate: "gate", interactive: "chat", route: "workflow", workflow: "workflow" };
   // A team's tile icon: three members joined by channels.
   const TEAM_ICON = '<circle cx="8" cy="4" r="2"/><circle cx="3.5" cy="12" r="2"/><circle cx="12.5" cy="12" r="2"/><path d="M7 5.8L4.6 10.2M9 5.8l2.4 4.4M5.5 12h5"/>';
   // A merge's tile icon: two lines that join into one. A batch's: three results stacked in a tray.
@@ -63,6 +63,7 @@ const WorkflowGraph = (() => {
   function subtitle(s) {
     switch (s.service) {
       case "agent": case "interactive": return s.agent || "";
+      case "function": return s.function || "";
       case "gate": return s.question || "";
       case "route": return "";
       case "merge": case "batch": return L().nodeSubtitle(s);
@@ -182,6 +183,20 @@ const WorkflowGraph = (() => {
       // Its label then sits a line above the label of the frame inside it, never on it.
       if (inside) { const d = 6 * inside, up = GROUP_LABEL * inside; a.x -= d; a.y -= d + up; a.w += 2 * d; a.h += 2 * d + up; }
     }
+    // A label that would lie on the label of an earlier frame on the same line moves right past it.
+    const placed = [];
+    for (const b of list) {
+      b.lx = b.x + 12;
+      const width = () => fit(b.label, b.x + b.w - 12 - b.lx, 7).length * 7;
+      for (let hit = true; hit;) {
+        hit = false;
+        for (const o of placed) {
+          if (Math.abs(o.y - b.y) < GROUP_LABEL && b.lx < o.lx + o.lw + 12 && o.lx < b.lx + width()) { b.lx = o.lx + o.lw + 12; hit = true; }
+        }
+      }
+      b.lw = width();
+      placed.push(b);
+    }
     return list;
   }
 
@@ -243,8 +258,8 @@ const WorkflowGraph = (() => {
     for (const b of stepGroupBoxes(w).sort((x, y) => y.w * y.h - x.w * x.h)) {
       const g = el("g", { class: "step-group", "data-step-group": b.index }, root);
       el("rect", { class: "step-group-frame", x: b.x, y: b.y, width: b.w, height: b.h, rx: 12 }, g);
-      const shown = fit(b.label, b.w - 24, 7);
-      const text = el("text", { class: "step-group-label", x: b.x + 12, y: b.y + 17 }, g);
+      const shown = fit(b.label, b.x + b.w - 12 - b.lx, 7);
+      const text = el("text", { class: "step-group-label", x: b.lx, y: b.y + 17 }, g);
       text.textContent = shown;
       if (shown !== b.label) el("title", {}, text).textContent = b.label;
       opts.onStepGroup?.(g, w.groups[b.index], b.index, text);

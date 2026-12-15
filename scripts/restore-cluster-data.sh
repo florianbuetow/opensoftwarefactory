@@ -28,7 +28,7 @@ if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#a
 fi
 archive=${archives[$((choice - 1))]}
 
-kinds="agents teams workflows skills policies llm-gateway mcp-gateway connectors schedules intake-bindings templates measurement-config .skill-files"
+kinds="agents functions teams workflows skills policies llm-gateway mcp-gateway connectors schedules intake-bindings templates measurement-config .skill-files"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 unzip -q "$archive" -d "$staging"
@@ -70,7 +70,7 @@ done
 
 if kubectl --context "$context" --request-timeout=5s get namespace "$namespace" >/dev/null 2>&1; then
     printf "Restarting services so they load the restored configuration.\n"
-    deployments="blobstore agent-registry policy-registry skill-registry tool-gateway mcp-gateway connectors orchestrator llm-gateway factory-ui"
+    deployments="blobstore agent-registry policy-registry skill-registry tool-gateway mcp-gateway connectors orchestrator llm-gateway function-runner factory-ui"
     for deployment in $deployments; do
         kubectl --context "$context" --namespace "$namespace" rollout restart "deployment/$deployment" >/dev/null
     done

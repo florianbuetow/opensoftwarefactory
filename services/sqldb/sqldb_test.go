@@ -595,7 +595,6 @@ func TestMeasurementsConversionsAndSeries(t *testing.T) {
 	srv := newTestServer(t, "")
 	inTok, outTok, cachedTok, uncachedTok, reasonTok, dur := int64(100), int64(50), int64(20), int64(80), int64(10), int64(2500)
 	score1, score2 := 0.8, 1.0
-	finding := "looks good"
 	okBool := true
 
 	doJSON(t, http.MethodPut, srv.URL+"/api/runs/t-ok", RunRow{Workflow: "w/a", Started: "2026-11-27T01:00:00Z", Status: "Completed"})
@@ -634,7 +633,7 @@ func TestMeasurementsConversionsAndSeries(t *testing.T) {
 	})
 	doJSON(t, http.MethodPut, srv.URL+"/api/measurements/j1", MeasurementRow{
 		Kind: "judge", TargetTraceID: "t-ok", ProducerTraceID: "t-judge", Agent: "judges/q", MetricName: "quality",
-		OccurredAt: "2026-11-27T01:06:00Z", NumberValue: &score1, TextValue: &finding, BoolValue: &okBool, Status: "reported", Missing: []string{"none"},
+		OccurredAt: "2026-11-27T01:06:00Z", NumberValue: &score1, HasText: true, BoolValue: &okBool, Status: "reported",
 	})
 	doJSON(t, http.MethodPut, srv.URL+"/api/measurements/j2", MeasurementRow{
 		Kind: "judge", TargetTraceID: "t-ok", ProducerTraceID: "t-judge", Agent: "judges/q", MetricName: "quality",
@@ -722,6 +721,7 @@ func TestBackfillFromBlobstore(t *testing.T) {
 		"measurements/execution/e-old.json":           `{"id":"e-old","kind":"execution","trace_id":"01900000000070008000000000000009","workflow":"demo/a","occurred_at":"2026-11-27T01:01:00Z","duration_ms":7,"status":"reported"}`,
 		"evaluation-sets/set-old.json":                `{"id":"set-old","name":"Old regression set","runs":[{"trace_id":"01900000000070008000000000000009"}]}`,
 		"measurements/execution/e1.json":              `{"id":"e1","kind":"execution","trace_id":"r1","workflow":"demo/a","occurred_at":"2026-11-27T01:02:00Z","duration_ms":1200,"status":"reported"}`,
+		"measurements/judge/j1.json":                  `{"id":"j1","kind":"judge","trace_id":"r1","workflow":"demo/a","metric_name":"notes","occurred_at":"2026-11-27T01:02:30Z","text_value":"detailed explanation stored in blobstore","status":"reported"}`,
 		"measurement-costs/u1.json":                   `{"usage_id":"u1","amount_numerator":"1","amount_denominator":"10","currency":"USD","status":"available","generation":1}`,
 	}
 	blobSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +766,10 @@ func TestBackfillFromBlobstore(t *testing.T) {
 	code, data := doJSON(t, http.MethodGet, srv.URL+"/api/runs", nil)
 	if code != http.StatusOK || !strings.Contains(string(data), `"trace_id":"r1"`) || strings.Contains(string(data), `"r-old"`) {
 		t.Fatalf("runs after backfill = %d %s", code, data)
+	}
+	code, data = doJSON(t, http.MethodGet, srv.URL+"/api/measurements?kind=judge", nil)
+	if code != http.StatusOK || !strings.Contains(string(data), `"has_text":true`) {
+		t.Fatalf("backfilled judge measurement has_text = %d %s", code, data)
 	}
 	code, data = doJSON(t, http.MethodGet, srv.URL+"/api/series?metric=cost&group_by=workflow&currency=EUR&outcome=completed&from=2026-11-27T00:00:00Z&to=2026-11-27T03:00:00Z", nil)
 	if code != http.StatusOK || !strings.Contains(string(data), `"decimal":"0.09"`) {
@@ -874,7 +878,7 @@ func TestListRunsFiltersBySource(t *testing.T) {
 	srv := newTestServer(t, "")
 	for _, r := range []RunRow{
 		{TraceID: "t1", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T08:00:00Z", Status: "Completed", StartedBy: "scheduler", Source: "schedule:s1"},
-		{TraceID: "t2", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T09:00:00Z", Status: "Failed", StartedBy: "scheduler", Source: "schedule:s1", Error: "step failed"},
+		{TraceID: "t2", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T09:00:00Z", Status: "Failed", StartedBy: "scheduler", Source: "schedule:s1"},
 		{TraceID: "t3", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T10:00:00Z", Status: "Completed", StartedBy: "scheduler", Source: "schedule:s2"},
 		{TraceID: "t4", Workflow: "ops/triage", WorkflowVersion: 1, Started: "2026-12-01T11:00:00Z", Status: "Completed", StartedBy: "flo", Source: ""},
 	} {

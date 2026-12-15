@@ -208,3 +208,29 @@ test("the run detail keeps its scroll position across the 3 s redraws", () => {
   assert.ok(at < runs.indexOf("detail.replaceChildren(\n      h(\"div\", { className: \"panel-head\" }),\n      h(\"div\", { className: \"panel-body\" },\n        h(\"div\", { className: \"section\" },\n          h(\"div\", { className: \"run-meta\" },"), "before the full redraw");
   assert.match(runs, /if \(body && detail\.dataset\.trace === trace\) body\.scrollTop = scrolledTo;/, "puts it back for the same run only");
 });
+
+test("two step groups whose frames start at the same corner never draw their labels on each other", () => {
+  const { G, document } = graph();
+  const svg = document.make("svg");
+  const w = {
+    name: "overlap",
+    groups: [
+      { label: "Plan & G1", nodes: ["plan", "g1"] },
+      { label: "Build, Review & PR (G2)", nodes: ["build", "pr", "g2"] },
+    ],
+    steps: [
+      { id: "plan", service: "agent", agent: "a@v1", position: { x: 260, y: 210 } },
+      { id: "g1", service: "gate", question: "Ok?", depends_on: ["plan"], position: { x: 540, y: 210 } },
+      { id: "build", service: "agent", agent: "a@v1", depends_on: ["g1"], position: { x: 820, y: 210 } },
+      { id: "pr", service: "agent", agent: "a@v1", depends_on: ["build"], position: { x: 260, y: 380 } },
+      { id: "g2", service: "gate", question: "Merge?", depends_on: ["pr"], position: { x: 540, y: 380 } },
+    ],
+  };
+  G.drawGraph(svg, w, {});
+  const labels = all(svg).filter((n) => n.attrs.class === "step-group-label");
+  assert.equal(labels.length, 2);
+  const box = (n) => ({ x: Number(n.attrs.x), y: Number(n.attrs.y), w: n.textContent.length * 7 });
+  const [a, b] = labels.map(box);
+  const apart = a.y !== b.y || a.x + a.w <= b.x || b.x + b.w <= a.x;
+  assert.ok(apart, `labels overlap: ${JSON.stringify([a, b])}`);
+});

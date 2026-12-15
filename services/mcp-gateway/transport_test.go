@@ -118,8 +118,8 @@ func TestHTTPUpstreamBasicAuthToken(t *testing.T) {
 	}{
 		{"raw token with username", "person@example.com", "test-token", ""},
 		{"previously encoded credentials", "", "cGVyc29uQGV4YW1wbGUuY29tOnRlc3QtdG9rZW4=", ""},
-		{"raw token without username", "", "test-token", "Basic auth requires a username or account email with a raw API token"},
-		{"missing token", "person@example.com", "", "Basic auth requires an API token"},
+		{"raw token without username", "", "test-token", "basic auth requires a username or account email with a raw API token"},
+		{"missing token", "person@example.com", "", "basic auth requires an API token"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

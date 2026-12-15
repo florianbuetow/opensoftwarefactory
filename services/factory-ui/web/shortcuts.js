@@ -5,7 +5,7 @@ const ShortcutsLogic = (() => {
   // G then a letter goes to a page.
   const GO = [
     ["o", "overview", "Overview"], ["m", "metrics", "Metrics"], ["c", "cluster", "Cluster"],
-    ["w", "workflows", "Workflows"], ["a", "agents", "Agents"], ["r", "runs", "Runs"], ["e", "evaluations", "Evals"],
+    ["w", "workflows", "Workflows"], ["a", "agents", "Agents"], ["f", "functions", "Functions"], ["r", "runs", "Runs"], ["e", "evaluations", "Evals"],
     ["d", "decisions", "Decisions"], ["s", "sessions", "Sessions"],
     ["n", "connectors", "Connectors"], ["p", "policies", "Policies"], ["k", "skills", "Skills"], ["b", "artifacts", "Blobstore"],
   ];

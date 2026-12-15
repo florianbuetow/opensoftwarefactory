@@ -185,6 +185,37 @@ func TestBlobsProxyIsReadOnly(t *testing.T) {
 	}
 }
 
+func TestBlobsProxyAllowsBatchRead(t *testing.T) {
+	ui, got := newTestUI(t)
+	body := `{"ids":["runs/a/metadata.json"]}`
+	req := newRequest(t, http.MethodPost, ui.URL+"/api/blobs/blobs/batch", body)
+	req.Header.Set("Content-Type", "application/json")
+	resp := exchange(t, http.DefaultClient, req)
+	if resp.status != http.StatusCreated {
+		t.Fatalf("POST /api/blobs/blobs/batch: status %d, want 201", resp.status)
+	}
+	if s := <-got; s.method != http.MethodPost || s.path != "/blobs/batch" || s.body != body {
+		t.Fatalf("backend got %+v", s)
+	}
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/api/blobs/blobs/batch/extra"},
+		{http.MethodPost, "/api/blobs/blobs/x"},
+		{http.MethodPost, "/api/blobs/batch"},
+		{http.MethodPut, "/api/blobs/blobs/batch"},
+		{http.MethodDelete, "/api/blobs/blobs/batch"},
+	} {
+		refused := exchange(t, http.DefaultClient, newRequest(t, c.method, ui.URL+c.path, body))
+		if refused.status != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s: status %d, want 405", c.method, c.path, refused.status)
+		}
+	}
+	select {
+	case s := <-got:
+		t.Errorf("backend reached for disallowed batch request: %+v", s)
+	default:
+	}
+}
+
 func TestBackendDownReturnsJSONError(t *testing.T) {
 	h, err := newHandler(&backends{chatTimeout: time.Minute, orchestrator: "http://127.0.0.1:1", agents: "http://127.0.0.1:1", policies: "http://127.0.0.1:1", blobs: "http://127.0.0.1:1"}, slog.New(slog.DiscardHandler))
 	if err != nil {

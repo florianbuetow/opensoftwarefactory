@@ -44,6 +44,15 @@ type agentError struct {
 	Error string `json:"error"`
 }
 
+// FunctionSettings records the exact pinned build metadata of a function used in a run.
+type FunctionSettings struct {
+	WASMHash        string `json:"wasm_sha256,omitempty"`
+	SDKVersion      string `json:"sdk_version,omitempty"`
+	Compiler        string `json:"compiler,omitempty"`
+	ProtocolVersion int    `json:"protocol_version,omitempty"`
+	WASMSize        int    `json:"wasm_size,omitempty"`
+}
+
 // RunMetadata is stored as runs/<trace id>/metadata.json when a run starts. The pipeline adds
 // finished, status, and error when the run ends.
 type RunMetadata struct {
@@ -56,6 +65,8 @@ type RunMetadata struct {
 	InputArtifact     string          `json:"input_artifact"`
 	// Agents maps an agent reference to its AgentSettings, or to an agentError.
 	Agents map[string]any `json:"agents"`
+	// Functions maps a function reference to its pinned FunctionSettings (including WASM SHA-256).
+	Functions map[string]any `json:"functions,omitempty"`
 	// Policies summarizes pins shared by all consumers. Each agent records its own exact pins.
 	Policies map[string]string `json:"policies,omitempty"`
 	// DevPod is the run's dev pod. The pipeline adds it when a devpod step created the pod.
@@ -122,6 +133,22 @@ func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Defini
 			}
 		}
 	}
+	fnRefs := pipeline.FunctionRefs(append([]pipeline.Definition{*def}, nested...)...)
+	if len(fnRefs) > 0 {
+		meta.Functions = map[string]any{}
+		for _, ref := range fnRefs {
+			if s.functions == nil {
+				meta.Functions[ref] = agentError{Error: "the function registry is not configured"}
+				continue
+			}
+			fSettings, err := s.functions(ctx, ref)
+			if err != nil {
+				meta.Functions[ref] = agentError{Error: err.Error()}
+				continue
+			}
+			meta.Functions[ref] = fSettings
+		}
+	}
 	return meta, nil
 }
 
@@ -155,6 +182,55 @@ type agentRegistry struct {
 	base       string
 	skillBase  string
 	policyBase string
+}
+
+// readFunction loads build.json for a pinned function reference (name@vN) from the registry.
+func (r agentRegistry) readFunction(ctx context.Context, ref string) (_ FunctionSettings, err error) {
+	name, version, ok := strings.Cut(ref, "@")
+	if !ok || name == "" || version == "" {
+		return FunctionSettings{}, fmt.Errorf("invalid function reference %q", ref)
+	}
+	segments := strings.Split(name, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	baseURL, err := url.Parse(r.base)
+	if err != nil {
+		return FunctionSettings{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL.String(), http.NoBody)
+	if err != nil {
+		return FunctionSettings{}, err
+	}
+	req.URL.Path = strings.TrimRight(baseURL.Path, "/") + "/functions/" + strings.Join(segments, "/") + "/" + url.PathEscape(version)
+	if key := strings.TrimSpace(os.Getenv("FACTORY_REGISTRY_KEY")); key != "" {
+		req.Header.Set("X-Factory-Registry-Key", key)
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return FunctionSettings{}, err
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return FunctionSettings{}, fmt.Errorf("function %s not found (HTTP %d)", ref, resp.StatusCode)
+	}
+	var payload struct {
+		Files map[string]json.RawMessage `json:"files"`
+	}
+	if decErr := json.NewDecoder(resp.Body).Decode(&payload); decErr != nil {
+		return FunctionSettings{}, decErr
+	}
+	var settings FunctionSettings
+	if raw, ok := payload.Files["build.json"]; ok {
+		if unmarshalErr := json.Unmarshal(raw, &settings); unmarshalErr != nil {
+			return FunctionSettings{}, fmt.Errorf("decoding function %s build.json: %w", ref, unmarshalErr)
+		}
+	}
+	return settings, nil
 }
 
 // newAgentRegistry uses trusted registry connections to resolve an immutable execution

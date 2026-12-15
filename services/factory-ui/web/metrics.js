@@ -191,13 +191,20 @@
       if (cursor) params.set("cursor", cursor);
       const data = await api("GET", `/api/sqldb/measurements?${params}`);
       if (!state.active || request !== state.request) return;
-      const rows = measurementUI.rows(data).filter(record => record.text_value !== undefined || record.status === "invalid" || record.status === "missing");
+      const rows = measurementUI.rows(data).filter(record => record.has_text || record.status === "invalid" || record.status === "missing");
+      const blobs = rows.length ? await batchBlobs(rows.map(record => record.id ? `measurements/judge/${record.id}.json` : "")) : new Map();
+      if (!state.active || request !== state.request) return;
       const nodes = rows.map(record => {
         const targetTrace = record.target_trace_id;
         const producerTrace = record.producer_trace_id;
+        let blob = {};
+        const raw = record.id ? blobs.get(`measurements/judge/${record.id}.json`) : "";
+        if (raw) {
+          try { blob = JSON.parse(raw) || {}; } catch { blob = {}; }
+        }
         return h("details", { className: "measurement-finding" },
           h("summary", {}, record.metric_name || "Finding"),
-          h("p", {}, record.text_value ?? ((record.missing || []).join("; ") || "Unavailable")),
+          h("p", {}, blob.text_value ?? ((blob.missing || []).join("; ") || "Unavailable")),
           h("div", { className: "measurement-actions" },
             targetTrace ? h("a", { href: `#runs/${encodeURIComponent(targetTrace)}` }, "Evaluated run") : null,
             producerTrace ? h("a", { href: `#runs/${encodeURIComponent(producerTrace)}` }, "Judge run") : null,

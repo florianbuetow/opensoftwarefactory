@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 type sqldbRequest struct {
@@ -23,7 +23,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestSQLDBSynchronizationRequests(t *testing.T) {
-	requests := make(chan sqldbRequest, 4)
+	requests := make(chan sqldbRequest, 5)
 	sqldb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -41,18 +41,38 @@ func TestSQLDBSynchronizationRequests(t *testing.T) {
 	t.Cleanup(sqldb.Close)
 
 	s := &service{sqldb: sqldb.URL, http: sqldb.Client(), settings: testServiceSettings()}
-	measurement := json.RawMessage(`{"id":"usage-1","kind":"usage"}`)
+	text := "very long explanation that must stay in blobstore"
+	judge := &Measurement{
+		ID:         "judge-1",
+		Kind:       kindJudge,
+		TraceID:    runA,
+		OccurredAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
+		MetricName: "verdict",
+		TextValue:  &text,
+		Status:     statusDerived,
+		Missing:    []string{"extra/detail"},
+		RawUsage:   json.RawMessage(`{"prompt_tokens":10}`),
+	}
+	usage := &Measurement{
+		ID:      "usage-1",
+		Kind:    kindUsage,
+		TraceID: runA,
+		Status:  statusReported,
+		Missing: []string{},
+	}
 	cost := &CurrentCost{UsageID: "usage-1", Status: costAvailable}
 	conversion := &Conversion{FromCurrency: currencyEUR, ToCurrency: currencyUSD, Rate: "1.25"}
 	key := ConversionKey{FromCurrency: currencyUSD, ToCurrency: currencyEUR}
 
-	s.syncMeasurementToSQLDB(t.Context(), measurement)
+	s.syncMeasurementToSQLDB(t.Context(), judge)
+	s.syncMeasurementToSQLDB(t.Context(), usage)
 	s.syncCostToSQLDB(t.Context(), cost)
 	s.syncConversionToSQLDB(t.Context(), conversion)
 	s.deleteConversionFromSQLDB(t.Context(), key)
 
 	wants := []sqldbRequest{
-		{method: http.MethodPut, path: "/api/measurements/usage-1", contentType: "application/json", body: measurement},
+		{method: http.MethodPut, path: "/api/measurements/judge-1", contentType: "application/json"},
+		{method: http.MethodPut, path: "/api/measurements/usage-1", contentType: "application/json"},
 		{method: http.MethodPut, path: "/api/costs/usage-1", contentType: "application/json"},
 		{method: http.MethodPut, path: "/api/conversions", contentType: "application/json"},
 		{method: http.MethodDelete, path: "/api/conversions", query: "from_currency=USD&to_currency=EUR"},
@@ -69,15 +89,36 @@ func TestSQLDBSynchronizationRequests(t *testing.T) {
 		}
 		switch i {
 		case 0:
-			if !bytes.Equal(got.body, want.body) {
-				t.Errorf("measurement body = %s", got.body)
+			var decoded map[string]any
+			if err := json.Unmarshal(got.body, &decoded); err != nil {
+				t.Fatalf("unmarshal judge body: %v", err)
+			}
+			if _, ok := decoded["text_value"]; ok {
+				t.Errorf("judge sqldb payload must not contain text_value: %s", got.body)
+			}
+			if _, ok := decoded["missing"]; ok {
+				t.Errorf("judge sqldb payload must not contain missing: %s", got.body)
+			}
+			if _, ok := decoded["raw_usage"]; ok {
+				t.Errorf("judge sqldb payload must not contain raw_usage: %s", got.body)
+			}
+			if decoded["has_text"] != true || decoded["id"] != "judge-1" || decoded["kind"] != kindJudge {
+				t.Errorf("judge sqldb payload = %s", got.body)
 			}
 		case 1:
+			var decoded map[string]any
+			if err := json.Unmarshal(got.body, &decoded); err != nil {
+				t.Fatalf("unmarshal usage body: %v", err)
+			}
+			if decoded["has_text"] != false || decoded["id"] != "usage-1" {
+				t.Errorf("usage sqldb payload = %s", got.body)
+			}
+		case 2:
 			var decoded CurrentCost
 			if err := json.Unmarshal(got.body, &decoded); err != nil || decoded.UsageID != cost.UsageID || decoded.Status != cost.Status {
 				t.Errorf("cost body = %s, error = %v", got.body, err)
 			}
-		case 2:
+		case 3:
 			var decoded Conversion
 			if err := json.Unmarshal(got.body, &decoded); err != nil || decoded != *conversion {
 				t.Errorf("conversion body = %s, error = %v", got.body, err)
@@ -94,14 +135,13 @@ func TestSQLDBSynchronizationIgnoresIncompleteInputs(t *testing.T) {
 	})}
 	s := &service{sqldb: "http://sqldb", http: client, settings: testServiceSettings()}
 	s.syncMeasurementToSQLDB(t.Context(), nil)
-	s.syncMeasurementToSQLDB(t.Context(), json.RawMessage(`{"kind":"usage"}`))
-	s.syncMeasurementToSQLDB(t.Context(), json.RawMessage(`{`))
+	s.syncMeasurementToSQLDB(t.Context(), &Measurement{Kind: kindUsage})
 	s.syncCostToSQLDB(t.Context(), nil)
 	s.syncCostToSQLDB(t.Context(), &CurrentCost{})
 	s.syncConversionToSQLDB(t.Context(), nil)
 
 	empty := &service{}
-	empty.syncMeasurementToSQLDB(t.Context(), json.RawMessage(`{"id":"usage-1"}`))
+	empty.syncMeasurementToSQLDB(t.Context(), &Measurement{ID: "usage-1"})
 	empty.syncCostToSQLDB(t.Context(), &CurrentCost{UsageID: "usage-1"})
 	empty.syncConversionToSQLDB(t.Context(), &Conversion{})
 	empty.deleteConversionFromSQLDB(t.Context(), ConversionKey{})

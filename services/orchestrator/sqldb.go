@@ -216,6 +216,11 @@ func workflowConfigReferences(c Config, def *pipeline.Definition) []configRefere
 			add(configReference{Kind: "agent", Name: name, Version: version})
 		}
 	}
+	for _, ref := range pipeline.FunctionRefs(*def) {
+		if name, version, ok := strings.Cut(ref, "@"); ok {
+			add(configReference{Kind: "function", Name: name, Version: version})
+		}
+	}
 	for _, nested := range pipeline.NestedDefinitions(c.Workflows, def) {
 		add(configReference{Kind: "workflow", Name: nested.Name, Version: fmt.Sprintf("v%d", pipeline.DefinitionVersion(&nested))})
 	}
@@ -253,6 +258,11 @@ func runConfigReferences(meta *RunMetadata) []configReference {
 			add(configReference{Kind: "policy", Name: policy, Version: policyVersion})
 		}
 	}
+	for fnRef := range meta.Functions {
+		if name, version, ok := strings.Cut(fnRef, "@"); ok {
+			add(configReference{Kind: "function", Name: name, Version: version})
+		}
+	}
 	out := make([]configReference, 0, len(seen))
 	for ref := range seen {
 		out = append(out, ref)
@@ -261,4 +271,38 @@ func runConfigReferences(meta *RunMetadata) []configReference {
 		return strings.Compare(a.Kind+"\x00"+a.Name+"\x00"+a.Version, b.Kind+"\x00"+b.Name+"\x00"+b.Version)
 	})
 	return out
+}
+
+func (s *server) recordRunArtifact(ctx context.Context, objectID, traceID, executionID, stepID string, round int, creator string) {
+	if s.sqldbURL == "" || objectID == "" || traceID == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"object_id":    objectID,
+		"trace_id":     traceID,
+		"execution_id": executionID,
+		"step_id":      stepID,
+		"round":        round,
+		"creator":      creator,
+	})
+	if err != nil {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.sqldbTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, s.sqldbURL+"/api/function-artifacts", bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("recording run artifact failed", "object_id", objectID, "error", err)
+		}
+		return
+	}
+	if closeErr := resp.Body.Close(); closeErr != nil && s.logger != nil {
+		s.logger.Warn("closing run artifact response failed", "object_id", objectID, "error", closeErr)
+	}
 }

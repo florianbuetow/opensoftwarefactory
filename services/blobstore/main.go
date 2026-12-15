@@ -3,6 +3,7 @@
 //
 //	PUT    /blobs/<objectId>   write the request body; X-Creator and X-Trace-Id become metadata
 //	GET    /blobs/<objectId>   stream the stored bytes; metadata is returned in headers
+//	POST   /blobs/batch        retrieve multiple objects by ID in one bounded JSON response
 //	DELETE /blobs/<objectId>   remove the object and its metadata
 //	GET    /meta/<objectId>    the metadata record as JSON
 //	GET    /list/<prefix>      the immediate child directories and objects of a prefix
@@ -14,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -107,13 +109,13 @@ func run() error {
 			logger.Warn("telemetry shutdown failed", "error", shutdownErr)
 		}
 	}()
-	handler, err := newHandler(*dataPath, logger, cfg.Limits)
-	if err != nil {
-		return err
-	}
 	key := strings.TrimSpace(os.Getenv("FACTORY_REGISTRY_KEY"))
 	if key == "" {
 		return errors.New("FACTORY_REGISTRY_KEY is required")
+	}
+	handler, err := newHandler(*dataPath, logger, cfg.Limits, key)
+	if err != nil {
+		return err
 	}
 	server := &http.Server{Addr: *addr, Handler: otelhttp.NewHandler(protectRegistryFiles(handler, key), "blobstore"), ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout, IdleTimeout: cfg.Server.IdleTimeout}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -136,11 +138,13 @@ func run() error {
 	return nil
 }
 
-func newHandler(root string, logger *slog.Logger, limits blobLimits) (http.Handler, error) {
+func newHandler(root string, logger *slog.Logger, limits blobLimits, registryKey string) (http.Handler, error) {
 	s := &store{
 		objects: filepath.Join(root, "objects"), meta: filepath.Join(root, "meta"), traces: filepath.Join(root, "traces"),
 		transactions: filepath.Join(root, "transactions"), logger: logger, mu: &sync.Mutex{}, tx: &transactionState{}, indexed: &atomic.Bool{},
 		maxObjectBytes: limits.MaxObjectBytes, maxHeaderValueBytes: limits.MaxHeaderValueBytes,
+		maxBatchItems: limits.MaxBatchItems, maxBatchRequestBytes: limits.MaxBatchRequestBytes, maxBatchResponseBytes: limits.MaxBatchResponseBytes,
+		registryKey: registryKey,
 	}
 	for _, dir := range []string{s.objects, s.meta, s.traces, s.transactions} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -170,6 +174,7 @@ func newHandler(root string, logger *slog.Logger, limits blobLimits) (http.Handl
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("PUT /blobs/{id...}", s.put)
 	mux.HandleFunc("GET /blobs/{id...}", s.get)
+	mux.HandleFunc("POST /blobs/batch", s.batchGet)
 	mux.HandleFunc("DELETE /blobs/{id...}", s.delete)
 	mux.HandleFunc("GET /meta/{id...}", s.getMeta)
 	mux.HandleFunc("GET /list/{prefix...}", s.list)
@@ -186,13 +191,17 @@ type store struct {
 	// so concurrent writes under one trace ID cannot lose entries.
 	mu *sync.Mutex
 	// indexed reports that the trace index covers every stored object.
-	indexed             *atomic.Bool
-	objects             string
-	meta                string
-	traces              string
-	transactions        string
-	maxObjectBytes      int64
-	maxHeaderValueBytes int
+	indexed               *atomic.Bool
+	objects               string
+	meta                  string
+	traces                string
+	transactions          string
+	registryKey           string
+	maxObjectBytes        int64
+	maxHeaderValueBytes   int
+	maxBatchItems         int
+	maxBatchRequestBytes  int64
+	maxBatchResponseBytes int64
 }
 
 // validID reports whether id is a non-empty object ID that cannot escape the root.
@@ -345,6 +354,140 @@ func (s *store) get(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(headerEstimationMethod, m.EstimationMethod)
 	}
 	http.ServeContent(w, r, "", info.ModTime(), f)
+}
+
+type batchBlobRequest struct {
+	IDs []string `json:"ids"`
+}
+
+type batchBlobItem struct {
+	ContentType string `json:"content_type,omitempty"`
+	Data        []byte `json:"data,omitempty"`
+	Found       bool   `json:"found"`
+}
+
+type batchBlobResponse struct {
+	Items map[string]batchBlobItem `json:"items"`
+}
+
+func (s *store) batchGet(w http.ResponseWriter, r *http.Request) {
+	if err := s.tx.fatalErr(); err != nil {
+		s.fail(w, err)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, s.maxBatchRequestBytes+1))
+	if err != nil {
+		http.Error(w, "reading batch request failed", http.StatusBadRequest)
+		return
+	}
+	if int64(len(body)) > s.maxBatchRequestBytes {
+		http.Error(w, "batch request too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req batchBlobRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid batch request", http.StatusBadRequest)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "invalid batch request", http.StatusBadRequest)
+		return
+	}
+	if req.IDs == nil {
+		http.Error(w, "missing ids", http.StatusBadRequest)
+		return
+	}
+	if len(req.IDs) > s.maxBatchItems {
+		http.Error(w, "too many batch items", http.StatusBadRequest)
+		return
+	}
+	uniqueIDs := make([]string, 0, len(req.IDs))
+	seen := make(map[string]struct{}, len(req.IDs))
+	needsRegistryKey := false
+	for _, id := range req.IDs {
+		if _, _, ok := s.paths(id); !ok {
+			http.Error(w, "invalid object id", http.StatusBadRequest)
+			return
+		}
+		if isProtectedRegistryID(id) {
+			needsRegistryKey = true
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if needsRegistryKey && !hasValidRegistryKey(r, s.registryKey) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	items := make(map[string]batchBlobItem, len(uniqueIDs))
+	var totalBytes int64
+	for _, id := range uniqueIDs {
+		if r.Context().Err() != nil {
+			return
+		}
+		item, size, tooLarge, err := s.readBatchItem(id, s.maxBatchResponseBytes-totalBytes)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if tooLarge {
+			http.Error(w, "batch response too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		totalBytes += size
+		items[id] = item
+	}
+	s.writeJSON(w, batchBlobResponse{Items: items})
+}
+
+func (s *store) readBatchItem(id string, remaining int64) (item batchBlobItem, size int64, tooLarge bool, err error) {
+	object, _, ok := s.paths(id)
+	if !ok {
+		return batchBlobItem{}, 0, false, nil
+	}
+	kl := s.tx.keyLock(id)
+	kl.RLock()
+	defer kl.RUnlock()
+
+	f, err := os.Open(filepath.Clean(object))
+	if errors.Is(err, fs.ErrNotExist) {
+		return batchBlobItem{Found: false}, 0, false, nil
+	}
+	if err != nil {
+		return batchBlobItem{}, 0, false, err
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			s.logger.Error("closing object failed", "id", id, "error", closeErr)
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return batchBlobItem{}, 0, false, err
+	}
+	if info.IsDir() {
+		return batchBlobItem{Found: false}, 0, false, nil
+	}
+	if info.Size() > remaining {
+		return batchBlobItem{}, 0, true, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, remaining+1))
+	if err != nil {
+		return batchBlobItem{}, 0, false, err
+	}
+	if int64(len(data)) > remaining {
+		return batchBlobItem{}, 0, true, nil
+	}
+	return batchBlobItem{
+		Found:       true,
+		ContentType: "application/octet-stream",
+		Data:        data,
+	}, int64(len(data)), false, nil
 }
 
 func setOptionalInt64ResponseHeader(w http.ResponseWriter, name string, value *int64) {

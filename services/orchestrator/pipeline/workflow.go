@@ -38,7 +38,16 @@ const (
 	// InteractiveService marks a step the orchestrator holds while a person works with its
 	// agents in a chat session, until a Completion names the session file that is its output.
 	InteractiveService = "interactive"
+	// FunctionService marks a step that runs a pinned Go WASI function on the function queue.
+	FunctionService = "function"
 )
+
+// FileBinding resolves a JSON Pointer from a direct predecessor's output into a named guest file.
+type FileBinding struct {
+	Name    string `yaml:"name" json:"name"`
+	From    string `yaml:"from" json:"from"`
+	Pointer string `yaml:"pointer" json:"pointer"`
+}
 
 // DecisionSignal is the Temporal signal that delivers a Decision to a gate step.
 const DecisionSignal = "decision"
@@ -97,10 +106,15 @@ type Step struct {
 	TimeoutMode  string   `yaml:"timeout_mode,omitempty" json:"timeout_mode,omitempty"`
 	// Command and AllowFailure configure a command step: the command it runs in the run's
 	// dev pod, and whether an exit code other than 0 lets the run go on.
-	Command   string   `yaml:"command,omitempty" json:"command,omitempty"`
-	Timeout   string   `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Position  *Point   `yaml:"position,omitempty" json:"position,omitempty"`
-	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
+	Command string `yaml:"command,omitempty" json:"command,omitempty"`
+	// Function, Params, and Files configure a function step: a pinned Go WASI function
+	// (such as reports/summarize@v2), an optional JSON parameter object, and named file bindings.
+	Function  string         `yaml:"function,omitempty" json:"function,omitempty"`
+	Params    map[string]any `yaml:"params,omitempty" json:"params,omitempty"`
+	Files     []FileBinding  `yaml:"files,omitempty" json:"files,omitempty"`
+	Timeout   string         `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Position  *Point         `yaml:"position,omitempty" json:"position,omitempty"`
+	DependsOn []string       `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
 	// Capacity, Size, and InputTimeout configure merge and batch steps: the waiting entries a
 	// merge may hold, the items a batch collects, and the seconds either waits for input.
 	TimeoutSeconds int   `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
@@ -216,6 +230,9 @@ type StepRequest struct {
 	Workflow                  string            `json:"workflow"`
 	StepID                    string            `json:"step_id"`
 	Agent                     string            `json:"agent,omitempty"`
+	Function                  string            `json:"function,omitempty"`
+	Params                    map[string]any    `json:"params,omitempty"`
+	Files                     []FileBinding     `json:"files,omitempty"`
 	OutputArtifact            string            `json:"output_artifact"`
 	DevPod                    string            `json:"dev_pod,omitempty"`
 	ProducerTraceID           string            `json:"producer_trace_id,omitempty"`
@@ -1492,6 +1509,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				Workflow:                  WorkflowRef(in.Definition.Name, DefinitionVersion(&in.Definition)),
 				StepID:                    s.ID,
 				Agent:                     s.Agent,
+				Function:                  s.Function,
+				Params:                    s.Params,
+				Files:                     s.Files,
 				Inputs:                    stepInputs,
 				OutputArtifact:            output,
 				DevPod:                    podID(s.ID),

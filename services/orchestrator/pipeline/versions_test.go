@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -328,5 +330,42 @@ func TestFinishRunKeepsTheFirstResult(t *testing.T) {
 		!strings.Contains(first, `"failed_step": "build/review"`) || !strings.Contains(first, `"failed_agent": "reviewer@v2"`) ||
 		!strings.Contains(first, `"failed_team_member": "critic"`) {
 		t.Fatalf("metadata %s", first)
+	}
+}
+
+func TestFinishRunSyncsToSQLDBWithoutErrorField(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	sqldb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode sqldb payload: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sqldb.Close()
+
+	store := memStore{"runs/m6/metadata.json": []byte(startedMetadata)}
+	a := &Activities{
+		Store:        store,
+		SQLDBURL:     sqldb.URL,
+		SQLDBTimeout: 5 * time.Second,
+		HTTPClient:   sqldb.Client(),
+	}
+	req := FinishRunRequest{TraceID: "m6", Metadata: "runs/m6/metadata.json", Status: RunFailed, Error: "step exploded"}
+	if err := a.FinishRun(context.Background(), &req); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/api/runs/m6" {
+		t.Fatalf("sqldb path = %q", gotPath)
+	}
+	if _, hasErr := gotBody["error"]; hasErr {
+		t.Fatalf("sqldb payload must not include error field: %+v", gotBody)
+	}
+	if gotBody["trace_id"] != "m6" || gotBody["status"] != RunFailed || gotBody["finished"] == "" {
+		t.Fatalf("unexpected sqldb payload: %+v", gotBody)
+	}
+	if !strings.Contains(string(store["runs/m6/metadata.json"]), `"error": "step exploded"`) {
+		t.Fatalf("blobstore metadata missing error: %s", store["runs/m6/metadata.json"])
 	}
 }

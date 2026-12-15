@@ -53,6 +53,7 @@ type backends struct {
 	connectors                                                          string // the connector service: repositories and dev pods
 	integrations                                                        string // external SaaS connectors and webhook/stream ingestion
 	gitHost                                                             string // the demo Git server
+	functionRunner                                                      string // Go WASI function builder and executor
 	chatTimeout                                                         time.Duration
 }
 
@@ -74,7 +75,7 @@ func run() error {
 	var (
 		orchestratorURL, agentsURL, policiesURL, skillsURL, blobsURL  string
 		llmURL, mcpURL, toolsURL, evaluationsURL, sqldbURL            string
-		connectorsURL, integrationsURL, gitHostURL                    string
+		connectorsURL, integrationsURL, gitHostURL, functionRunnerURL string
 		observabilityURL, observabilityConfig                         string
 		logCollectorURL, tracingHealthURL, tracingMetricsURL, seedDir string
 	)
@@ -92,6 +93,7 @@ func run() error {
 		{&connectorsURL, "CONNECTORS_URL"},
 		{&integrationsURL, "INTEGRATIONS_URL"},
 		{&gitHostURL, "GIT_HOST_URL"},
+		{&functionRunnerURL, "FUNCTION_RUNNER_URL"},
 		{&observabilityURL, "OBSERVABILITY_URL"},
 		{&observabilityConfig, "OBSERVABILITY_CONFIG"},
 		{&logCollectorURL, "LOG_COLLECTOR_URL"},
@@ -103,20 +105,21 @@ func run() error {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	handler, err := newHandler(&backends{
-		chatTimeout:  config.chatTimeout,
-		orchestrator: orchestratorURL,
-		agents:       agentsURL,
-		policies:     policiesURL,
-		skills:       skillsURL,
-		blobs:        blobsURL,
-		llm:          llmURL,
-		mcp:          mcpURL,
-		tools:        toolsURL,
-		evaluations:  evaluationsURL,
-		sqldb:        sqldbURL,
-		connectors:   connectorsURL,
-		integrations: integrationsURL,
-		gitHost:      gitHostURL,
+		chatTimeout:    config.chatTimeout,
+		orchestrator:   orchestratorURL,
+		agents:         agentsURL,
+		policies:       policiesURL,
+		skills:         skillsURL,
+		blobs:          blobsURL,
+		llm:            llmURL,
+		mcp:            mcpURL,
+		tools:          toolsURL,
+		evaluations:    evaluationsURL,
+		sqldb:          sqldbURL,
+		connectors:     connectorsURL,
+		integrations:   integrationsURL,
+		gitHost:        gitHostURL,
+		functionRunner: functionRunnerURL,
 		cluster: &clusterProxy{
 			apiBase:             inClusterAPI(),
 			dir:                 serviceAccountDir,
@@ -179,6 +182,7 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 	}{
 		{"/api/orchestrator", b.orchestrator, "/api", false},
 		{"/api/agents", b.agents, "", false},
+		{"/api/functions", b.agents, "", false},
 		{"/api/policies", b.policies, "", false},
 		{"/api/blobs", b.blobs, "", true},
 	}
@@ -226,6 +230,13 @@ func newHandler(b *backends, logger *slog.Logger) (http.Handler, error) {
 			return nil, err
 		}
 		mux.Handle("/api/integrations/", p)
+	}
+	if b.functionRunner != "" {
+		p, err := newProxy("/api/function-runner", b.functionRunner, "/api", logger)
+		if err != nil {
+			return nil, err
+		}
+		mux.Handle("/api/function-runner/", p)
 	}
 	if b.gitHost != "" {
 		p, err := newProxy("/git", b.gitHost, "", logger)
@@ -327,7 +338,7 @@ func newProxy(prefix, target, replace string, logger *slog.Logger) (http.Handler
 			pr.Out.Header.Del("X-Factory-Gateway-Key")
 			pr.Out.Header.Del("X-Factory-Caller")
 			pr.Out.Header.Del("X-Factory-Registry-Key")
-			if prefix == "/api/agents" || prefix == "/api/policies" || prefix == "/api/skills" || prefix == "/api/blobs" {
+			if prefix == "/api/agents" || prefix == "/api/functions" || prefix == "/api/policies" || prefix == "/api/skills" || prefix == "/api/blobs" {
 				pr.Out.Header.Set("X-Factory-Registry-Key", os.Getenv("FACTORY_REGISTRY_KEY"))
 			}
 		},
@@ -354,9 +365,14 @@ var writablePrefixes = []string{"/api/blobs/blobs/tasks/", "/api/blobs/blobs/tem
 var sessionFile = regexp.MustCompile(`^/api/blobs/blobs/user-sessions(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2,}/files/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(md|txt|json)$`)
 
 // getOnly keeps the blobstore read-only from the UI, except for PUTs of
-// objects under writablePrefixes and PUTs and DELETEs of session files.
+// objects under writablePrefixes, PUTs and DELETEs of session files, and
+// read-only batch lookups at POST /api/blobs/blobs/batch.
 func getOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/blobs/blobs/batch" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		upload := false
 		for _, p := range writablePrefixes {
 			if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, p) && len(r.URL.Path) > len(p) {

@@ -37,7 +37,7 @@ export async function checkFixtures(directory) {
     }
   }
   await walk(root);
-  const outside = files.filter((f) => f !== "README.md" && f !== "orchestrator/test.json" && !f.startsWith("registry/agents/test/"));
+  const outside = files.filter((f) => f !== "README.md" && f !== "orchestrator/test.json" && !f.startsWith("registry/agents/test/") && !f.startsWith("registry/functions/test/"));
   if (outside.length) throw new Error(`Test fixtures may hold only the group "test": ${outside.join(", ")}`);
   return root;
 }

@@ -161,7 +161,6 @@ func (s *service) backfillRuns(ctx context.Context) (map[string]bool, error) {
 			var meta struct {
 				Status   string `json:"status"`
 				Finished string `json:"finished"`
-				Error    string `json:"error"`
 			}
 			if json.Unmarshal(metaRaw, &meta) == nil {
 				if meta.Status != "" {
@@ -169,9 +168,6 @@ func (s *service) backfillRuns(ctx context.Context) (map[string]bool, error) {
 				}
 				if meta.Finished != "" {
 					row.Finished = normalizeRFC3339(meta.Finished)
-				}
-				if meta.Error != "" {
-					row.Error = meta.Error
 				}
 			}
 		}
@@ -273,12 +269,19 @@ func (s *service) backfillMeasurements(ctx context.Context) error {
 			if err != nil || !ok {
 				continue
 			}
-			var m MeasurementRow
-			if json.Unmarshal(raw, &m) != nil || m.ID == "" {
+			var rawMeasurement struct {
+				TextValue *string `json:"text_value"`
+				MeasurementRow
+			}
+			if json.Unmarshal(raw, &rawMeasurement) != nil || rawMeasurement.ID == "" {
 				continue
 			}
+			m := rawMeasurement.MeasurementRow
 			if m.Kind == "" {
 				m.Kind = kind
+			}
+			if rawMeasurement.TextValue != nil {
+				m.HasText = true
 			}
 			if err := s.upsertMeasurement(ctx, &m); err != nil {
 				return err

@@ -195,7 +195,7 @@ func run() error {
 	}
 	s := &server{
 		workerKey: workerKey, gatewayKey: gatewayKey, registryKey: registryKey,
-		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace, describeTimeout: settings.Temporal.DescribeTimeout}, comms: comms, agents: agents.settings, agentsWithPolicies: agents.settingsWithPolicyVersions, logger: logger,
+		workflows: workflows, blobs: blobs, runner: temporalRunner{c: c, namespace: temporalNamespace, describeTimeout: settings.Temporal.DescribeTimeout}, comms: comms, agents: agents.settings, agentsWithPolicies: agents.settingsWithPolicyVersions, functions: agents.readFunction, logger: logger,
 		agentURL: strings.TrimRight(agentURL, "/"), evaluationURL: strings.TrimRight(evaluationURL, "/"), sqldbURL: sqldbURL, httpClient: blobs.Client,
 		maxBodyBytes: settings.HTTP.MaxBodyBytes, metadataSchemaVersion: settings.MetadataSchemaVersion,
 		sqldbTimeout: settings.HTTP.SQLDBTimeout, registryTimeout: settings.HTTP.RegistryTimeout,

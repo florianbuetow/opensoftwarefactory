@@ -385,7 +385,7 @@ test("member tiles sit on a ring with the lead at the top and never overlap", ()
 // ---- The page uses the logic and its styles exist ----
 
 test("the editor knows the workflow and team kinds and keeps their fields when a step is duplicated", () => {
-  assert.match(source, /const SPECIAL = \["agent", "gate", "interactive", "route", "workflow", "team", "merge", "batch", \.\.\.L\.POD_KINDS\]/);
+  assert.match(source, /const SPECIAL = \["agent", "function", "gate", "interactive", "route", "workflow", "team", "merge", "batch", \.\.\.L\.POD_KINDS\]/);
   assert.match(source, /"max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",/);
   assert.match(source, /addEventListener\("dblclick"/);
   for (const field of ["workflow", "workflow_version", "on_reject", "max_turns", "lead"]) assert.match(source, new RegExp(`\\n    ${field}\\(s, v\\)`), field);

@@ -1,6 +1,9 @@
 limits:
   max_object_bytes: 268435456
   max_header_value_bytes: 256
+  max_batch_items: 200
+  max_batch_request_bytes: 65536
+  max_batch_response_bytes: 16777216
 server:
   read_header_timeout_seconds: 10
   idle_timeout_seconds: 60

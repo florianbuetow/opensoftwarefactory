@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -33,7 +35,27 @@ func (s *service) getIndexedMeasurements(w http.ResponseWriter, r *http.Request)
 	if kind != "" {
 		values.Set("kind", kind)
 	}
-	s.proxyMeasurementIndex(w, r, "/api/measurements?"+values.Encode())
+	status, raw, ok := s.fetchMeasurementIndex(w, r, "/api/measurements?"+values.Encode())
+	if !ok {
+		return
+	}
+	if status/100 != 2 {
+		s.writeRawJSON(w, status, raw, "writing indexed measurements error response failed")
+		return
+	}
+	var rawPage indexedMeasurementRawPage
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&rawPage); err != nil {
+		s.fail(w, http.StatusBadGateway, err)
+		return
+	}
+	measurements, err := s.hydrateIndexedMeasurements(r.Context(), rawPage.Measurements)
+	if err != nil {
+		s.fail(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, indexedMeasurementPage{NextCursor: rawPage.NextCursor, Measurements: measurements})
 }
 
 func (s *service) getRunRetention(w http.ResponseWriter, r *http.Request) {
@@ -56,15 +78,15 @@ func (s *service) getRunMeasurements(w http.ResponseWriter, r *http.Request) {
 	s.proxyMeasurementIndex(w, r, "/api/run-measurements/"+traceID)
 }
 
-func (s *service) proxyMeasurementIndex(w http.ResponseWriter, r *http.Request, path string) {
+func (s *service) fetchMeasurementIndex(w http.ResponseWriter, r *http.Request, path string) (status int, raw []byte, ok bool) {
 	if s.sqldb == "" || s.http == nil {
 		s.fail(w, http.StatusServiceUnavailable, errors.New("measurement index is unavailable"))
-		return
+		return 0, nil, false
 	}
 	base, err := url.Parse(s.sqldb)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, errors.New("measurement index URL is invalid"))
-		return
+		return 0, nil, false
 	}
 	rawPath, rawQuery, _ := strings.Cut(path, "?")
 	base.Path = strings.TrimRight(base.Path, "/") + rawPath
@@ -72,30 +94,47 @@ func (s *service) proxyMeasurementIndex(w http.ResponseWriter, r *http.Request, 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, base.String(), http.NoBody)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
-		return
+		return 0, nil, false
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, errors.New("measurement index is unreachable"))
-		return
+		return 0, nil, false
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil && s.log != nil {
 			s.log.Warn("closing run measurement response failed", "error", closeErr)
 		}
 	}()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxJSONResponseBytes+1))
+	raw, err = io.ReadAll(io.LimitReader(resp.Body, s.settings.MaxJSONResponseBytes+1))
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
-		return
+		return 0, nil, false
 	}
 	if int64(len(raw)) > s.settings.MaxJSONResponseBytes {
 		s.fail(w, http.StatusBadGateway, errors.New("measurement index response is too large"))
+		return 0, nil, false
+	}
+	return resp.StatusCode, raw, true
+}
+
+func (s *service) proxyMeasurementIndex(w http.ResponseWriter, r *http.Request, path string) {
+	status, raw, ok := s.fetchMeasurementIndex(w, r, path)
+	if !ok {
+		return
+	}
+	s.writeRawJSON(w, status, raw, "writing run measurement response failed")
+}
+
+func (s *service) writeRawJSON(w http.ResponseWriter, status int, raw []byte, logMsg string) {
+	var payload any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		s.fail(w, http.StatusBadGateway, errors.New("measurement index returned invalid JSON"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
-	if _, err = w.Write(raw); err != nil && s.log != nil {
-		s.log.Warn("writing run measurement response failed", "error", err)
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(payload); err != nil && s.log != nil {
+		s.log.Warn(logMsg, "error", err)
 	}
 }

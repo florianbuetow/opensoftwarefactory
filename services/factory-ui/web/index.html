@@ -79,7 +79,7 @@
       <section class="wf-description" id="wf-description" aria-label="Workflow description" hidden></section>
     </div>
     <aside class="panel inspector" id="inspector" aria-label="Inspector"></aside>
-    <datalist id="services"><option value="agent"><option value="gate"><option value="interactive"><option value="route"></datalist>
+    <datalist id="services"><option value="agent"><option value="function"><option value="gate"><option value="interactive"><option value="route"></datalist>
   </section>
 
   <section class="page page-evaluations" id="tab-evaluations" hidden>
@@ -249,6 +249,22 @@
     </div>
   </section>
 
+  <!-- Functions: tree – Go editor & build – test runner -->
+  <section class="page page-functions" id="tab-functions" hidden>
+    <div class="panel list-panel">
+      <div class="panel-head"><h2>Functions</h2><span id="fn-new-slot"></span></div>
+      <div class="panel-body"><ul id="fn-tree" aria-label="Functions"></ul></div>
+    </div>
+    <div class="panel fn-editor-panel">
+      <div class="panel-head" id="fn-editor-head"></div>
+      <div class="panel-body" id="fn-editor-body"></div>
+    </div>
+    <aside class="panel fn-test-panel" id="fn-test-panel" aria-label="Function tests">
+      <div class="panel-head"><h2>Test</h2><span class="panel-actions" id="fn-test-actions"></span></div>
+      <div class="panel-body" id="fn-test-body"></div>
+    </aside>
+  </section>
+
   <!-- Dev pods (Factory menu, Connectors and Runs): the live pods, and one pod's files, commit log and diff, read-only -->
   <section class="page page-cluster page-devpods" id="tab-devpods" hidden>
     <div class="panel list-panel">
@@ -304,6 +320,7 @@
 <script src="judges.js"></script>
 <script src="registry.js"></script>
 <script src="agents.js"></script>
+<script src="functions.js"></script>
 <script src="policies.js"></script>
 <script src="skills.js"></script>
 <script src="llm-gateway.js"></script>
