@@ -31,6 +31,7 @@ func setAssignment(req *http.Request) {
 		req.Header.Set("X-Factory-Member", identity.member)
 		req.Header.Set("X-Factory-Workspace", identity.workspace)
 		req.Header.Set("X-Factory-Pod", identity.pod)
+		req.Header.Set("X-Factory-Manifest-Ref", identity.manifestRef)
 	}
 	setCorrelationHeaders(req)
 	if a, ok := req.Context().Value(assignmentKey{}).(*assignment); ok && a.token != "" {

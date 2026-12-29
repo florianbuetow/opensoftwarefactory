@@ -301,6 +301,39 @@ func TestProviderSelectionPersistenceAndRouting(t *testing.T) {
 	if !strings.Contains(restartedList.Body.String(), `"id":"m2"`) || strings.Contains(restartedList.Body.String(), `"id":"m1"`) {
 		t.Fatalf("restarted models = %s", restartedList.Body.String())
 	}
+
+	// A new model alias added to config.yaml becomes active alongside the saved selection,
+	// while m1 (explicitly disabled when saving the selection) remains disabled.
+	withNewAlias := Config{
+		Transport:        testTransportConfig(),
+		Timeouts:         testTimeoutsConfig(),
+		Limits:           testLimitsConfig(),
+		UsageReplayLimit: new(100),
+		BlobstoreURL:     blobSrv.URL,
+		EvaluationURL:    blobSrv.URL,
+		Providers: []Provider{
+			{Name: "p1", BaseURL: upstream.URL + "/v1", Auth: Auth{Type: "none"}, Models: map[string]string{"m1": "m1", "test-default": "m2"}},
+			{Name: "p2", BaseURL: upstream.URL + "/v1", Auth: Auth{Type: "none"}, Models: map[string]string{"other": "other"}},
+		},
+	}
+	reloaded, err := newGateway(&withNewAlias, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reloaded.transport.CloseIdleConnections)
+	if err := reloaded.waitForSelections(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	aliasRec := httptest.NewRecorder()
+	reloaded.ServeHTTP(aliasRec, httptest.NewRequest(http.MethodPost, chatCompletionsPath, strings.NewReader(`{"model":"test-default","messages":[]}`)))
+	if aliasRec.Code != http.StatusOK || chatModel != "m2" {
+		t.Fatalf("config alias status=%d model=%q", aliasRec.Code, chatModel)
+	}
+	disabledRec := httptest.NewRecorder()
+	reloaded.ServeHTTP(disabledRec, httptest.NewRequest(http.MethodPost, chatCompletionsPath, strings.NewReader(`{"model":"m1","messages":[]}`)))
+	if disabledRec.Code != http.StatusNotFound {
+		t.Fatalf("disabled m1 unexpectedly re-enabled: status=%d", disabledRec.Code)
+	}
 }
 
 func TestProviderEndpointsValidationAndErrors(t *testing.T) {

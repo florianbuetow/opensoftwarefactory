@@ -56,6 +56,7 @@ type FunctionSettings struct {
 // RunMetadata is stored as runs/<trace id>/metadata.json when a run starts. The pipeline adds
 // finished, status, and error when the run ends.
 type RunMetadata struct {
+	Workspaces        string          `json:"workspaces,omitempty"`
 	TraceID           string          `json:"trace_id"`
 	ExecutionID       string          `json:"execution_id,omitempty"`
 	ParentExecutionID string          `json:"parent_execution_id,omitempty"`
@@ -79,6 +80,7 @@ type RunMetadata struct {
 // references inherit the baseline policy versions.
 type replayPolicyPins struct {
 	OriginalAgents map[string]AgentSettings
+	Sources        []pipeline.RecordedSource
 	Candidate      bool
 }
 
@@ -99,6 +101,7 @@ func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Defini
 	for i := range nested {
 		meta.Workflows = append(meta.Workflows, WorkflowVersion{Name: nested[i].Name, Version: pipeline.DefinitionVersion(&nested[i])})
 	}
+
 	mixed := map[string]bool{}
 	for _, ref := range pipeline.AgentRefs(append([]pipeline.Definition{*def}, nested...)...) {
 		if s.agents == nil {
@@ -131,6 +134,14 @@ func (s *server) runMetadata(ctx context.Context, c Config, def *pipeline.Defini
 			if !mixed[id] {
 				meta.Policies[id] = version
 			}
+		}
+	}
+	for _, graph := range append([]pipeline.Definition{*def}, nested...) {
+		if err := pipeline.ValidateWriters(&graph, func(ref string) bool {
+			settings, ok := meta.Agents[ref].(AgentSettings)
+			return !ok || pipeline.CanMutate(settings.Tools, settings.Skills)
+		}); err != nil {
+			return meta, err
 		}
 	}
 	fnRefs := pipeline.FunctionRefs(append([]pipeline.Definition{*def}, nested...)...)

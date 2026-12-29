@@ -7,14 +7,16 @@
 #   github-connector  real JetStream/Temporal/Connectors/MCP Gateway with fake GitHub App & API
 #   integrations      real JetStream/Temporal/Integrations/MCP Gateway with mock SaaS servers
 #   factory-tools     real agent, assignment, tool-gateway, registry and replay cycle
+#   git-providers     controlled Git provider APIs and deliveries
+#   multi-devpods     real Temporal, gateways and agent with controlled pod readiness
 # Without a test it runs every case.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tests="measurements factory-tools workflow-events scheduler github-connector integrations functions"
+tests="measurements factory-tools workflow-events scheduler github-connector git-providers multi-devpods integrations functions"
 
 usage() {
-  printf 'usage: %s [measurements|factory-tools|workflow-events|scheduler|github-connector|integrations|functions]\n' "$0" >&2
+  printf 'usage: %s [measurements|factory-tools|workflow-events|scheduler|github-connector|git-providers|multi-devpods|integrations|functions]\n' "$0" >&2
   exit 2
 }
 
@@ -24,6 +26,8 @@ run() {
     factory-tools) node scripts/verify-workflow-events.js factory-tools ;;
     workflow-events) node scripts/verify-workflow-events.js ;;
     scheduler) node scripts/verify-scheduler.js ;;
+    multi-devpods) node scripts/verify-workflow-events.js multi-devpods ;;
+    git-providers) node scripts/verify-git-providers.js ;;
     github-connector) node scripts/verify-github-connector.js ;;
     integrations) node scripts/verify-integrations.js ;;
     functions) node scripts/verify-functions-integration.js ;;
@@ -38,6 +42,6 @@ case "${1:-}" in
       run "$test"
     done
     ;;
-  measurements | factory-tools | workflow-events | scheduler | github-connector | integrations | functions) run "$1" ;;
+  measurements | factory-tools | workflow-events | scheduler | github-connector | git-providers | multi-devpods | integrations | functions) run "$1" ;;
   *) usage ;;
 esac

@@ -175,7 +175,7 @@ function page() {
     textView: (value) => ({ toggle: h("button"), body: h("div", {}, value) }),
     api: server.api,
     creatorHeaders: () => ({ "X-Creator": "ada" }),
-    setStatus: (text, kind = "", action) => { notices.push({ text, kind }); if (action) context.undo = action.run; },
+    setStatus: (text, kind = "", action) => { notices.push({ text, kind }); if (action) { context.undo = action.run; context.redo = action.redo; } },
     setSaveState: (text = "Saved") => notices.push({ text, kind: "" }),
     dropUndo: () => { context.undo = null; },
     confirmAction: async (question, action) => { questions.push(`${question} [${action}]`); return answers.confirm; },
@@ -1186,11 +1186,11 @@ test("a new dev pod starts without a repository, and choosing one brings its def
   assert.equal(storedStep(ui, "dev-pod-1").repository, "{event.repository}");
 });
 
-test("the node panel of a command has Command, Timeout and Allow failure; a stop step nothing but its ID", async () => {
+test("command and stop panels select their exact dev pod target", async () => {
   const ui = page();
   ship(ui);
   await ui.open("/ship/verify");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Service", "Timeout", "Allow failure", "Command"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Dev pod", "Service", "Timeout", "Allow failure", "Command"]);
   assert.equal(panelField(ui, "command").value, "./verify.sh");
   assert.equal(panelField(ui, "timeout").value, "5m");
   assert.equal(panelField(ui, "allow_failure").checked, false);
@@ -1204,16 +1204,16 @@ test("the node panel of a command has Command, Timeout and Allow failure; a stop
   await change(ui, "command", "");
   assert.deepEqual(panelProblems(ui), ["A command step needs a command"]);
   await ui.open("/ship/stop");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Service"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Dev pod", "Service"]);
   assert.deepEqual(panelProblems(ui), []);
 });
 
-test("problems of the dev pod steps show in the node panel: a second dev pod, a step that does not come after it", async () => {
+test("independent dev pods are allowed and untargeted command and stop steps show their problems", async () => {
   const ui = page();
   ship(ui);
   await ui.open("/ship/pod");
   await ui.run("Add dev pod");
-  assert.deepEqual(panelProblems(ui), ["A workflow has only one dev pod step, and Pod is another"]);
+  assert.deepEqual(panelProblems(ui), []);
   await ui.run("Add command");
   assert.ok(ui.tiles().includes("command-1"));
   assert.deepEqual(panelProblems(ui), ["A command step needs a command", "A command step must come after the dev pod step"]);
@@ -1484,4 +1484,30 @@ test("the canvas menu keeps its twelve kinds of step in one Add step submenu", a
   assert.match(app, /if \(sub\) \{ showMenuItems\(item\[5\], items, item\[0\]\); return; \}/);
   assert.match(app, /if \(ev\.key === "ArrowRight" && document\.activeElement\?\.dataset\?\.submenu\)/);
   assert.match(app, /if \(ev\.key === "ArrowLeft"\) \{ const back = menu\.querySelector\("\[data-back\]"\);/);
+});
+
+test("team workspace edits undo and redo before a new immutable version is saved", async () => {
+  const ui = page();
+  const original = {
+    name: "pair", version: 1, steps: [
+      { id: "web", service: "devpod" }, { id: "api", service: "devpod" },
+      { id: "team", service: "team", agent: "demo/coder@v1", agents: ["demo/reviewer@v1"],
+        depends_on: ["web", "api"], pods: ["web", "api"], member_pods: { coder: ["web", "api"], reviewer: ["api"] } },
+    ],
+  };
+  ui.server.store.pair = [structuredClone(original)];
+  await ui.open("/pair/team");
+  const peer = () => find(ui.byId("inspector"), n => n.dataset.memberPods === "reviewer");
+  assert.equal(peer().value, "api");
+  await change(ui, "member-pods-reviewer", "web");
+  assert.equal(peer().value, "web");
+  ui.context.undo();
+  assert.equal(peer().value, "api");
+  ui.context.redo();
+  assert.equal(peer().value, "web");
+  await saveNow(ui);
+  assert.deepEqual(storedStep(ui, "team").member_pods, { coder: ["web", "api"], reviewer: ["web"] });
+  assert.deepEqual(ui.server.store.pair.find(w => w.version === 1), original);
+  await ui.open("/pair/team");
+  assert.equal(peer().value, "web");
 });

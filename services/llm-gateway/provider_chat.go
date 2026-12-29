@@ -139,11 +139,7 @@ func decodeProviderChatRequest(r *http.Request, maxBodyBytes int64) (providerCha
 func (g *Gateway) resolveProviderModel(p *Provider, requested string) string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	active := p.Models
-	if sel, ok := g.selections[p.Name]; ok {
-		active = sel
-	}
-	if upstream, ok := active[requested]; ok && strings.TrimSpace(upstream) != "" {
+	if upstream, ok := g.activeModelsLocked(p)[requested]; ok && strings.TrimSpace(upstream) != "" {
 		return upstream
 	}
 	return requested

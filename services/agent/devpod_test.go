@@ -93,6 +93,7 @@ func devPodMCP(t *testing.T, f *fakes) *podGateway {
 			identity := `"pod":{"type":"string"},"agent":{"type":"string"},"run":{"type":"string"}`
 			reply(`{"tools":[
 				{"name":"read_file","description":"Read a file","inputSchema":{"type":"object","properties":{` + identity + `,"path":{"type":"string"},"start_line":{"type":"integer"}},"required":["pod","agent","run","path"]}},
+				{"name":"write_file","description":"Write a file","inputSchema":{"type":"object","properties":{` + identity + `,"path":{"type":"string"},"content":{"type":"string"}},"required":["pod","agent","run","path","content"]}},
 				{"name":"push_branch","description":"Push","inputSchema":{"type":"object","properties":{` + identity + `},"required":["pod","agent","run"]}},
 				{"name":"report_blocked","description":"Report blocked","inputSchema":{"type":"object","properties":{` + identity + `,"reason":{"type":"string"}},"required":["pod","agent","run","reason"]}}]}`)
 		case mcpToolsCall:
@@ -172,10 +173,10 @@ func TestDevPodToolCallsCarryPodAgentAndRun(t *testing.T) {
 	if strings.Join(g.names, ",") != "read_file,push_branch,send_message" {
 		t.Fatalf("forwarded tools = %v", g.names)
 	}
-	if c := g.calls[0]; c["pod"] != testPod || c["agent"] != intakeRef || c["run"] != "t1" || c["path"] != "src/panel.py" || len(c) != 4 {
+	if c := g.calls[0]; c["pod"] != testPod || c["agent"] != intakeRef || c["run"] != "t1" || c["path"] != "src/panel.py" || c["operation"] == "" || len(c) != 5 {
 		t.Fatalf("read_file arguments = %v", c)
 	}
-	if c := g.calls[1]; c["pod"] != testPod || c["agent"] != intakeRef || c["run"] != "t1" || len(c) != 3 {
+	if c := g.calls[1]; c["pod"] != testPod || c["agent"] != intakeRef || c["run"] != "t1" || c["operation"] == "" || len(c) != 4 {
 		t.Fatalf("push_branch arguments = %v", c)
 	}
 	if c := g.calls[2]; c["run"] != "mine" || c["pod"] != nil || c["agent"] != nil {
@@ -191,6 +192,26 @@ func TestDevPodToolCallsCarryPodAgentAndRun(t *testing.T) {
 	}
 	if rec.Status != statusCompleted {
 		t.Fatalf("record status = %q", rec.Status)
+	}
+}
+
+func TestDistinctLogicalToolCallsCarryDistinctOperationIdentity(t *testing.T) {
+	definition := strings.Replace(devPodAgentJSON, `"devpod/read_file"`, `"devpod/write_file"`, 1)
+	f := newFakes(t, definition, podCalls(
+		[2]string{"devpod__write_file", `{"path":"receipt.txt","content":"same"}`},
+		[2]string{"devpod__write_file", `{"path":"receipt.txt","content":"same"}`},
+	), respond(finalResponse))
+	g := devPodMCP(t, f)
+	if _, err := f.svc.Process(context.Background(), podRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.calls) != 2 {
+		t.Fatalf("logical operation identities = %v", g.calls)
+	}
+	first, firstOK := g.calls[0]["operation"].(string)
+	second, secondOK := g.calls[1]["operation"].(string)
+	if !firstOK || !secondOK || !strings.HasSuffix(first, "/1/ca") || !strings.HasSuffix(second, "/1/cb") {
+		t.Fatalf("logical operation identities = %v", g.calls)
 	}
 }
 
@@ -277,6 +298,53 @@ func TestProcessFirstMessageEndsWithTheDevPodNote(t *testing.T) {
 	if system := jsonObject(t, jsonList(t, f.llmReqs[0]["messages"])[0])["content"]; system != intakePrompt {
 		t.Fatalf("system message changed: %q", system)
 	}
+}
+
+func scopedTestPods() []WorkspacePod {
+	return []WorkspacePod{{Alias: "web", PodID: "physical-secret", Access: "read", Checkouts: []WorkspaceCheckout{{
+		Alias: "default", Path: "/workspace", Repository: "test-web", SourceBranch: "main", SourceCommit: strings.Repeat("a", 40), ReadOnly: true,
+	}}}}
+}
+
+func TestScopedWorkspaceTaskAndSHAReachProcessChatAndTeamWithoutPhysicalID(t *testing.T) {
+	const nonce = "nonce-scoped-123"
+	assertScoped := func(t *testing.T, text string) {
+		t.Helper()
+		if strings.Count(text, nonce) != 1 || !strings.Contains(text, strings.Repeat("a", 40)) || strings.Contains(text, "physical-secret") {
+			t.Fatalf("scoped model input = %s", text)
+		}
+	}
+
+	process := newFakes(t, devPodAgentJSON, respond(finalResponse))
+	devPodMCP(t, process)
+	process.blobs["runs/t1/input"] = []byte(nonce)
+	req := request()
+	req.Pods = scopedTestPods()
+	if _, err := process.svc.Process(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	assertScoped(t, firstUserMessage(t, process))
+
+	chat := newFakes(t, devPodAgentJSON, respond(finalResponse))
+	devPodMCP(t, chat)
+	if _, _, _, err := chat.svc.Chat(context.Background(), &sessionChatRequest{
+		TraceID: "t1", StepID: chatStep, Session: "user-sessions/t1/talk", Tab: "main", Agent: intakeRef, Message: nonce, CreatedBy: "test", Pods: scopedTestPods(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, chatMessages := storedChat(t, chat)
+	assertScoped(t, jsonString(t, chatMessages[0]["content"])+"\n"+jsonString(t, chatMessages[1]["content"]))
+
+	team := teamFakes(t, devPodAgentJSON, respond(finalResponse))
+	devPodMCP(t, team)
+	turn := coderTurn()
+	turn.Messages[0].Text = nonce
+	turn.Pods = scopedTestPods()
+	if _, err := team.svc.TeamTurn(context.Background(), turn); err != nil {
+		t.Fatal(err)
+	}
+	_, teamMessages := storedMember(t, team, teamPath+"/members/coder.json")
+	assertScoped(t, jsonString(t, teamMessages[1]["content"]))
 }
 
 func TestDevPodNoteWithoutCommands(t *testing.T) {
@@ -613,7 +681,7 @@ func TestUnresolvedPublishFailureFailsStepAndRetryClearsIt(t *testing.T) {
 
 	// Unresolved failure followed by report_blocked also fails the step.
 	ctxBlocked := withDevPod(context.Background(), testPod, intakeRef, "t1")
-	recordPublishResult(ctxBlocked, "create_pull_request", true, "Error: GitHub answered 422: A pull request already exists")
+	recordPublishResult(ctxBlocked, "create_pull_request", "", true, "Error: GitHub answered 422: A pull request already exists")
 	if err := unresolvedPublishError(ctxBlocked); err == nil || !strings.Contains(err.Error(), "422") {
 		t.Fatalf("expected unresolved create_pull_request error, got %v", err)
 	}
@@ -621,13 +689,61 @@ func TestUnresolvedPublishFailureFailsStepAndRetryClearsIt(t *testing.T) {
 	// Successful retry of the same operation clears its failure; concurrent attempts stay isolated.
 	ctxA := withDevPod(context.Background(), testPod, intakeRef, "tA")
 	ctxB := withDevPod(context.Background(), testPod, intakeRef, "tB")
-	recordPublishResult(ctxA, "push_branch", true, "Error: remote rejected")
-	recordPublishResult(ctxB, "push_branch", true, "Error: other failure")
-	recordPublishResult(ctxA, "push_branch", false, `{"pushed":true}`)
+	recordPublishResult(ctxA, "push_branch", "", true, "Error: remote rejected")
+	recordPublishResult(ctxB, "push_branch", "", true, "Error: other failure")
+	recordPublishResult(ctxA, "push_branch", "", false, `{"pushed":true}`)
 	if err := unresolvedPublishError(ctxA); err != nil {
 		t.Fatalf("ctxA should be cleared after retry, got %v", err)
 	}
 	if err := unresolvedPublishError(ctxB); err == nil || !strings.Contains(err.Error(), "other failure") {
 		t.Fatalf("ctxB should retain its own failure, got %v", err)
+	}
+}
+
+func TestDevPodTargetRequiresAndResolvesLogicalSelectors(t *testing.T) {
+	calls := &devPodCalls{pods: []WorkspacePod{
+		{Alias: "web", PodID: "physical-web", Access: "write", Checkouts: []WorkspaceCheckout{{Alias: "ui"}, {Alias: "lib", ReadOnly: true}}},
+		{Alias: "api", PodID: "physical-api", Access: "read", Checkouts: []WorkspaceCheckout{{Alias: "default"}}},
+	}}
+	if _, _, refusal := calls.target(map[string]any{}); !strings.Contains(refusal, "pod_alias") {
+		t.Fatalf("missing pod alias = %s", refusal)
+	}
+	if _, _, refusal := calls.target(map[string]any{"pod_alias": "web"}); !strings.Contains(refusal, "checkout") {
+		t.Fatalf("missing checkout = %s", refusal)
+	}
+	pod, checkout, refusal := calls.target(map[string]any{"pod_alias": "web", "checkout": "lib"})
+	if refusal != "" || pod.PodID != "physical-web" || checkout.Alias != "lib" || !checkout.ReadOnly {
+		t.Fatalf("target = %#v %#v, %s", pod, checkout, refusal)
+	}
+	for _, args := range []map[string]any{{"pod_alias": "other"}, {"pod_alias": "api", "checkout": "other"}} {
+		if _, _, refusal := calls.target(args); refusal == "" {
+			t.Fatalf("unauthorized target accepted: %#v", args)
+		}
+	}
+}
+
+func TestRepositoryFreeWorkspaceNoteDoesNotAssumeNoFiles(t *testing.T) {
+	note := devPodsNote(nil, []WorkspacePod{{Alias: "web", Access: "read", PodID: "physical"}})
+	if strings.Contains(note, "empty workspace") || strings.Contains(note, "physical") || !strings.Contains(note, "/workspace") || !strings.Contains(note, "web") {
+		t.Fatalf("workspace note %q", note)
+	}
+}
+
+func TestScopedPublicationFailuresStayOnTheirTargets(t *testing.T) {
+	ctx := withDevPods(t.Context(), []WorkspacePod{{Alias: "web", PodID: "one"}}, intakeRef, "test")
+	for _, args := range []map[string]any{{"pod": "one"}, {"agent": intakeRef}, {"pod_alias": nil}, {"checkout": ""}, {"checkout": 1}} {
+		if _, _, refusal := devPodOf(ctx).target(args); refusal == "" {
+			t.Fatalf("invalid selector accepted: %v", args)
+		}
+	}
+	recordPublishResult(ctx, "push_branch", "web/ui", true, "refused")
+	recordPublishResult(ctx, "push_branch", "web/lib", false, "pushed")
+	recordPublishResult(ctx, "push_branch", "api/ui", false, "pushed")
+	if err := unresolvedPublishError(ctx); err == nil || !strings.Contains(err.Error(), "web/ui") {
+		t.Fatalf("another target hid the refusal: %v", err)
+	}
+	recordPublishResult(ctx, "push_branch", "web/ui", false, "pushed")
+	if err := unresolvedPublishError(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

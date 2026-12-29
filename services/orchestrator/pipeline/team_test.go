@@ -724,6 +724,7 @@ func TestRejectionRerunsDependentsThatAreStillInFlight(t *testing.T) {
 	_ = store.Put(ctx, "runs/t13/input", []byte("task"), Meta{})
 	var mu sync.Mutex
 	var saw []string
+	firstStarted, secondStarted := make(chan struct{}), make(chan struct{})
 	// The first run of the slow step is still in flight when the rejection arrives.
 	env.RegisterActivityWithOptions(func(ctx context.Context, req StepRequest) (StepResult, error) {
 		summary := summaryOf(t, store, req.Inputs[0].Artifact)
@@ -732,8 +733,9 @@ func TestRejectionRerunsDependentsThatAreStillInFlight(t *testing.T) {
 		first := len(saw) == 1
 		mu.Unlock()
 		if first {
+			<-firstStarted
 			env.SignalWorkflow(DecisionSignal, Decision{Step: "review", Decision: Rejected, Comment: "again", DecidedBy: testUser})
-			time.Sleep(200 * time.Millisecond)
+			<-secondStarted
 		}
 		_ = store.Put(ctx, req.OutputArtifact, []byte("saw "+summary), Meta{})
 		return StepResult{Artifact: req.OutputArtifact}, nil
@@ -743,6 +745,12 @@ func TestRejectionRerunsDependentsThatAreStillInFlight(t *testing.T) {
 		if info.WorkflowExecution.ID == "default-test-workflow-id/sub" {
 			mu.Lock()
 			children++
+			switch children {
+			case 1:
+				close(firstStarted)
+			case 2:
+				close(secondStarted)
+			}
 			mu.Unlock()
 		}
 	})

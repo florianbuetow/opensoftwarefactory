@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -82,6 +83,7 @@ func (s listStore) text(id string) string {
 // fakeConnectors stands in for the connector service. calls lists what the orchestrator
 // asked for, in order.
 type fakeConnectors struct {
+	byPod     map[string][]PublishRequest
 	createErr error
 	exec      map[string]PodExecResult
 	calls     []string
@@ -122,6 +124,23 @@ func (f *fakeConnectors) CreatePod(_ context.Context, req *CreatePod) (CreatedPo
 			startCommit = req.SourceCommit
 		}
 	}
+	if req.ResourceKey != "" {
+		result := CreatedPod{ID: "pod-" + req.Repository, Checkouts: append([]Checkout{}, req.Checkouts...)}
+		if req.Repository != "" {
+			result.StartCommit = strings.Repeat("a", 40)
+			result.Checkouts = []Checkout{{Alias: "default", Repository: req.Repository, SourceBranch: req.SourceBranch, WorkBranch: req.WorkBranch, ReadOnly: req.ReadOnly}}
+		}
+		for i := range result.Checkouts {
+			c := &result.Checkouts[i]
+			c.StartCommit = strings.Repeat("a", 40)
+			c.Path = "/workspace"
+			if len(req.Checkouts) > 0 {
+				c.Path += "/" + c.Alias
+			}
+			c.Provider, c.Instance, c.RemoteID = "plain", "https://git.example", c.Repository
+		}
+		return result, nil
+	}
 	return CreatedPod{ID: testPod, Reused: req.Name != "", StartCommit: startCommit}, nil
 }
 
@@ -157,14 +176,28 @@ func (f *fakeConnectors) PublishRequests(_ context.Context, pod, run string) ([]
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.note("publish-requests %s %s", pod, run)
+	if f.byPod != nil {
+		return append([]PublishRequest{}, f.byPod[pod]...), nil
+	}
 	return append([]PublishRequest{}, f.requests...), nil
 }
 
-func (f *fakeConnectors) DecidePublish(_ context.Context, pod string, n int, d PublishDecision) error {
+func (f *fakeConnectors) DecidePublish(_ context.Context, pod string, n int, d *PublishDecision) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.note("decide %s %d %s", pod, n, d.Decision)
-	f.decisions = append(f.decisions, d)
+	f.decisions = append(f.decisions, *d)
+	if f.byPod != nil {
+		for i := range f.byPod[pod] {
+			if f.byPod[pod][i].N == n {
+				f.byPod[pod][i].State = d.Decision
+			}
+		}
+		if d.Decision == Approved {
+			d.Number = 42
+			d.URL = "https://git.example/requests/42"
+		}
+	}
 	for i := range f.requests {
 		if f.requests[i].N == n {
 			f.requests[i].State = d.Decision
@@ -320,7 +353,7 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 	if err := json.Unmarshal([]byte(store.text("runs/"+podRun+"/pod")), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out != (DevPodOutput{Pod: testPod, Repository: "claims-build", SourceBranch: testSourceBranch, SourceCommit: testStartCommit, WorkBranch: podBranch, StartCommit: testStartCommit}) {
+	if !reflect.DeepEqual(out, DevPodOutput{Pod: testPod, Repository: "claims-build", SourceBranch: testSourceBranch, SourceCommit: testStartCommit, WorkBranch: podBranch, StartCommit: testStartCommit}) {
 		t.Errorf("pod output %+v", out)
 	}
 	if !strings.Contains(store.text("runs/"+podRun+"/pod"), `"start_commit": "abc123"`) || !strings.Contains(store.text("runs/"+podRun+"/pod"), `"reused": false`) {
@@ -346,7 +379,7 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 		t.Errorf("stop output %s", store.text("runs/"+podRun+"/stop"))
 	}
 	status, _, pod := metadataOf(t, store)
-	if status != RunCompleted || pod == nil || *pod != (DevPod{ID: testPod, Repository: "claims-build", SourceBranch: testSourceBranch, SourceCommit: testStartCommit, WorkBranch: podBranch}) {
+	if status != RunCompleted || pod == nil || !reflect.DeepEqual(*pod, DevPod{ID: testPod, Repository: "claims-build", SourceBranch: testSourceBranch, SourceCommit: testStartCommit, WorkBranch: podBranch}) {
 		t.Errorf("metadata status %q pod %+v", status, pod)
 	}
 	var res Result
@@ -382,7 +415,7 @@ func TestCommandStepFailsTheRunOnANonZeroExitCodeUnlessItAllowsFailure(t *testin
 	// non-default time limit captured in the workflow input.
 	var out CommandOutput
 	_ = json.Unmarshal([]byte(store.text("runs/"+podRun+"/baseline")), &out)
-	if out != (CommandOutput{Command: "./verify.sh", ExitCode: 3, Stdout: "1 test failed", Stderr: "boom"}) {
+	if !reflect.DeepEqual(out, CommandOutput{Command: "./verify.sh", ExitCode: 3, Stdout: "1 test failed", Stderr: "boom"}) {
 		t.Errorf("command output %+v", out)
 	}
 	if connectors.called("exec pod-1 ./verify.sh 17") != 1 || connectors.called("release pod-1 "+podRun) != 1 {
@@ -956,7 +989,7 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		def  *Definition
 		want string
 	}{
-		"two pods":              {def(pod, change(pod, func(s *Step) { s.ID = "second" })), "a workflow has only one"},
+		"two pods":              {def(pod, change(pod, func(s *Step) { s.ID = "second" }), agentStep("inspect", "pod", "second")), "explicit pods"},
 		"bad repository":        {def(change(pod, func(s *Step) { s.Repository = "bad repo" })), "needs the repository"},
 		"branches no repo":      {def(change(pod, func(s *Step) { s.Repository = "" })), "without a repository"},
 		"source no repo":        {def(change(pod, func(s *Step) { s.Repository = ""; s.WorkBranch = "" })), "without a repository"},
@@ -1069,7 +1102,7 @@ func TestHTTPConnectorsSendTheRequestsOfTheContract(t *testing.T) {
 	c := HTTPConnectors{BaseURL: srv.URL, Client: srv.Client(), MaxBodyBytes: 1 << 20}
 	ctx := context.Background()
 	created, err := c.CreatePod(ctx, &CreatePod{Repository: "claims-build", SourceBranch: "main", WorkBranch: "agent/x", Name: "x", Run: "r1"})
-	if err != nil || created != (CreatedPod{ID: testPod, Reused: true, StartCommit: "abc"}) {
+	if err != nil || !reflect.DeepEqual(created, CreatedPod{ID: testPod, Reused: true, StartCommit: "abc"}) {
 		t.Fatalf("create %+v %v", created, err)
 	}
 	if err = c.Hold(ctx, testPod, "r1"); err != nil {
@@ -1083,7 +1116,7 @@ func TestHTTPConnectorsSendTheRequestsOfTheContract(t *testing.T) {
 	if err != nil || len(requests) != 2 || requests[1] != (PublishRequest{N: 2, Kind: PublishPullRequest, Title: "T", Body: "B", State: "done"}) {
 		t.Fatalf("publish requests %+v %v", requests, err)
 	}
-	if err = c.DecidePublish(ctx, testPod, 2, PublishDecision{Decision: Approved, Comment: "go", DecidedBy: testUser}); err != nil {
+	if err = c.DecidePublish(ctx, testPod, 2, &PublishDecision{Decision: Approved, Comment: "go", DecidedBy: testUser}); err != nil {
 		t.Fatal(err)
 	}
 	if err = c.Release(ctx, testPod, "r1"); err != nil {
@@ -1340,4 +1373,11 @@ func (missingPod) DeletePod(context.Context, string) error {
 
 func (missingPod) Release(context.Context, string, string) error {
 	return &ConnectorError{Status: http.StatusNotFound, Message: "no such dev pod"}
+}
+
+func (f *fakeConnectors) CleanupResource(_ context.Context, key, run, action string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("%s %s %s", action, key, run)
+	return nil
 }

@@ -10,6 +10,10 @@ import (
 // repository's credential, and neither container gets a Kubernetes service account token.
 // The two servers get different tokens, so that whatever runs in work cannot call git-helper.
 func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
+	return s.podSpecMulti(p, repo, nil)
+}
+
+func (s *service) podSpecMulti(p *devPod, repo *repository, checkouts []resolvedCheckout) map[string]any {
 	token := func(key string) []map[string]any {
 		return []map[string]any{{"name": "POD_TOKEN", "valueFrom": map[string]any{
 			"secretKeyRef": map[string]any{"name": podName(p.ID), "key": key},
@@ -55,6 +59,18 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 		helperMounts = append(helperMounts, map[string]any{"name": "credential", "mountPath": "/credential", "readOnly": true})
 		volumes = append(volumes, map[string]any{"name": "credential", "secret": map[string]any{
 			"secretName": credentialSecret(repo.Name), "defaultMode": 0o400,
+			"items": []map[string]any{{"key": "token", "path": "token"}},
+		}})
+	}
+	for i := range checkouts {
+		checkout := &checkouts[i]
+		if checkout.repo.Credential == credentialNone || checkout.repo.GitHubInstallationID != nil {
+			continue
+		}
+		volume := "credential-" + checkout.input.Alias
+		helperMounts = append(helperMounts, map[string]any{"name": volume, "mountPath": "/credentials/" + checkout.input.Alias, "readOnly": true})
+		volumes = append(volumes, map[string]any{"name": volume, "secret": map[string]any{
+			"secretName": credentialSecret(checkout.repo.Name), "defaultMode": 0o400,
 			"items": []map[string]any{{"key": "token", "path": "token"}},
 		}})
 	}
@@ -115,10 +131,20 @@ func (s *service) podSpec(p *devPod, repo *repository) map[string]any {
 // networkPolicy lets the pod reach DNS and its repository's host only, and be reached by
 // the connector service only. Both containers share the pod's network.
 func (s *service) networkPolicy(id string, repo *repository) map[string]any {
+	return s.networkPolicyMulti(id, repo, nil)
+}
+
+func (s *service) networkPolicyMulti(id string, repo *repository, checkouts []resolvedCheckout) map[string]any {
 	tcp := func(port int) map[string]any { return map[string]any{"protocol": "TCP", "port": port} }
 	egress := []map[string]any{{"ports": []map[string]any{{"protocol": "UDP", "port": 53}, tcp(53)}}}
 	if rule := s.repositoryEgress(repo); rule != nil {
 		egress = append(egress, rule)
+	}
+	for i := range checkouts {
+		checkout := &checkouts[i]
+		if rule := s.repositoryEgress(&checkout.repo); rule != nil {
+			egress = append(egress, rule)
+		}
 	}
 	return map[string]any{
 		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",

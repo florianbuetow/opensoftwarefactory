@@ -55,6 +55,7 @@ func readRepositorySeeds(path string, defaultTimeoutSeconds int, defaultTimeoutM
 		}
 		input := repositoryInput{
 			Kind: source.Kind, URL: source.URL, DefaultBranch: source.DefaultBranch,
+			Instance: source.Instance, Namespace: source.Namespace, RemoteID: source.RemoteID,
 			SetupCommand: source.SetupCommand, TimeoutSeconds: timeoutSeconds, TimeoutMode: source.TimeoutMode,
 			ApprovePublish: &approve, Credential: source.Credential,
 		}
@@ -98,7 +99,7 @@ func (s *service) seedRepositories(ctx context.Context, repositories []repositor
 		if !errors.Is(err, errNotFound) {
 			return err
 		}
-		err = s.blobs.putJSON(ctx, repositoryObject(repo.Name), repo, "connectors", "")
+		err = s.saveRepository(ctx, repo)
 		if err != nil {
 			return err
 		}

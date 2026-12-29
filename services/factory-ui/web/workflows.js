@@ -497,11 +497,13 @@ const WorkflowLogic = (() => {
   const RULE_TOOLS = ["write_file", "edit_file", "run_command"];
   // What each kind has beyond the fields of every step, and the fields only these kinds have.
   const POD_FIELDS = {
-    devpod: ["repository", "source_branch", "source_commit", "work_branch", "read_only", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "timeout", "max_attempts"],
-    command: ["command", "timeout", "allow_failure"],
-    "devpod-stop": [],
+    devpod: ["repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "timeout", "max_attempts"],
+    command: ["command", "timeout", "allow_failure", "pod_alias", "checkout"],
+    "devpod-stop": ["pod_alias"],
   };
-  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "read_only", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure"];
+  const WORKSPACE_FIELDS = ["pods", "member_pods", "pod_alias", "checkout"];
+  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure", ...WORKSPACE_FIELDS];
+  const POD_CONSUMERS = ["agent", "interactive", "team", "workflow", "route"];
 
   // podSubtitle is the second line of a dev pod, command or stop tile.
   function podSubtitle(s) {
@@ -534,9 +536,62 @@ const WorkflowLogic = (() => {
     const own = isNode(s) ? NODE_PARAMS[s.service] : isPodKind(s) ? POD_FIELDS[s.service] : null;
     for (const key of Object.keys(s)) {
       if (KEPT_FIELDS.includes(key)) continue;
-      if (own ? !own.includes(key) : key in PARAM_NAME || POD_ONLY.includes(key)) delete s[key];
+      if (own ? !own.includes(key) : key in PARAM_NAME || POD_ONLY.includes(key) && !(POD_CONSUMERS.includes(s.service) && (key === "pods" || s.service === "team" && key === "member_pods"))) delete s[key];
     }
     return s;
+  }
+
+  const safeAlias = (value) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(value || ""));
+
+  // podCandidates lists the upstream dev pod aliases a step can select, and marks aliases
+  // stopped on every path before it. The dev pod's step ID is its stable local alias.
+  function podCandidates(w, s) {
+    const before = new Set(ancestors(w, s.id));
+    const pods = (w?.steps || []).filter((step) => step.service === "devpod" && before.has(step.id));
+    const stopped = new Set((w?.steps || []).filter((step) => step.service === "devpod-stop" && before.has(step.id)).map((step) => step.pod_alias).filter(Boolean));
+    return pods.map((pod) => ({ alias: pod.id, pod, stopped: stopped.has(pod.id) }));
+  }
+
+  function workspaceProblems(w, s) {
+    const problems = [];
+    const candidates = podCandidates(w, s), byAlias = new Map(candidates.map((entry) => [entry.alias, entry]));
+    const checkList = (list, label) => {
+      if (!Array.isArray(list)) { problems.push(`${label} must be a list of dev pod aliases`); return; }
+      const seen = new Set();
+      for (const alias of list) {
+        if (typeof alias !== "string" || !safeAlias(alias)) problems.push(`${label} contains an invalid dev pod alias`);
+        else if (seen.has(alias)) problems.push(`${label} lists ${alias} twice`);
+        else if (!byAlias.has(alias)) problems.push(`${label} names ${alias}, which is not an upstream dev pod`);
+        else if (byAlias.get(alias).stopped) problems.push(`${label} names ${alias}, which has already stopped`);
+        seen.add(alias);
+      }
+    };
+    if (POD_CONSUMERS.includes(s.service)) {
+      if (s.pods !== undefined) checkList(s.pods, "Pods");
+      else if (candidates.filter((entry) => !entry.stopped).length > 1) problems.push("Pods must select the upstream dev pods when more than one is available");
+      if (s.service === "team" && (s.member_pods !== undefined || (s.pods?.length ?? candidates.filter(entry => !entry.stopped).length) > 1)) {
+        const members = new Set(teamMembers(s).filter(member => member.kind !== "human").map((member) => member.name));
+        if (!s.member_pods || typeof s.member_pods !== "object" || Array.isArray(s.member_pods)) problems.push("A multi-pod team needs a pod selection for every member");
+        else {
+          for (const name of members) {
+            if (!(name in s.member_pods)) problems.push(`Member ${name} needs a pod selection`);
+            else checkList(s.member_pods[name], `Member ${name}`);
+          }
+          for (const name of Object.keys(s.member_pods)) if (!members.has(name)) problems.push(`Pod selections name ${name}, who is not a member`);
+          if (Array.isArray(s.pods)) for (const [name, list] of Object.entries(s.member_pods)) if (Array.isArray(list)) for (const alias of list) if (!s.pods.includes(alias)) problems.push(`Member ${name} selects ${alias}, which is outside the team's pods`);
+        }
+      }
+    }
+    if (s.service === "command" || s.service === "devpod-stop") {
+      const available = candidates.filter((entry) => !entry.stopped);
+      if (!s.pod_alias && available.length > 1) problems.push("Pod alias is required when more than one dev pod is available");
+      if (s.pod_alias && !byAlias.has(s.pod_alias)) problems.push(`Pod alias ${s.pod_alias} is not an upstream dev pod`);
+      else if (s.pod_alias && byAlias.get(s.pod_alias).stopped) problems.push(`Pod alias ${s.pod_alias} has already stopped`);
+      const selected = byAlias.get(s.pod_alias) || (available.length === 1 ? available[0] : null);
+      if (s.service === "command" && selected?.pod?.checkouts?.length > 1 && !s.checkout) problems.push("Checkout is required when the selected dev pod has multiple checkouts");
+      if (s.checkout && selected && !(selected.pod.checkouts || []).some((checkout) => checkout.alias === s.checkout)) problems.push(`Checkout ${s.checkout} is not in dev pod ${selected.alias}`);
+    }
+    return problems;
   }
 
   // paramValue reads a typed parameter: "" leaves it out, a number is stored as typed (also a
@@ -559,17 +614,35 @@ const WorkflowLogic = (() => {
     if (s.service === "devpod") {
       const source = String(s.source_branch || "").trim(), commit = String(s.source_commit || "").trim(), work = String(s.work_branch || "").trim();
       const expandEvent = (v) => String(v || "").replace(/\{event\.(?:source_branch|head_branch|base_branch)\}/g, "main").replace(/\{event\.pr_number\}/g, "42").replace(/\{event\.head_sha\}/g, "0123456");
+      const scalarSource = s.repository || source || commit || work || s.read_only || s.protected || s.rules;
+      if (s.checkouts !== undefined && scalarSource) problems.push("A dev pod uses either one repository or a checkouts list, not both");
+      if (s.checkouts !== undefined && !Array.isArray(s.checkouts)) problems.push("Checkouts must be a list");
+      if (Array.isArray(s.checkouts) && !s.checkouts.length) problems.push("Add a checkout or switch to one repository");
+      const aliases = new Set();
+      for (const checkout of Array.isArray(s.checkouts) ? s.checkouts : []) {
+        const alias = String(checkout?.alias || "").trim();
+        if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(alias) || alias.toLowerCase() === "default") problems.push("Every checkout needs a safe alias other than default");
+        else if (aliases.has(alias.toLowerCase())) problems.push(`Checkout alias ${alias} is listed twice`);
+        aliases.add(alias.toLowerCase());
+        if (!String(checkout?.repository || "").trim()) problems.push(`Checkout ${alias || "entry"} needs a repository`);
+        if (!String(checkout?.source_branch || "").trim()) problems.push(`Checkout ${alias || "entry"} needs a source branch`);
+        const checkoutCommit = String(checkout?.source_commit || "").trim();
+        if (checkoutCommit && !/^(?:HEAD|[0-9a-f]{7,64})$/i.test(expandEvent(checkoutCommit))) problems.push(`Checkout ${alias || "entry"} has an invalid source commit`);
+        const checkoutWork = String(checkout?.work_branch || "").trim();
+        if (!checkout?.read_only && !checkoutWork) problems.push(`Checkout ${alias || "entry"} needs a work branch`);
+        else if (!checkout?.read_only && checkoutWork === String(checkout?.source_branch || "").trim()) problems.push(`Checkout ${alias || "entry"} has the same source and work branch`);
+      }
       if (!s.repository) {
-        if (source || work) problems.push("Source and work branches require a repository");
-        if (commit) problems.push("Source commit requires a repository");
+        if (s.checkouts === undefined) {
+          if (source || work) problems.push("Source and work branches require a repository");
+          if (commit) problems.push("Source commit requires a repository");
+        }
       } else {
         if (!source) problems.push("A dev pod needs a source branch");
         if (commit && !/^[0-9a-fA-F]{7,64}$/.test(expandEvent(commit))) problems.push("Source commit must be a 7-64 character hexadecimal commit hash");
         if (!s.read_only && !work) problems.push("A dev pod needs a work branch");
         else if (!s.read_only && work === source) problems.push("The work branch must differ from the source branch");
       }
-      const other = (w?.steps || []).find((o) => o !== s && o.id !== s.id && o.service === "devpod");
-      if (other) problems.push(`A workflow has only one dev pod step, and ${name(other.id)} is another`);
       const node = before().find(isNode);
       if (node) problems.push(`A dev pod cannot come after the ${node.service} step ${name(node.id)}`);
       if (s.timeout_seconds !== undefined && s.timeout_seconds !== null && s.timeout_seconds !== "" &&
@@ -609,6 +682,7 @@ const WorkflowLogic = (() => {
         if (isNode(from)) problems.push(`A router cannot follow a ${from.service}: ${id}`);
       }
     }
+    problems.push(...workspaceProblems(w, s));
     return problems;
   }
 
@@ -639,7 +713,7 @@ const WorkflowLogic = (() => {
 
   return {
     NODE_KINDS, isNode, NODE_PARAMS, nodeSubtitle, dropForeignFields, paramValue, stepProblems, tileOutline,
-    POD_KINDS, isPodKind, DEFAULT_WORK_BRANCH, RULE_TOOLS, podSubtitle, linesOf, ruleWith,
+    POD_KINDS, isPodKind, DEFAULT_WORK_BRANCH, RULE_TOOLS, podSubtitle, linesOf, ruleWith, podCandidates, workspaceProblems,
     REJECT_KINDS, ancestors, dependents, rejectRefusal, backEdgeTip, backEdgeRoute, REJECT_PORT_Y,
     RESERVED_MEMBER, HUMAN_MEMBER, memberName, teamMembers, channelId, channelProblem, defaultChannels, teamChannels, toggleChannel, pruneChannels, MEMBER_H, ONE_WAY, channelSender, setChannelDirection,
     teamProblems, memberTip, setLead, removeMember, nestedRefs, nestedNames, reachesWorkflow, nestableWorkflows, renameWorkflowRefs,
@@ -1722,6 +1796,7 @@ const WorkflowLogic = (() => {
     repository(s, v) {
       if (s.repository !== v) delete s.source_commit;
       if (v) {
+		delete s.checkouts;
         s.repository = v;
         const repo = state.repos.find((r) => r.name === v);
         if (repo && !s.source_branch) s.source_branch = repo.defaultBranch;
@@ -1746,6 +1821,9 @@ const WorkflowLogic = (() => {
       }
     },
     stop_on_exit(s, on) { if (on === true) { s.stop_on_exit = true; } else { delete s.stop_on_exit; } },
+    pods(s, v) { s.pods = String(v || "").split(",").map((alias) => alias.trim()).filter(Boolean); },
+    pod_alias(s, v) { if (v) s.pod_alias = v; else delete s.pod_alias; delete s.checkout; },
+    checkout(s, v) { if (v) s.checkout = v; else delete s.checkout; },
     name(s, v) { if (v) s.name = v; else delete s.name; },
     protected(s, v) { const paths = L.linesOf(v); if (paths.length) s.protected = paths; else delete s.protected; },
     timeout_seconds(s, v) {
@@ -1977,6 +2055,60 @@ const WorkflowLogic = (() => {
           : h("p", { className: "none" }, "No rules")));
   }
 
+  function editCheckouts(s, change) {
+    const current = step(s.id);
+    if (!current) return;
+    withUndo("Changed", () => {
+      const updated = change(Array.isArray(current.checkouts) ? structuredClone(current.checkouts) : []);
+      if (updated === null) delete current.checkouts;
+      else current.checkouts = updated;
+      for (const key of ["repository", "source_branch", "source_commit", "work_branch", "read_only", "protected", "rules"]) delete current[key];
+      markDirty(); refreshAfterEdit();
+    });
+  }
+
+  function checkoutsEditor(s) {
+    const checkouts = Array.isArray(s.checkouts) ? s.checkouts : null;
+    if (!checkouts) {
+      const start = () => editCheckouts(s, () => s.repository ? [{
+        alias: s.id === "default" ? "source" : s.id, protected: s.protected, rules: s.rules, repository: s.repository, source_branch: s.source_branch || "", ...(s.source_commit ? { source_commit: s.source_commit } : {}),
+        ...(s.work_branch ? { work_branch: s.work_branch } : {}), ...(s.read_only ? { read_only: true } : {}),
+      }] : []);
+      return h("div", { className: "field field-wide" }, h("button", { type: "button", onclick: start, title: "Uses separate repository folders in this dev pod" }, "Use multiple checkouts"));
+    }
+    const update = (i, key, value) => editCheckouts(s, (list) => {
+      const entry = { ...(list[i] || {}) };
+      if (key === "read_only") { if (value) entry.read_only = true; else delete entry.read_only; }
+      else if (key === "protected") { const paths = L.linesOf(value); if (paths.length) entry.protected = paths; else delete entry.protected; }
+      else if (value) entry[key] = value; else delete entry[key];
+      if (key === "repository") {
+        const repo = state.repos.find((item) => item.name === value);
+        if (repo && !entry.source_branch) entry.source_branch = repo.defaultBranch;
+        if (!entry.read_only && !entry.work_branch) entry.work_branch = L.DEFAULT_WORK_BRANCH;
+      }
+      list[i] = entry; return list;
+    });
+    const rows = checkouts.map((checkout, i) => {
+      const text = (key, placeholder) => h("input", { value: checkout[key] || "", placeholder, spellcheck: false, onchange: (ev) => update(i, key, ev.target.value.trim()) });
+      const repos = state.repos.map((repo) => repo.name);
+      if (checkout.repository && !repos.includes(checkout.repository)) repos.unshift(checkout.repository);
+      const repository = h("select", { onchange: (ev) => update(i, "repository", ev.target.value) }, h("option", { value: "" }, "No repository"), ...repos.map((name) => h("option", { value: name, selected: name === checkout.repository }, name)));
+      const readOnly = h("input", { type: "checkbox", checked: checkout.read_only === true, onchange: (ev) => update(i, "read_only", ev.target.checked) });
+      return h("div", { className: "pod-rule", role: "group", "aria-label": `Checkout ${i + 1}` },
+        h("div", { className: "field" }, h("label", {}, "Alias"), text("alias", "ui")),
+        h("div", { className: "field" }, h("label", {}, "Repository"), repository),
+        h("div", { className: "field" }, h("label", {}, "Source branch"), text("source_branch", "main")),
+        h("div", { className: "field" }, h("label", {}, "Source commit"), text("source_commit", "Latest")),
+        h("div", { className: "field" }, h("label", {}, "Work branch"), text("work_branch", L.DEFAULT_WORK_BRANCH)),
+        h("label", { title: "Checks out this repository without a writable work branch" }, readOnly, "Read-only"),
+        h("label", { className: "field" }, "Protected paths", h("textarea", { className: "pod-lines", rows: 2, value: (checkout.protected || []).join("\n"), onchange: ev => update(i, "protected", ev.target.value) })) ,
+        iconButton("close", `Remove checkout ${i + 1}`, () => editCheckouts(s, (list) => list.filter((_, at) => at !== i))));
+    });
+    return h("div", { className: "field field-wide" },
+      h("div", { className: "pod-rules-head" }, h("label", {}, "Checkouts"), iconButton("plus", "Add checkout", () => editCheckouts(s, (list) => [...list, { alias: "", repository: "", source_branch: "", work_branch: L.DEFAULT_WORK_BRANCH }]))),
+      h("div", { className: "pod-rules" }, ...(rows.length ? rows : [h("button", { type: "button", onclick: () => editCheckouts(s, () => null) }, "Use one repository")])));
+  }
+
   // stepForm builds the inspector fields of a step.
   function stepForm(s) {
     const fid = (name) => `inspector-${name}`;
@@ -2066,7 +2198,24 @@ const WorkflowLogic = (() => {
     // A command is one line of shell: its box wraps and grows with it, like a gate's question.
     const command = s.service === "command" ? h("textarea", { rows: 1, className: "code", value: s.command ?? "", placeholder: "Not set", spellcheck: false }) : null;
     const allowFailure = s.service === "command" ? h("input", { type: "checkbox", checked: s.allow_failure === true }) : null;
-    const protectedPaths = s.service === "devpod" ? h("textarea", { rows: 2, className: "pod-lines", value: (s.protected || []).join("\n"), placeholder: "No protected paths", spellcheck: false }) : null;
+    const protectedPaths = s.service === "devpod" && !s.checkouts ? h("textarea", { rows: 2, className: "pod-lines", value: (s.protected || []).join("\n"), placeholder: "No protected paths", spellcheck: false }) : null;
+    const podEntries = L.podCandidates(workflow(), s).filter((entry) => !entry.stopped);
+    const podAliases = podEntries.map((entry) => entry.alias);
+    const podSelector = ["agent", "interactive", "team", "workflow", "route"].includes(s.service) && podAliases.length
+      ? input(Array.isArray(s.pods) ? s.pods.join(", ") : "", { placeholder: Array.isArray(s.pods) ? "No access" : podAliases.length === 1 ? `Inherited (${podAliases[0]})` : "Select aliases", spellcheck: false }) : null;
+    const targetPod = s.service === "command" || s.service === "devpod-stop" ? h("select", {},
+      h("option", { value: "", selected: !s.pod_alias }, podAliases.length === 1 ? `Inherited (${podAliases[0]})` : "Not selected"),
+      ...podAliases.map((alias) => h("option", { value: alias, selected: alias === s.pod_alias }, titleCase(alias)))) : null;
+    const selectedPod = podEntries.find((entry) => entry.alias === s.pod_alias) || (podEntries.length === 1 ? podEntries[0] : null);
+    const checkoutAliases = (selectedPod?.pod?.checkouts || []).map((checkout) => checkout.alias);
+    const checkoutSelector = s.service === "command" && checkoutAliases.length ? h("select", {},
+      h("option", { value: "", selected: !s.checkout }, checkoutAliases.length === 1 ? `Inherited (${checkoutAliases[0]})` : "Not selected"),
+      ...checkoutAliases.map((alias) => h("option", { value: alias, selected: alias === s.checkout }, alias))) : null;
+    const memberPodFields = s.service === "team" && podAliases.length > 1 ? L.teamMembers(s).filter(member => member.kind !== "human").map((member) => {
+      const control = input(Array.isArray(s.member_pods?.[member.name]) ? s.member_pods[member.name].join(", ") : "", { placeholder: "No access", spellcheck: false });
+      control.dataset.memberPods = member.name;
+      return field(`${titleCase(member.name)} pods`, `member-pods-${member.name}`, control, false, `The dev pod aliases ${member.name} may use`);
+    }) : [];
     // A merge or batch shows its sources (changed by drawing arrows, as for every step) and its
     // parameters: plain digit fields whose placeholder is the default.
     const node = L.isNode(s);
@@ -2100,12 +2249,16 @@ const WorkflowLogic = (() => {
         s.service === "agent" ? field("Agent", "agent", agent) : null,
         s.service === "interactive" ? field("Main agent", "agent", agent, false, "The agent the first chat tab opens with") : null,
         more ? field("Agents", "agents", more, false, "Further agents a new chat tab can be opened with") : null,
+        podSelector ? field("Dev pods", "pods", podSelector, false, "The ordered upstream dev pod aliases this step may use; an empty saved value grants no dev pods") : null,
+        ...memberPodFields,
+        targetPod ? field("Dev pod", "pod_alias", targetPod, false, "The one upstream dev pod this step targets") : null,
+        checkoutSelector ? field("Checkout", "checkout", checkoutSelector, false, "The one repository checkout this command runs in") : null,
         activity ? field("Activity", "activity", activity) : null,
-        repository ? field("Repository", "repository", repository, false, "Optional Git repository the dev pod clones, one of those on the Connectors page") : null,
+        repository && !s.checkouts ? field("Repository", "repository", repository, false, "Optional Git repository the dev pod clones, one of those on the Connectors page") : null,
         repository && showBranches ? field("Source branch", "source_branch", input(s.source_branch, { placeholder: "Not set", spellcheck: false }), false, "The branch the work starts from") : null,
         repository && showBranches ? field("Source commit", "source_commit", input(s.source_commit, { placeholder: "Latest", spellcheck: false }), false, "Optional commit hash on the source branch to base the work branch on") : null,
         repository && showBranches ? field("Work branch", "work_branch", input(s.work_branch, { placeholder: L.DEFAULT_WORK_BRANCH, spellcheck: false }), false, "The branch the agents commit to, never the source or the default branch; {trace_id} stands for the full trace ID") : null,
-        repository && readOnlyPod ? h("div", { className: "field check-field" },
+        repository && !s.checkouts && readOnlyPod ? h("div", { className: "field check-field" },
           h("label", { htmlFor: fid("read_only"), title: "Ticked, checks out the source branch or pull request read-only without creating or pushing a work branch" }, readOnlyPod, "Read-only")) : null,
         repository ? field("Name", "name", input(s.name, { placeholder: "No name", spellcheck: false }), false, "A later run with the same repository and name continues in the live dev pod of that name; without a name every run gets a new dev pod") : null,
         podTimeout,
@@ -2141,7 +2294,8 @@ const WorkflowLogic = (() => {
       // A command gets its own full-width row, like a question; so do a dev pod's protected paths and rules.
       command ? field("Command", "command", command, false, "The command the step runs in the dev pod, in /workspace; its exit code decides the step") : null,
       protectedPaths ? h("div", { className: "field-wide" }, field("Protected paths", "protected", protectedPaths, false, "Files and folders the agent cannot change, one glob per line, such as tests/** or verify.sh")) : null,
-      s.service === "devpod" ? rulesEditor(s) : null,
+      s.service === "devpod" ? checkoutsEditor(s) : null,
+      s.service === "devpod" && !s.checkouts ? rulesEditor(s) : null,
       s.service === "function" ? functionEditor(s) : null);
     if (allowFailure) { allowFailure.id = fid("allow_failure"); allowFailure.dataset.field = "allow_failure"; }
     if (readOnlyPod) { readOnlyPod.id = fid("read_only"); readOnlyPod.dataset.field = "read_only"; }
@@ -2159,12 +2313,26 @@ const WorkflowLogic = (() => {
       if (ev.target.tagName === "INPUT" || ev.target === one) ev.target.blur();
     });
     form.addEventListener("change", (ev) => {
+      if (ev.target.dataset.memberPods) {
+        const current = step(s.id);
+        if (!current) return;
+        withUndo("Changed", () => {
+          current.member_pods ||= {};
+          current.member_pods[ev.target.dataset.memberPods] = String(ev.target.value || "").split(",").map(alias => alias.trim()).filter(Boolean);
+          markDirty(); refreshAfterEdit();
+        });
+        return;
+      }
       const name = ev.target.dataset.field;
       const current = step(s.id);
       if (!name || !current || !stepFields[name]) return;
-      stepFields[name](current, ev.target.type === "checkbox" ? ev.target.checked : ev.target.value.trim());
-      markDirty();
-      refreshAfterEdit();
+      const edit = () => {
+        stepFields[name](current, ev.target.type === "checkbox" ? ev.target.checked : ev.target.value.trim());
+        markDirty();
+        refreshAfterEdit();
+      };
+      if (["pods", "pod_alias", "checkout"].includes(name)) withUndo("Changed", edit);
+      else edit();
     });
     return form;
   }
@@ -2841,22 +3009,23 @@ const WorkflowLogic = (() => {
 
   // ---- Edits ----
 
-  // withUndo runs a destructive edit and keeps Undo for Cmd/Ctrl+Z. Undo puts the steps back as
-  // they were; like the edit, it stays unsaved until Save.
+  // Keep the before and after documents so redo never repeats a side effect.
   function withUndo(message, edit) {
     const of = workflow();
-    const before = structuredClone(of.steps);
-    const stepGroups = structuredClone(of.groups || []); // an edit may change the groups too
-    const selected = state.selected;
-    edit();
-    setStatus(message, "", { label: "Undo", run: () => {
-      if (workflow() !== of) return; // another workflow or version is on the canvas
-      of.steps = before;
-      setStepGroups(of, stepGroups);
-      state.selected = selected;
+    const snapshot = () => structuredClone({ steps: of.steps, groups: of.groups || [], selected: state.selected });
+    const restore = saved => {
+      if (workflow() !== of) return;
+      const copy = structuredClone(saved);
+      of.steps = copy.steps;
+      setStepGroups(of, copy.groups);
+      state.selected = copy.selected;
       markDirty();
       render();
-    } });
+    };
+    const before = snapshot();
+    edit();
+    const after = snapshot();
+    setStatus(message, "", { label: "Undo", run: () => restore(before), redo: () => restore(after) });
   }
 
   function removeDependency(s, from) {
@@ -2889,7 +3058,7 @@ const WorkflowLogic = (() => {
     for (let n = 2; step(id); n++) id = `${s.id}-copy-${n}`;
     const copy = { id, service: s.service };
     for (const k of ["activity", "agent", "agents", "question", "timeout", "max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",
-      "human", "entry_channel", "repository", "source_branch", "source_commit", "work_branch", "read_only", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
+      "human", "entry_channel", "repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "pods", "member_pods", "pod_alias", "checkout", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
     copy.position = { x: s.position.x + 40, y: s.position.y + 40 };
     workflow().steps.push(copy);
     state.selected = id;

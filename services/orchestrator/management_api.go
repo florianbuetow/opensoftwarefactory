@@ -55,7 +55,10 @@ func (s *server) validateWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusForbidden, err)
 		return
 	}
-	if err = c.validate(&s.limits); err != nil {
+	if err = c.validate(&s.limits); err == nil {
+		err = s.validateWorkspaceWriters(r.Context(), &def)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"valid": false, "error": err.Error()})
 		return
 	}
@@ -117,11 +120,13 @@ func (s *server) listRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 type replayRequest struct {
-	WorkflowName    string `json:"workflow_name"`
-	Repository      string `json:"repository"`
-	SourceBranch    string `json:"source_branch"`
-	Commit          string `json:"commit"`
-	WorkflowVersion int    `json:"workflow_version"`
+	WorkflowName    string                    `json:"workflow_name"`
+	Repository      string                    `json:"repository"`
+	SourceBranch    string                    `json:"source_branch"`
+	Commit          string                    `json:"commit"`
+	SourceOverrides []pipeline.SourceOverride `json:"source_overrides,omitempty"`
+	SourceMapping   []pipeline.SourceMapping  `json:"source_mapping,omitempty"`
+	WorkflowVersion int                       `json:"workflow_version"`
 }
 
 func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +158,7 @@ func (s *server) replayRun(w http.ResponseWriter, r *http.Request, backtest bool
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
-	if backtest && (strings.TrimSpace(request.Repository) != "" || strings.TrimSpace(request.SourceBranch) != "" || strings.TrimSpace(request.Commit) != "") {
+	if backtest && (request.SourceOverrides != nil || strings.TrimSpace(request.Repository) != "" || strings.TrimSpace(request.SourceBranch) != "" || strings.TrimSpace(request.Commit) != "") {
 		s.fail(w, http.StatusBadRequest, errors.New("backtest repository, source_branch, and commit come from the recorded run"))
 		return
 	}
@@ -163,8 +168,9 @@ func (s *server) replayRun(w http.ResponseWriter, r *http.Request, backtest bool
 		return
 	}
 	var recordedMetadata struct {
-		Agents map[string]AgentSettings `json:"agents"`
-		DevPod *pipeline.DevPod         `json:"dev_pod"`
+		Agents     map[string]AgentSettings `json:"agents"`
+		DevPod     *pipeline.DevPod         `json:"dev_pod"`
+		Workspaces string                   `json:"workspaces,omitempty"`
 	}
 	if err := s.readRunJSON(r, trace, pipeline.MetadataFile, &recordedMetadata); err != nil {
 		s.failReplayRead(w, err)
@@ -202,7 +208,15 @@ func (s *server) replayRun(w http.ResponseWriter, r *http.Request, backtest bool
 		return
 	}
 	var override *pipeline.DevPodOverride
-	if backtest {
+	var sources []pipeline.RecordedSource
+	switch {
+	case pipeline.UsesWorkspaces(&def) || len(pipeline.SourceKeys(&def, c.Workflows, "root")) > 1 || request.SourceMapping != nil || request.SourceOverrides != nil || recordedMetadata.Workspaces != "":
+		sources, err = s.replaySources(r, c, trace, &original, recordedMetadata.DevPod, &def, &request)
+		if err != nil {
+			s.fail(w, http.StatusConflict, err)
+			return
+		}
+	case backtest:
 		if workflowHasRepository(&def) {
 			if recordedMetadata.DevPod == nil || recordedMetadata.DevPod.Repository == "" || recordedMetadata.DevPod.SourceBranch == "" || recordedMetadata.DevPod.SourceCommit == "" {
 				s.fail(w, http.StatusConflict, errors.New("recorded run has no resolved repository, source branch, and commit for an exact backtest"))
@@ -210,7 +224,7 @@ func (s *server) replayRun(w http.ResponseWriter, r *http.Request, backtest bool
 			}
 			override = &pipeline.DevPodOverride{Repository: recordedMetadata.DevPod.Repository, SourceBranch: recordedMetadata.DevPod.SourceBranch, SourceCommit: recordedMetadata.DevPod.SourceCommit}
 		}
-	} else if request.Repository != "" || request.SourceBranch != "" || request.Commit != "" {
+	case request.Repository != "" || request.SourceBranch != "" || request.Commit != "":
 		override = &pipeline.DevPodOverride{Repository: strings.TrimSpace(request.Repository), SourceBranch: strings.TrimSpace(request.SourceBranch), SourceCommit: strings.TrimSpace(request.Commit)}
 	}
 	if err = pipeline.ValidateDevPodOverride(&def, override); err != nil {
@@ -226,7 +240,7 @@ func (s *server) replayRun(w http.ResponseWriter, r *http.Request, backtest bool
 	if creator == "" {
 		creator = teamCommsCreator
 	}
-	pinnedPolicies := &replayPolicyPins{OriginalAgents: recordedMetadata.Agents, Candidate: name != original.Workflow || version != original.WorkflowVersion}
+	pinnedPolicies := &replayPolicyPins{Sources: sources, OriginalAgents: recordedMetadata.Agents, Candidate: name != original.Workflow || version != original.WorkflowVersion}
 	run, err := s.launchWorkflowRunPinned(r.Context(), c, &def, newTrace, input, creator, original.InputArtifact, map[bool]string{true: "backtest", false: "rerun"}[backtest], nil, override, pinnedPolicies)
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)

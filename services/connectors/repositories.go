@@ -2,27 +2,39 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 const (
 	repositoryPrefix = "connectors/git"
+	repositoryIndex  = "connectors/repositories.json"
 
 	// The kinds of a repository.
-	kindPlain  = "plain"
-	kindGitHub = "github"
+	kindPlain     = "plain"
+	kindGitHub    = "github"
+	kindGitLab    = "gitlab"
+	kindForgejo   = "forgejo"
+	kindGitea     = "gitea"
+	kindBitbucket = "bitbucket"
+	kindAzure     = "azure"
 
 	// What the credential of a repository may do.
 	credentialNone      = "none"
 	credentialRead      = "read"
 	credentialReadWrite = "read-write"
 
-	defaultBranch = "main"
+	defaultBranch     = "main"
+	githubWebInstance = "https://github.com"
+	schemeSSH         = "ssh"
 )
 
 // repository is a Git repository agents may work on, as stored in the blob store. Its token
@@ -33,6 +45,9 @@ type repository struct {
 	GitHubRepositoryID   *int64 `json:"github_repository_id,omitempty"`
 	Name                 string `json:"name"`
 	Kind                 string `json:"kind"`
+	Instance             string `json:"instance,omitempty"`
+	Namespace            string `json:"namespace,omitempty"`
+	RemoteID             string `json:"remote_id,omitempty"`
 	URL                  string `json:"url"`
 	DefaultBranch        string `json:"default_branch"`
 	SetupCommand         string `json:"setup_command"`
@@ -50,6 +65,9 @@ type repositoryInput struct {
 	GitHubInstallationID *int64  `json:"github_installation_id"`
 	GitHubRepositoryID   *int64  `json:"github_repository_id"`
 	Kind                 string  `json:"kind"`
+	Instance             string  `json:"instance"`
+	Namespace            string  `json:"namespace"`
+	RemoteID             string  `json:"remote_id"`
 	URL                  string  `json:"url"`
 	DefaultBranch        string  `json:"default_branch"`
 	SetupCommand         string  `json:"setup_command"`
@@ -70,6 +88,9 @@ func (s *service) loadRepository(ctx context.Context, name string) (repository, 
 		return repo, errNotFound
 	}
 	err := s.blobs.getJSON(ctx, repositoryObject(name), &repo)
+	if err == nil {
+		err = normalizeStoredRepositoryIdentity(&repo)
+	}
 	return repo, err
 }
 
@@ -86,6 +107,10 @@ func (s *service) listRepositories(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, errNotFound) {
 				continue
 			}
+			s.fail(w, 502, err)
+			return
+		}
+		if err = normalizeStoredRepositoryIdentity(&repo); err != nil {
 			s.fail(w, 502, err)
 			return
 		}
@@ -134,6 +159,10 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, err)
 		return
 	}
+	if exists && (repo.Kind != old.Kind || repo.Instance != old.Instance || repo.Namespace != old.Namespace || repo.RemoteID != old.RemoteID || strings.TrimSuffix(repo.URL, ".git") != strings.TrimSuffix(old.URL, ".git")) {
+		s.fail(w, http.StatusConflict, errors.New("the registered remote identity cannot be changed; use a different local name"))
+		return
+	}
 	switch {
 	case repo.GitHubInstallationID != nil:
 		if s.githubApp == nil {
@@ -145,7 +174,6 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case repo.Credential == credentialNone:
-		// Without a credential no token may stay behind.
 		if err = s.kube.DeleteSecret(r.Context(), credentialSecret(name)); err != nil {
 			s.fail(w, 502, err)
 			return
@@ -160,7 +188,7 @@ func (s *service) putRepository(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 400, errors.New(`credential "`+repo.Credential+`" needs a token: send it as "token"`))
 		return
 	}
-	if err = s.blobs.putJSON(r.Context(), repositoryObject(name), repo, "connectors", ""); err != nil {
+	if err = s.saveRepository(r.Context(), &repo); err != nil {
 		s.fail(w, 502, err)
 		return
 	}
@@ -191,22 +219,27 @@ func (in *repositoryInput) repository(name string, hasToken bool, defaultTimeout
 	repo := repository{
 		Name: name, Kind: in.Kind, URL: strings.TrimSpace(in.URL), DefaultBranch: strings.TrimSpace(in.DefaultBranch),
 		SetupCommand: in.SetupCommand, Credential: in.Credential,
+		Instance: strings.TrimSpace(in.Instance), Namespace: strings.Trim(strings.TrimSpace(in.Namespace), "/"), RemoteID: strings.TrimSpace(in.RemoteID),
 		GitHubInstallationID: in.GitHubInstallationID, GitHubRepositoryID: in.GitHubRepositoryID,
 	}
 	if repo.URL == "" {
 		return repo, errors.New("url is required")
 	}
-	if _, _, err := repositoryHost(repo.URL); err != nil {
+	host, _, hostErr := repositoryHost(repo.URL)
+	if hostErr != nil {
+		return repo, hostErr
+	}
+	if err := validateCloneAddress(repo.URL); err != nil {
 		return repo, err
 	}
 	if repo.Kind == "" {
 		repo.Kind = kindPlain
-		if host, _, _ := repositoryHost(repo.URL); host == "github.com" {
+		if strings.EqualFold(host, "github.com") {
 			repo.Kind = kindGitHub
 		}
 	}
-	if repo.Kind != kindGitHub && repo.Kind != kindPlain {
-		return repo, errors.New(`kind must be "github" or "plain"`)
+	if !supportedRepositoryKind(repo.Kind) {
+		return repo, errors.New(`kind must be "plain", "github", "gitlab", "forgejo", "gitea", "bitbucket", or "azure"`)
 	}
 	if repo.GitHubInstallationID != nil {
 		if *repo.GitHubInstallationID <= 0 {
@@ -227,10 +260,36 @@ func (in *repositoryInput) repository(name string, hasToken bool, defaultTimeout
 	if repo.GitHubRepositoryID != nil && *repo.GitHubRepositoryID <= 0 {
 		return repo, errors.New("github_repository_id must be positive")
 	}
-	if repo.Kind == kindGitHub {
-		if _, _, err := githubRepository(repo.URL); err != nil {
+	switch repo.Kind {
+	case kindGitHub:
+		if repo.RemoteID != "" {
+			return repo, errors.New("remote_id for GitHub is set only from provider-verified repository metadata")
+		}
+		owner, name, err := githubRepository(repo.URL)
+		if err != nil {
 			return repo, err
 		}
+		if !strings.EqualFold(host, "github.com") || repo.Instance != "" && repo.Instance != githubWebInstance || repo.Namespace != "" && repo.Namespace != owner {
+			return repo, errors.New("GitHub repository host, instance and owner must match the clone URL")
+		}
+		repo.Instance, repo.Namespace = githubWebInstance, owner
+		if repo.GitHubRepositoryID != nil {
+			repo.RemoteID = strconv.FormatInt(*repo.GitHubRepositoryID, 10)
+		} else {
+			repo.RemoteID = hashedRemoteID("github", owner+"/"+name)
+		}
+	case kindPlain:
+		instance, remoteID, err := plainRepositoryIdentity(repo.URL)
+		if err != nil {
+			return repo, err
+		}
+		repo.Instance, repo.RemoteID = instance, remoteID
+	default:
+		instance, namespace, remoteID, err := providerRepositoryIdentity(repo.Kind, repo.URL, repo.Instance, repo.Namespace, repo.RemoteID)
+		if err != nil {
+			return repo, err
+		}
+		repo.Instance, repo.Namespace, repo.RemoteID = instance, namespace, remoteID
 	}
 	if repo.DefaultBranch == "" {
 		repo.DefaultBranch = defaultBranch
@@ -240,7 +299,7 @@ func (in *repositoryInput) repository(name string, hasToken bool, defaultTimeout
 		return repo, err
 	}
 	repo.TimeoutSeconds, repo.TimeoutMode = timeoutSeconds, timeoutMode
-	repo.ApprovePublish = repo.Kind == kindGitHub && repo.GitHubInstallationID == nil
+	repo.ApprovePublish = repo.Kind != kindPlain && repo.GitHubInstallationID == nil
 	if in.ApprovePublish != nil {
 		repo.ApprovePublish = *in.ApprovePublish
 	}
@@ -259,6 +318,126 @@ func (in *repositoryInput) repository(name string, hasToken bool, defaultTimeout
 	return repo, nil
 }
 
+func normalizeStoredRepositoryIdentity(repo *repository) error {
+	if repo.Kind == kindPlain {
+		instance, remoteID, err := plainRepositoryIdentity(repo.URL)
+		if err != nil {
+			return err
+		}
+		repo.Instance, repo.RemoteID = instance, remoteID
+		return nil
+	}
+	if repo.Kind == kindGitHub {
+		owner, name, err := githubRepository(repo.URL)
+		if err != nil {
+			return err
+		}
+		repo.Instance, repo.Namespace = githubWebInstance, owner
+		if repo.GitHubRepositoryID != nil {
+			repo.RemoteID = strconv.FormatInt(*repo.GitHubRepositoryID, 10)
+		} else {
+			repo.RemoteID = hashedRemoteID("github", owner+"/"+name)
+		}
+	}
+	return nil
+}
+
+func plainRepositoryIdentity(raw string) (instance, remoteID string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.Contains(trimmed, "://") {
+		u, parseErr := url.Parse(trimmed)
+		if parseErr != nil || u.Hostname() == "" {
+			return "", "", errors.New("plain repository has an invalid URL")
+		}
+		instance = u.Scheme + "://" + u.Host
+		remoteID = strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/")
+	} else if at := strings.Index(trimmed, "@"); at >= 0 {
+		hostPath := trimmed[at+1:]
+		host, path, ok := strings.Cut(hostPath, ":")
+		if !ok || host == "" {
+			return "", "", errors.New("plain repository has an invalid SSH URL")
+		}
+		instance, remoteID = "ssh://"+host, strings.Trim(strings.TrimSuffix(path, ".git"), "/")
+	}
+	if instance == "" || remoteID == "" {
+		return "", "", errors.New("plain repository URL has no canonical remote path")
+	}
+	return instance, remoteID, nil
+}
+
+func hashedRemoteID(provider, identity string) string {
+	digest := sha256.Sum256([]byte(provider + "\x00" + strings.TrimSpace(identity)))
+	return "url-sha256:" + hex.EncodeToString(digest[:])
+}
+
+func supportedRepositoryKind(kind string) bool {
+	switch kind {
+	case kindPlain, kindGitHub, kindGitLab, kindForgejo, kindGitea, kindBitbucket, kindAzure:
+		return true
+	default:
+		return false
+	}
+}
+
+// providerRepositoryIdentity derives the human-readable namespace from the clone URL and
+// validates the immutable provider identity. The remote ID may be a provider numeric/UUID ID;
+// when manually registering a repository it defaults to the provider's canonical path.
+func providerRepositoryIdentity(kind, raw, configuredInstance, configuredNamespace, configuredRemoteID string) (instance, namespace, remoteID string, err error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", "", errors.New("provider repository url must be an http or https clone URL without credentials, query parameters, or fragments")
+	}
+	parts := strings.Split(strings.Trim(strings.TrimSuffix(u.EscapedPath(), ".git"), "/"), "/")
+	for i := range parts {
+		parts[i], err = url.PathUnescape(parts[i])
+		if err != nil || parts[i] == "" || parts[i] == "." || parts[i] == ".." || strings.ContainsAny(parts[i], "/\\\r\n") {
+			return "", "", "", errors.New("provider repository url has an invalid project path")
+		}
+	}
+	wantInstance := u.Scheme + "://" + u.Host
+	var pathNamespace, pathID string
+	switch kind {
+	case kindAzure:
+		if len(parts) != 4 || !strings.EqualFold(parts[2], "_git") {
+			return "", "", "", errors.New("azure url must be like https://dev.azure.com/organization/project/_git/repository")
+		}
+		wantInstance = u.Scheme + "://" + u.Host + "/" + parts[0]
+		pathNamespace, pathID = parts[1], parts[3]
+	case kindGitLab:
+		if len(parts) < 2 {
+			return "", "", "", errors.New("gitlab url must include a namespace and project")
+		}
+		pathNamespace, pathID = strings.Join(parts[:len(parts)-1], "/"), strings.Join(parts, "/")
+	default:
+		if len(parts) != 2 {
+			return "", "", "", fmt.Errorf("%s url must include exactly an owner and repository", kind)
+		}
+		pathNamespace, pathID = parts[0], strings.Join(parts, "/")
+	}
+	instance = strings.TrimRight(configuredInstance, "/")
+	if instance == "" {
+		instance = wantInstance
+	}
+	instanceURL, parseErr := url.Parse(instance)
+	if parseErr != nil || !strings.EqualFold(instanceURL.Host, u.Host) || instance != wantInstance {
+		return "", "", "", fmt.Errorf("instance %q does not match repository url %q", instance, raw)
+	}
+	namespace = configuredNamespace
+	if namespace == "" {
+		namespace = pathNamespace
+	} else if namespace != pathNamespace {
+		return "", "", "", fmt.Errorf("namespace %q does not match repository url namespace %q", namespace, pathNamespace)
+	}
+	remoteID = configuredRemoteID
+	if remoteID == "" {
+		remoteID = pathID
+	}
+	if len(remoteID) > 128 || strings.ContainsAny(remoteID, "\r\n\t") {
+		return "", "", "", errors.New("remote_id must be a non-empty provider identifier of at most 128 characters")
+	}
+	return instance, namespace, remoteID, nil
+}
+
 func (s *service) deleteRepository(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, err := s.loadRepository(r.Context(), name); err != nil {
@@ -273,6 +452,15 @@ func (s *service) deleteRepository(w http.ResponseWriter, r *http.Request) {
 	inUse := false
 	for _, p := range s.pods {
 		inUse = inUse || p.Repository == name
+		for i := range p.Checkouts {
+			if p.Checkouts[i].Repository == name {
+				inUse = true
+				break
+			}
+		}
+		if inUse {
+			break
+		}
 	}
 	s.mu.Unlock()
 	if inUse {
@@ -283,7 +471,7 @@ func (s *service) deleteRepository(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 502, err)
 		return
 	}
-	if err := s.blobs.delete(r.Context(), repositoryObject(name)); err != nil {
+	if err := s.removeRepository(r.Context(), name); err != nil {
 		s.fail(w, 502, err)
 		return
 	}
@@ -312,7 +500,7 @@ func repositoryHost(raw string) (host, port string, err error) {
 			port = "80"
 		case "https":
 			port = "443"
-		case "ssh":
+		case schemeSSH:
 			port = "22"
 		default:
 			return "", "", errors.New("url must be an http, https or ssh URL of a Git repository")
@@ -338,4 +526,50 @@ func githubRepository(raw string) (owner, name string, err error) {
 		return "", "", errors.New("url is not a GitHub repository URL like https://github.com/owner/name")
 	}
 	return parts[0], parts[1], nil
+}
+
+func validateCloneAddress(raw string) error {
+	if !strings.Contains(raw, "://") {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != schemeSSH && u.User != nil {
+		return errors.New("clone URL cannot include credentials, query parameters or fragments")
+	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword {
+			return errors.New("SSH URL cannot contain a password")
+		}
+	}
+	if u.Scheme != "http" && u.Scheme != "https" && u.Scheme != schemeSSH {
+		return errors.New("unsupported Git transport")
+	}
+	return nil
+}
+
+// The poller only reads a complete index and the records it names. Rebuild on
+// startup to recover a crash between a configuration write and index publication.
+func (s *service) refreshRepositoryIndex(ctx context.Context) error {
+	s.repositoryMu.Lock()
+	defer s.repositoryMu.Unlock()
+	ids, err := s.blobs.list(ctx, repositoryPrefix)
+	if err != nil {
+		return err
+	}
+	sort.Strings(ids)
+	return s.blobs.putJSON(ctx, repositoryIndex, ids, "connectors", "")
+}
+
+func (s *service) saveRepository(ctx context.Context, repo *repository) error {
+	if err := s.blobs.putJSON(ctx, repositoryObject(repo.Name), repo, "connectors", ""); err != nil {
+		return err
+	}
+	return s.refreshRepositoryIndex(ctx)
+}
+
+func (s *service) removeRepository(ctx context.Context, name string) error {
+	if err := s.blobs.delete(ctx, repositoryObject(name)); err != nil {
+		return err
+	}
+	return s.refreshRepositoryIndex(ctx)
 }

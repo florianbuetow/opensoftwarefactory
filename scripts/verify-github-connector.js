@@ -3,7 +3,7 @@
 // smart-HTTP Git info/refs server, and streamable-http github-mcp-server.
 import { startToolGateway } from "./integration-tools.js";
 import assert from "node:assert/strict";
-import { createHmac, generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -109,7 +109,6 @@ try {
 
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const privatePEM = privateKey.export({ type: "pkcs1", format: "pem" });
-  const webhookSecret = "integration-webhook-secret";
 
   const ports = {};
   for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "tools", "blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "connectors", "mcp-gateway", "provider", "fakeKube", "fakeGitHub", "fakeMCP"]) {
@@ -326,20 +325,12 @@ try {
     FACTORY_NAMESPACE: "opensoftwarefactory", DEVPOD_NAMESPACE: "opensoftwarefactory-devpods",
     DEVPOD_IMAGE: "opensoftwarefactory-devpod:local", DEVPOD_IMAGE_PULL_POLICY: "Never",
     GITHUB_APP_ID: "12345", GITHUB_APP_SLUG: "factory-bot",
-    GITHUB_APP_PRIVATE_KEY: privatePEM, GITHUB_WEBHOOK_SECRET: webhookSecret,
+    GITHUB_APP_PRIVATE_KEY: privatePEM,
   }), url("connectors") + "/healthz");
 
-  // 7. Onboard repository via GitHub App state + callback + select
-  const startRes = await fetch(url("connectors") + "/api/git/github/app/start", { method: "POST" });
-  assert.equal(startRes.status, 200);
-  const startBody = await startRes.json();
-  const stateParam = new URL(startBody.url).searchParams.get("state");
-  const cookie = startRes.headers.get("set-cookie").split(";")[0];
-  const cbRes = await fetch(url("connectors") + `/api/git/github/app/callback?state=${encodeURIComponent(stateParam)}&installation_id=42`, {
-    headers: { Cookie: cookie }, redirect: "manual",
-  });
-  assert.equal(cbRes.status, 303);
-  assert.equal(cbRes.headers.get("location"), "/#connectors?github_installation_id=42");
+  // Verify a pre-existing installation through outbound GitHub API calls.
+  const allowed = await api(url("connectors"), "GET", "/api/git/github/installations/42/repositories");
+  assert.ok(allowed.repositories.some(r => r.full_name === "acme/claims"));
 
   const selectOut = await api(url("connectors"), "POST", "/api/git/github/app/select", { name: "claims", installation_id: 42, full_name: "acme/claims" });
   assert.equal(selectOut.github_installation_id, 42);
@@ -366,7 +357,7 @@ try {
   assert.equal(okCall.status, 200);
   assert.deepEqual(mcpCalls, ["get_issue"]);
 
-  // 9. Register agent, workflow, and source:"github" Intake binding, then test poll + webhook dedupe + self-loop suppression
+  // 9. Register agent, workflow, and source:"github" Intake binding, then test overlapping poll dedupe + self-loop suppression
   await api(url("registry"), "POST", "/agents/fixture/gh-worker", {
     files: { "agent.json": { schema_version: 1, name: "fixture/gh-worker", description: "GitHub integration worker", models: ["fixture"], effort: "low", tools: [], max_turns: 1, timeout_seconds: 600, unpack_inputs: true }, "systemprompt.md": "Reply ok." },
   }, 201);
@@ -392,31 +383,11 @@ try {
   await until(async () => llmCalls === 1, "intake triggered real workflow run");
   assert.equal(llmCalls, 1);
 
-  // Exact same comment via signed webhook must deduplicate (still 1 run), and bot self-loop is ignored
-  const sendWebhook = async (eventType, payload, sigOverride) => {
-    const raw = JSON.stringify(payload);
-    const sig = sigOverride || ("sha256=" + createHmac("sha256", webhookSecret).update(raw).digest("hex"));
-    return fetch(url("connectors") + "/api/github/webhook", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-GitHub-Event": eventType, "X-Hub-Signature-256": sig },
-      body: raw,
-    });
-  };
-  assert.equal((await sendWebhook("issue_comment", { action: "created" }, "sha256=bad")).status, 401);
-  assert.equal((await sendWebhook("issue_comment", {
-    action: "created", repository: { id: 9001, full_name: "acme/claims" },
-    issue: { number: 99, title: "Fix" },
-    comment: comments[0],
-  })).status, 202);
-  assert.equal((await sendWebhook("issue_comment", {
-    action: "created", repository: { id: 9001, full_name: "acme/claims" },
-    issue: { number: 99, title: "Fix" },
-    comment: { id: 702, body: "@factory loop", html_url: "https://github.com/acme/claims/issues/99#issuecomment-702", user: { login: "factory-bot[bot]", type: "Bot" }, created_at: commentTime, updated_at: commentTime },
-  })).status, 202);
-  await sleep(1500);
-  assert.equal(llmCalls, 1, "webhook duplicate and bot self-comment must not start extra runs");
-
-  console.log("PASS: GitHub App onboarding -> installation token MCP pass-through -> JetStream GITHUB_EVENTS + poller + webhook dedupe -> Temporal intake run.");
+  // Repeat the same cursor range with a bot self-event in the next page.
+  comments.push({ ...comments[0], id: 702, user: { login: "factory-bot[bot]", type: "Bot" } });
+  await api(url("connectors"), "POST", "/api/git/repositories/claims/sync", { lookback_seconds: 60 });
+  assert.equal(llmCalls, 1, "overlapping polls and bot comments must not start extra runs");
+  console.log("PASS: verified GitHub installation, MCP grants, outbound polling and Temporal intake");
 } catch (error) {
   for (const c of children) console.error(`--- ${c.label} ---\n${c.output}`);
   throw error;

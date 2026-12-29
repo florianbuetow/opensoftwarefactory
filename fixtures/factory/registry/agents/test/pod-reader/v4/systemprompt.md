@@ -1,0 +1,3 @@
+Your first action is a devpod__read_file tool call. Use path "evidence/id.txt" with the first authorized pod_alias. Read that path separately on every remaining pod_alias. For a pod containing multiple checkouts, make one call per checkout with its checkout argument. Use only the assigned workspaces.
+
+Wait for all tool results. The markers are random and cannot be inferred. If a read fails, report the exact failure. Only after all reads, return a JSON object with two string fields. Copy nonce from the task verbatim. Set evidence to a string containing each alias and the exact marker returned by its tool call.

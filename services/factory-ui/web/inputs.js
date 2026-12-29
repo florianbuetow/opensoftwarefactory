@@ -111,6 +111,16 @@ const Inputs = (() => {
   // remembers the choice. Returns the number of runs started.
   // version is the workflow version to run; 0 runs the newest.
   async function start(workflow, choice, template, version = 0) {
+    if (choice.replay) {
+      const route = choice.sourceMode === "backtest" ? "backtest" : "rerun";
+      const body = { workflow_name: workflow, workflow_version: version };
+      if (route === "rerun") body.source_overrides = choice.sourceOverrides;
+      const run = await api("POST", `/api/orchestrator/runs/${encodeURIComponent(choice.previous)}/${route}`, body, creatorHeaders());
+      remember(workflow, choice);
+      await runIndex.refresh();
+      location.hash = `#runs/${encodeURIComponent(run.trace_id)}`;
+      return 1;
+    }
     const inputs = await resolve(choice);
     const bodies = inputs.map((i) => ({ ...i, body: compose(template, i.text) })).filter((i) => i.body);
     if (!bodies.length) throw new Error("The input is empty");
@@ -442,7 +452,9 @@ const Inputs = (() => {
       h("div", { className: "field" }, h("label", { htmlFor: branchInput.id }, "Source branch"), branchInput),
       h("div", { className: "field" }, h("label", { htmlFor: commitInput.id }, "Source commit"), commitInput),
     );
-    const sourceSection = h("div", { className: "source-section", hidden: true }, sourceModeBar, sourceFields);
+    const workspaceFields = h("div", { hidden: true });
+    let workspace;
+    const sourceSection = h("div", { className: "source-section", hidden: true }, sourceModeBar, sourceFields, workspaceFields);
 
     const activePrevSource = () => (st.mode === "previous" && st.previous ? prevSources.get(st.previous) || null : null);
     const isBacktestLocked = () => {
@@ -451,9 +463,22 @@ const Inputs = (() => {
     };
 
     const renderSource = () => {
-      sourceSection.hidden = !st.devpodStep;
-      if (!st.devpodStep) return;
       const prev = activePrevSource();
+      sourceSection.hidden = !st.devpodStep && !prev?.sources && !st.sources?.length;
+      workspace = null;
+      workspaceFields.hidden = true;
+      sourceFields.hidden = !st.devpodStep || !!prev?.sources;
+      if (sourceSection.hidden) return;
+      if (prev?.sources || st.sources?.length) {
+        const locked = !prev?.sources || st.sourceMode === "backtest";
+        workspace = workspaceEditor(prev?.sources || st.sources, locked, st.repos);
+        workspaceFields.hidden = false;
+        workspaceFields.replaceChildren(...workspace.elements);
+        sourceModeBar.hidden = !prev?.sources;
+        if (prev?.sources) sourceModeBar.replaceChildren(...[["backtest", "Backtest"], ["custom", "Re-run"]].map(([key, text]) =>
+          h("button", { type: "button", role: "radio", "aria-checked": String(st.sourceMode === key), onclick: () => { st.sourceMode = key; renderSource(); update(); } }, text)));
+        return;
+      }
       const hasPrevSource = !!(prev && (prev.repository || prev.sourceBranch || prev.sourceCommit));
       sourceModeBar.hidden = !(st.mode === "previous" && hasPrevSource);
       if (!sourceModeBar.hidden) {
@@ -500,8 +525,15 @@ const Inputs = (() => {
       if (!pod) {
         try {
           const { text: raw } = await loadBlob(`runs/${trace}/metadata.json`);
-          pod = JSON.parse(raw)?.dev_pod || null;
-        } catch { /* metadata may not exist */ }
+          const meta = JSON.parse(raw);
+          if (meta.workspaces) {
+            const manifest = JSON.parse((await loadBlob(meta.workspaces)).text);
+            prevSources.set(trace, { sources: workspaceSources(manifest) });
+            if (st.previous === trace) { st.sourceMode = "backtest"; renderSource(); update(); }
+            return;
+          }
+          pod = meta.dev_pod || null;
+        } catch (error) { if (st.sources?.length) setStatus(error.message, "error"); }
       }
       const ov = rec?.dev_pod_override || null;
       const src = {
@@ -528,11 +560,15 @@ const Inputs = (() => {
         : `/api/orchestrator/workflows`;
       const [wfRes, reposRes] = await Promise.all([
         api("GET", wfUrl).catch(() => null),
-        api("GET", "/api/connectors/repositories").catch(() => ({ repositories: [] })),
+        api("GET", "/api/connectors/git/repositories").catch(() => ({ repositories: [] })),
       ]);
       const def = version > 0 ? wfRes : (wfRes?.workflows || []).find((w) => w.name === workflow);
-      st.devpodStep = (def?.steps || []).find((s) => s.service === "devpod") || null;
-      st.repos = (reposRes?.repositories || []).map((r) => r.name).filter(Boolean);
+      const pods = (def?.steps || []).filter(s => s.service === "devpod");
+      st.devpodStep = pods.length === 1 && !pods[0].checkouts ? pods[0] : null;
+      st.sources = st.devpodStep ? [] : pods.flatMap(p => (p.checkouts || (p.repository ? [{ ...p, alias: "default" }] : [])).map(c => ({
+        ...c, source_commit: c.source_commit || "HEAD", execution: "root", pod_alias: p.id, checkout: c.alias,
+      })));
+      st.repos = (Array.isArray(reposRes) ? reposRes : reposRes?.repositories || []).map((r) => r.name).filter(Boolean);
       renderSource();
       if (st.mode === "previous" && st.previous) loadPreviousSource(st.previous);
       update();
@@ -600,6 +636,11 @@ const Inputs = (() => {
         sourceCommit: commit || undefined,
       };
       try {
+        if (prev?.sources) {
+          choice.replay = true;
+          choice.sourceMode = st.sourceMode;
+          choice.sourceOverrides = workspace.changes();
+        }
         await start(workflow, choice, templateEditor.value, version);
         dialog.close();
       } catch (e) {

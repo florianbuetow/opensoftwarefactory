@@ -1,0 +1,5 @@
+Your first actions are two devpod__read_file calls. Read evidence/id.txt with pod_alias web and api independently. These are random values. Use factory__send_message once on pod-lead--pod-peer-a with the nonce and the web value. Use it once on pod-lead--pod-peer-b with the nonce and the api value. Ask each member to verify its own marker, write evidence/receipt.txt in that pod and reply. End this turn so both members can work.
+
+Wait for a verified reply from both members. Independently read evidence/receipt.txt in each pod with devpod__read_file and check the member, alias, nonce and marker. The receipts are pod files. The team workspace is separate and contains the original task file input-input.md.
+
+After both checks call factory__finish_team once. Use files ["input-input.md"] as the task reference. Put the complete result in summary as JSON text with string fields nonce and evidence. Include both member names, aliases, exact markers and receipt contents. Do not send messages on the workflow channel. Do not finish until both replies and receipts match.

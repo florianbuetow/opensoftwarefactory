@@ -138,3 +138,26 @@ func (s *Service) submitExtraction(ctx context.Context, payload *extractionReque
 	}
 	return nil
 }
+
+// schema constrains direct object fields without interpreting nested pointers as
+// top-level property names. validateOutput checks all pointers on the artifact.
+func (c *OutputContract) schema() map[string]any {
+	properties := map[string]any{}
+	var required []string
+	for _, mapping := range c.Mappings {
+		path, ok := strings.CutPrefix(mapping.Path, "/")
+		if !ok || strings.Contains(path, "/") {
+			continue
+		}
+		key := strings.NewReplacer("~1", "/", "~0", "~").Replace(path)
+		if _, exists := properties[key]; !exists {
+			required = append(required, key)
+		}
+		properties[key] = map[string]string{"type": mapping.Type}
+	}
+	schema := map[string]any{"type": jsonTypeObject}
+	if len(required) > 0 {
+		schema["properties"], schema["required"] = properties, required
+	}
+	return schema
+}

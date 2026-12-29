@@ -43,10 +43,13 @@ type TeamTurnRequest struct {
 	Skills                    map[string]string    `json:"skills,omitempty"`
 	TraceID                   string               `json:"trace_id"`
 	StepID                    string               `json:"step_id"`
+	ExecutionID               string               `json:"execution_id,omitempty"`
 	Team                      string               `json:"team"`
 	Member                    string               `json:"member"`
 	Agent                     string               `json:"agent"`
 	DevPod                    string               `json:"dev_pod,omitempty"`
+	Pods                      []WorkspacePod       `json:"pods,omitempty"`
+	ManifestRef               string               `json:"manifest_ref,omitempty"`
 	Ping                      string               `json:"ping,omitempty"`
 	ShutdownMarker            string               `json:"shutdown_marker,omitempty"`
 	Messages                  []teamTurnMessage    `json:"messages,omitempty"`
@@ -59,7 +62,9 @@ type TeamTurnRequest struct {
 // TeamTurnResult reports how many model calls the turn made; 0 when nothing was unread.
 type TeamTurnResult struct {
 	// Blocked is the reason the member gave with report_blocked in this turn; else empty.
-	Blocked    string `json:"blocked,omitempty"`
+	Blocked string `json:"blocked,omitempty"`
+	// Warning records non-fatal turn termination reasons (such as hitting max_turns).
+	Warning    string `json:"warning,omitempty"`
 	ModelCalls int    `json:"model_calls"`
 }
 
@@ -360,7 +365,8 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.step", req.StepID),
 			attribute.String("factory.agent", ref), attribute.String("factory.team", req.Team), attribute.String("factory.team_member", req.Member)))
 	defer span.End()
-	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, Workflow: req.Workflow, DevPod: req.DevPod, StepID: req.StepID, Agent: ref, OutputArtifact: memberID}, ref, attemptOf(ctx))
+	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, Workflow: req.Workflow, ExecutionID: req.ExecutionID, DevPod: req.DevPod, Pods: req.Pods, ManifestRef: req.ManifestRef, StepID: req.StepID, Agent: ref, OutputArtifact: memberID}, ref, attemptOf(ctx))
+	pods := req.Pods
 	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "team", req.Team, "member", req.Member)
 	started := time.Now()
 	delivered := 0
@@ -469,8 +475,12 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	addedUserMsg := false
 	for i, m := range unread {
 		content := fmt.Sprintf("[Message from %s on channel %s]\n%s", m.from, m.channel, m.Text)
-		if i == 0 && firstTurn && strings.TrimSpace(req.DevPod) != "" {
-			content += devPodNote(def.Commands)
+		if i == 0 && firstTurn && (len(pods) > 0 || strings.TrimSpace(req.DevPod) != "") {
+			if len(pods) > 0 {
+				content += devPodsNote(def.Commands, pods)
+			} else {
+				content += devPodNote(def.Commands)
+			}
 		}
 		if addErr := turn.add(map[string]string{"role": roleUser, "content": content}); addErr != nil {
 			return result, addErr
@@ -485,8 +495,12 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 			senders := strings.Join(c.Senders, ", ")
 			fmt.Fprintf(&cb, "\n- channel `%s` (%d unread, from: %s)", c.Channel, c.Unread, senders)
 		}
-		if !addedUserMsg && firstTurn && strings.TrimSpace(req.DevPod) != "" {
-			cb.WriteString(devPodNote(def.Commands))
+		if !addedUserMsg && firstTurn && (len(pods) > 0 || strings.TrimSpace(req.DevPod) != "") {
+			if len(pods) > 0 {
+				cb.WriteString(devPodsNote(def.Commands, pods))
+			} else {
+				cb.WriteString(devPodNote(def.Commands))
+			}
 		}
 		if addErr := turn.add(map[string]string{"role": roleUser, "content": cb.String()}); addErr != nil {
 			return result, addErr
@@ -495,8 +509,12 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	}
 	if hasPing {
 		content := "[Scheduled ping]\n" + strings.TrimSpace(req.Ping)
-		if !addedUserMsg && firstTurn && strings.TrimSpace(req.DevPod) != "" {
-			content += devPodNote(def.Commands)
+		if !addedUserMsg && firstTurn && (len(pods) > 0 || strings.TrimSpace(req.DevPod) != "") {
+			if len(pods) > 0 {
+				content += devPodsNote(def.Commands, pods)
+			} else {
+				content += devPodNote(def.Commands)
+			}
 		}
 		if addErr := turn.add(map[string]string{"role": roleUser, "content": content}); addErr != nil {
 			return result, addErr
@@ -534,7 +552,12 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 		return result, saveErr
 	}
 
-	turnCtx = withTeamTurnTools(withDevPod(turnCtx, req.DevPod, ref, req.TraceID), req.Team, req.Member, s.Settings.TeamRefusedSendsLimit)
+	if len(pods) == 0 {
+		turnCtx = withDevPod(turnCtx, req.DevPod, ref, req.TraceID)
+	} else {
+		turnCtx = withDevPods(turnCtx, pods, ref, req.TraceID)
+	}
+	turnCtx = withTeamTurnTools(turnCtx, req.Team, req.Member, s.Settings.TeamRefusedSendsLimit)
 	turnCtx = withSkills(turnCtx, req.Skills, req.SkillScriptTimeoutSeconds)
 	turnCtx = withShutdownMarkers(turnCtx, req.ShutdownMarker, req.Team+"/shutdown.json", stepShutdownMarker(req.TraceID, req.StepID))
 	reply, err := s.chatTurn(turnCtx, ref, &def, &turn, log)
@@ -546,10 +569,12 @@ func (s *Service) TeamTurn(ctx context.Context, req *TeamTurnRequest) (result Te
 	switch {
 	case errors.As(err, &stopped):
 		log.Warn("team turn ended by the harness", "detail", err.Error())
+		result.Warning = err.Error()
 		reply = ""
 	case errors.As(err, &budget):
 		// The turn ends here; what the member sent so far is delivered and the team goes on.
 		log.Warn("team turn used its model-call budget", "detail", err.Error())
+		result.Warning = err.Error()
 		reply = lastAssistantText(turn.Messages[before:])
 	case err != nil:
 		return result, agentActivityError(turnCtx, err)

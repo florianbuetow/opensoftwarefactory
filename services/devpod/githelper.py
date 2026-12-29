@@ -16,6 +16,7 @@ Safety rules of this program:
 
 import base64
 import contextlib
+import contextvars
 import json
 import os
 import re
@@ -42,6 +43,31 @@ READ_ONLY = ("log", "diff", "show", "ls-files", "rev-parse")
 DEFAULT_AUTHOR = ("Agent", "agent@opensoftwarefactory.local")
 
 _can_demote: bool | None = None
+_checkout: contextvars.ContextVar[str] = contextvars.ContextVar("githelper_checkout", default="default")
+
+
+def select_checkout(body: JsonObject) -> str:
+    """Select a safe checkout for this request and return its logical alias."""
+    try:
+        value = body["checkout"]
+    except KeyError:
+        value = "default"
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", value):
+        raise RefusalError("The field checkout must be a safe logical name.")
+    _checkout.set(value)
+    return value
+
+
+def workspace() -> str:
+    """Filesystem root for the selected logical checkout."""
+    alias = _checkout.get()
+    return WORKSPACE if alias == "default" else os.path.join(WORKSPACE, alias)
+
+
+def state_file() -> str:
+    """Private state file for the selected logical checkout."""
+    alias = _checkout.get()
+    return os.path.join(STATE_DIR, "state.json" if alias == "default" else f"state-{alias}.json")
 
 
 # ---------------------------------------------------------------- running git
@@ -123,23 +149,28 @@ def git(args: Sequence[str], cwd: str, as_work: bool) -> tuple[int, str, str]:
     return git_with_config(args, cwd, as_work, ())
 
 
-def credential() -> str:
+def credential(path: str) -> str:
     """The token of the mounted credential, or '' when the repository has none."""
+    credential_file = CREDENTIAL_FILE if path == "" else path
     try:
-        with open(CREDENTIAL_FILE, encoding="utf-8") as handle:
+        with open(credential_file, encoding="utf-8") as handle:
             return handle.read().strip()
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return ""
 
 
-def auth(url: str, token_override: str) -> tuple[list[tuple[str, str]], list[str]]:
+def auth(url: str, token_override: str, credential_path: str) -> tuple[list[tuple[str, str]], list[str]]:
     """Config pairs that send the credential to the host of `url` only, and the texts to hide."""
     override = token_override.strip()
-    token = override if override else credential()
+    token = override if override else credential(credential_path)
     parts = urlsplit(url)
     if not token or parts.scheme not in ("http", "https"):
         return [], []
-    basic = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
+    # GitHub/GitLab/Gitea accept an arbitrary Git username with the token as password.
+    # Bitbucket API tokens need the account email as username, represented as "user:token"
+    # in the write-only credential. Azure PATs work with the default username.
+    username, password = token.split(":", 1) if ":" in token else ("x-access-token", token)
+    basic = base64.b64encode((username + ":" + password).encode("utf-8")).decode("ascii")
     key = f"http.{parts.scheme}://{parts.netloc}/.extraHeader"
     return [(key, "Authorization: Basic " + basic)], [token, basic]
 
@@ -218,7 +249,7 @@ def check_commit_hash(value: str, field: str) -> str:
 def load_state() -> JsonObject:
     """The state the clone saved for this pod; empty when there is none."""
     try:
-        with open(os.path.join(STATE_DIR, "state.json"), encoding="utf-8") as handle:
+        with open(state_file(), encoding="utf-8") as handle:
             state: JsonObject = json.load(handle)
     except (FileNotFoundError, ValueError):
         return {}
@@ -228,13 +259,13 @@ def load_state() -> JsonObject:
 def save_state(state: JsonObject) -> None:
     """Store the state of this pod where only the git-helper can read it."""
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    with open(os.path.join(STATE_DIR, "state.json"), "w", encoding="utf-8") as handle:
+    with open(state_file(), "w", encoding="utf-8") as handle:
         json.dump(state, handle)
 
 
 def has_clone() -> bool:
     """True when the workspace holds a repository."""
-    return os.path.exists(os.path.join(WORKSPACE, ".git"))
+    return os.path.exists(os.path.join(workspace(), ".git"))
 
 
 def need_clone() -> None:
@@ -255,8 +286,8 @@ def give_to_work_user(path: str) -> None:
 
 def empty_workspace() -> None:
     """Delete everything in the workspace after a failed clone."""
-    for name in os.listdir(WORKSPACE):
-        target = os.path.join(WORKSPACE, name)
+    for name in os.listdir(workspace()):
+        target = os.path.join(workspace(), name)
         if os.path.isdir(target) and not os.path.islink(target):
             shutil.rmtree(target, ignore_errors=True)
         else:
@@ -269,11 +300,11 @@ def empty_workspace() -> None:
 
 def resolve_source_commit(source: str, source_commit: str, target_ref: str) -> tuple[str | None, str | None]:
     """Resolve `source_commit` to a commit SHA and verify it belongs to `target_ref`."""
-    code, resolved_out, _ = git(["rev-parse", "--verify", "--quiet", f"{source_commit}^{{commit}}"], WORKSPACE, as_work=True)
+    code, resolved_out, _ = git(["rev-parse", "--verify", "--quiet", f"{source_commit}^{{commit}}"], workspace(), as_work=True)
     resolved = resolved_out.strip()
     if code != 0 or not resolved:
         return None, f"The source_commit {source_commit!r} was not found as a commit in the repository."
-    code, _, _ = git(["merge-base", "--is-ancestor", resolved, target_ref], WORKSPACE, as_work=True)
+    code, _, _ = git(["merge-base", "--is-ancestor", resolved, target_ref], workspace(), as_work=True)
     if code != 0:
         return None, f"Commit {resolved} is not an ancestor of source branch {source!r}."
     return resolved, None
@@ -282,7 +313,7 @@ def resolve_source_commit(source: str, source_commit: str, target_ref: str) -> t
 def existing_clone_result(url: str, source: str, source_commit: str, work: str, read_only: bool, pr_number: int) -> JsonObject:
     """Return existing start_commit if the cloned repository matches, else refuse."""
     state = load_state()
-    code, head, _ = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
+    code, head, _ = git(["rev-parse", "HEAD"], workspace(), as_work=True)
     raw_state_ro = state.get("read_only")
     raw_state_pr = state.get("pr_number")
     raw_state_commit = state.get("source_commit")
@@ -316,10 +347,10 @@ def work_branch_checkout(
         if resolved_commit:
             return ["checkout", "-B", work, resolved_commit], False, None
         return ["checkout", work], False, None
-    code, _, _ = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{work}^{{commit}}"], WORKSPACE, as_work=True)
+    code, _, _ = git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{work}^{{commit}}"], workspace(), as_work=True)
     existed = code == 0
     if existed and resolved_commit:
-        anc_code, _, _ = git(["merge-base", "--is-ancestor", resolved_commit, f"refs/remotes/origin/{work}"], WORKSPACE, as_work=True)
+        anc_code, _, _ = git(["merge-base", "--is-ancestor", resolved_commit, f"refs/remotes/origin/{work}"], workspace(), as_work=True)
         if anc_code != 0:
             return [], True, f"Existing work branch {work!r} does not contain source_commit {resolved_commit}."
     if existed:
@@ -354,12 +385,12 @@ def finish_clone(
         empty_workspace()
         return {"ok": False, "error": branch_err, "output": output}
     for step in (checkout, ["config", "user.name", name], ["config", "user.email", email]):
-        code, out, err = git(step, WORKSPACE, as_work=True)
+        code, out, err = git(step, workspace(), as_work=True)
         output += out + err
         if code != 0:
             empty_workspace()
             return {"ok": False, "error": f"The clone worked, but git {step[0]} failed: {last_line(out + err)}", "output": output}
-    code, head, err = git(["rev-parse", "HEAD"], WORKSPACE, as_work=True)
+    code, head, err = git(["rev-parse", "HEAD"], workspace(), as_work=True)
     if code != 0:
         empty_workspace()
         return {"ok": False, "error": f"The clone has no commit: {last_line(err)}", "output": output}
@@ -400,6 +431,7 @@ def optional_nonneg_int(body: JsonObject, key: str) -> int:
 
 def clone(body: JsonObject) -> JsonObject:
     """Clone the repository into the empty workspace and switch to the work branch."""
+    checkout = select_checkout(body)
     url = check_url(text_field(body, "url", True))
     source = check_branch(text_field(body, "source_branch", True), "source_branch")
     raw_ro = optional_bool(body, "read_only")
@@ -416,13 +448,16 @@ def clone(body: JsonObject) -> JsonObject:
         raise RefusalError(f"The work branch {work!r} is the same as the source branch. Choose another name for the work branch.")
     if has_clone():
         return existing_clone_result(url, source, source_commit, work, read_only=raw_ro, pr_number=raw_pr)
-    os.makedirs(WORKSPACE, exist_ok=True)
-    if os.listdir(WORKSPACE):
+    os.makedirs(workspace(), exist_ok=True)
+    if os.listdir(workspace()):
         raise RefusalError("/workspace is not empty and holds no clone. Use a new pod.")
 
     token_override = text_field(body, "token", required=False)
-    config, secrets = auth(url, token_override)
-    code, out, err = git_with_config(["clone", "--branch", source, "--", url, WORKSPACE], "/", False, config)
+    credential_file = text_field(body, "credential_file", required=False)
+    if credential_file and credential_file != f"/credentials/{checkout}/token":
+        raise RefusalError("The credential_file does not belong to the selected checkout.")
+    config, secrets = auth(url, token_override, credential_file)
+    code, out, err = git_with_config(["clone", "--branch", source, "--", url, workspace()], "/", False, config)
     output = scrub(out + err, secrets)
     if code != 0:
         empty_workspace()
@@ -431,7 +466,7 @@ def clone(body: JsonObject) -> JsonObject:
     if raw_pr > 0:
         remote_pr_ref = f"refs/remotes/origin/pr-{raw_pr}"
         f_code, f_out, f_err = git_with_config(
-            ["-C", WORKSPACE, "fetch", "--quiet", url, f"refs/pull/{raw_pr}/head:{remote_pr_ref}"],
+            ["-C", workspace(), "fetch", "--quiet", url, f"refs/pull/{raw_pr}/head:{remote_pr_ref}"],
             "/",
             False,
             config,
@@ -442,8 +477,11 @@ def clone(body: JsonObject) -> JsonObject:
             empty_workspace()
             return {"ok": False, "error": f"Could not fetch pull request #{raw_pr}: {last_line(f_output)}", "output": output}
         pr_ref = remote_pr_ref
-    give_to_work_user(WORKSPACE)
-    return finish_clone(url, source, source_commit, work, name, email, output, read_only=raw_ro, pr_number=raw_pr, pr_ref=pr_ref)
+    give_to_work_user(workspace())
+    result = finish_clone(url, source, source_commit, work, name, email, output, read_only=raw_ro, pr_number=raw_pr, pr_ref=pr_ref)
+    result["checkout"] = checkout
+    result["path"] = workspace()
+    return result
 
 
 def clone_error(output: str, source: str) -> str:
@@ -602,18 +640,19 @@ def apply_protection(root: str, folders: Sequence[str], files: Sequence[str], ho
 
 def protect(body: JsonObject) -> JsonObject:
     """Make the files and folders that match the patterns read-only for the work user."""
+    select_checkout(body)
     paths = text_list(body.get("paths"))
     if paths is None or not all(item.strip() for item in paths):
         raise RefusalError('The field paths must be a list of glob patterns, for example ["tests/**", "verify.sh"].')
-    if not os.path.isdir(WORKSPACE):
+    if not os.path.isdir(workspace()):
         raise RefusalError("The workspace directory does not exist.")
     for pattern in paths:
         if normal_pattern(pattern).split("/")[0] == ".git" or ".." in pattern.split("/"):
             raise RefusalError(f"The pattern {pattern!r} is not allowed: .git and paths outside /workspace cannot be protected.")
     if os.geteuid() != 0:
         raise RefusalError("The git-helper does not run as root, so it cannot protect files.")
-    folders, files, holders, unmatched = plan_protection(WORKSPACE, paths)
-    apply_protection(WORKSPACE, folders, files, holders)
+    folders, files, holders, unmatched = plan_protection(workspace(), paths)
+    apply_protection(workspace(), folders, files, holders)
     output = f"Protected {len(files)} files and {len(folders)} folders."
     if unmatched:
         output += " These patterns matched nothing: {}.".format(", ".join(unmatched))
@@ -628,7 +667,7 @@ def _push_branch_bundle(url: str, ref: str, branch: str, commit: str, notes: str
     with tempfile.TemporaryDirectory(prefix="push-") as private:
         # The branch leaves the agent's repository as data; the push runs in a repository
         # whose config and hooks the agent cannot reach.
-        code, bundle, err = git_bytes(["bundle", "create", "-", ref], WORKSPACE, True, (), GIT_TIMEOUT)
+        code, bundle, err = git_bytes(["bundle", "create", "-", ref], workspace(), True, (), GIT_TIMEOUT)
         if code != 0:
             return {"ok": False, "error": f"The branch could not be read from the pod: {last_line(err)}", "output": err}
         bundle_file = os.path.join(private, "branch.bundle")
@@ -639,17 +678,18 @@ def _push_branch_bundle(url: str, ref: str, branch: str, commit: str, notes: str
             code, out, err = git(step, private, as_work=False)
             if code != 0:
                 return {"ok": False, "error": f"The branch could not be prepared for the push: {last_line(out + err)}", "output": out + err}
-        config, secrets = auth(url, token_override)
+        config, secrets = auth(url, token_override, "")
         code, out, err = git_with_config(["-C", repo, "push", url, ref + ":" + ref], private, False, config)
     output = scrub(out + err, secrets)
     if code != 0:
         return {"ok": False, "error": push_error(output, branch), "output": output}
-    git(["update-ref", "refs/remotes/origin/" + branch, commit], WORKSPACE, as_work=True)
+    git(["update-ref", "refs/remotes/origin/" + branch, commit], workspace(), as_work=True)
     return {"ok": True, "output": (output.strip() + notes).strip(), "branch": branch, "commit": commit}
 
 
 def push(body: JsonObject) -> JsonObject:
     """Push the work branch from a private repository that the agent cannot reach."""
+    select_checkout(body)
     branch = check_branch(text_field(body, "branch", True), "branch")
     state = load_state()
     if state.get("read_only"):
@@ -666,12 +706,12 @@ def push(body: JsonObject) -> JsonObject:
     if branch == state.get("source_branch"):
         raise RefusalError(f"The source branch {branch!r} cannot be pushed. Only the work branch can.")
     ref = "refs/heads/" + branch
-    code, head, _ = git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], WORKSPACE, as_work=True)
+    code, head, _ = git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], workspace(), as_work=True)
     if code != 0:
         raise RefusalError(f"The branch {branch!r} does not exist in the pod. Commit on the work branch first.")
     commit = head.strip()
     notes = ""
-    code, status, _ = git(["status", "--porcelain"], WORKSPACE, as_work=True)
+    code, status, _ = git(["status", "--porcelain"], workspace(), as_work=True)
     changed = len([line for line in status.splitlines() if line.strip()]) if code == 0 else 0
     if changed:
         notes = f"\nNote: {changed} files have changes that are not committed. They were not pushed."
@@ -701,16 +741,17 @@ def push_error(output: str, branch: str) -> str:
 
 def patch(body: JsonObject) -> JsonObject:
     """Return the commits since `base` as one patch text and as a list."""
+    select_checkout(body)
     base = check_revision(text_field(body, "base", True), "base")
     need_clone()
-    code, _, _ = git(["rev-parse", "--verify", "--quiet", base + "^{commit}"], WORKSPACE, as_work=True)
+    code, _, _ = git(["rev-parse", "--verify", "--quiet", base + "^{commit}"], workspace(), as_work=True)
     if code != 0:
         raise RefusalError(f"The base {base!r} is not a commit or branch of this repository.")
     span = base + "..HEAD"
-    code, text, err = git(["format-patch", "--stdout", span], WORKSPACE, as_work=True)
+    code, text, err = git(["format-patch", "--stdout", span], workspace(), as_work=True)
     if code != 0:
         return {"ok": False, "error": f"The patch could not be made: {last_line(err)}"}
-    code, log, err = git(["log", "--reverse", "--format=%H%x1f%s%x1f%an", span], WORKSPACE, as_work=True)
+    code, log, err = git(["log", "--reverse", "--format=%H%x1f%s%x1f%an", span], workspace(), as_work=True)
     if code != 0:
         return {"ok": False, "error": f"The commits could not be listed: {last_line(err)}"}
     commits: list[dict[str, str]] = []
@@ -723,6 +764,7 @@ def patch(body: JsonObject) -> JsonObject:
 
 def view(body: JsonObject) -> JsonObject:
     """Run one read-only git subcommand in the workspace and return its output."""
+    select_checkout(body)
     args = text_list(body.get("args"))
     if not args:
         raise RefusalError("The field args must be a list of texts that starts with a git subcommand.")
@@ -735,7 +777,7 @@ def view(body: JsonObject) -> JsonObject:
     command = [args[0]]
     if args[0] in ("log", "diff", "show"):
         command += ["--no-ext-diff", "--no-textconv"]
-    code, out, err = git(["--no-optional-locks"] + command + args[1:], WORKSPACE, as_work=True)
+    code, out, err = git(["--no-optional-locks"] + command + args[1:], workspace(), as_work=True)
     if len(out) > VIEW_LIMIT:
         out = out[:VIEW_LIMIT] + f"\n[output cut: showing the first {VIEW_LIMIT} of {len(out)} characters]\n"
     if code != 0:

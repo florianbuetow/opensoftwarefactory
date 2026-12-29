@@ -21,6 +21,8 @@ const githubSyncPrefix = "github-sync"
 
 var githubEventNamespace = uuid.MustParse("8b9c232d-4a59-4e11-8e23-1d8a7e5c9012")
 
+const githubActionCreated = "created"
+
 type githubEvent struct {
 	OccurredAt     time.Time `json:"occurred_at"`
 	ID             string    `json:"id"`
@@ -190,23 +192,29 @@ func (s *service) runGitHubPoller(ctx context.Context) {
 }
 
 func (s *service) pollAllGitHubRepos(ctx context.Context) {
-	if s.githubApp == nil || s.blobs.base == "" {
+	if s.blobs.base == "" {
 		return
 	}
-	ids, err := s.blobs.list(ctx, repositoryPrefix)
-	if err != nil {
+	var ids []string
+	if err := s.blobs.getJSON(ctx, repositoryIndex, &ids); err != nil {
+		s.log.Warn("reading Git repository index failed", "error", err)
 		return
 	}
 	for _, id := range ids {
 		var repo repository
 		if err := s.blobs.getJSON(ctx, id, &repo); err != nil {
+			s.log.Warn("reading Git repository failed", "id", id, "error", err)
 			continue
 		}
-		if repo.Kind != kindGitHub || repo.GitHubInstallationID == nil || *repo.GitHubInstallationID <= 0 {
-			continue
-		}
-		if _, err := s.pollGitHubRepo(ctx, &repo, 0, false); err != nil {
-			s.log.Warn("github repo poll failed", "repository", repo.Name, "error", err)
+		switch {
+		case repo.Kind == kindGitHub && repo.GitHubInstallationID != nil && *repo.GitHubInstallationID > 0 && s.githubApp != nil:
+			if _, err := s.pollGitHubRepo(ctx, &repo, 0, false); err != nil {
+				s.log.Warn("github repo poll failed", "repository", repo.Name, "error", err)
+			}
+		case isExternalProviderKind(repo.Kind):
+			if _, err := s.pollProviderRepo(ctx, &repo, 0); err != nil {
+				s.log.Warn("provider repo poll failed", "repository", repo.Name, "provider", repo.Kind, "error", err)
+			}
 		}
 	}
 }
@@ -459,30 +467,11 @@ func (s *service) pollGitHubRepo(ctx context.Context, repo *repository, lookback
 			if ge.CreatedAt.Before(cutoff) {
 				continue
 			}
-			if ge.Type == "PushEvent" {
-				branch := strings.TrimPrefix(ge.Payload.Ref, "refs/heads/")
-				head := ge.Payload.Head
-				if head == "" {
-					head = ge.ID
-				}
-				events = append(events, githubEvent{
-					ID:             githubEventID(fmt.Sprintf("push:%s:%s:%s", fullName, branch, head)),
-					SchemaVersion:  1,
-					Source:         "github",
-					Type:           "push",
-					Repository:     repo.Name,
-					FullName:       fullName,
-					OccurredAt:     ge.CreatedAt.UTC(),
-					DeliveryMethod: "poll",
-					Actor:          ge.Actor.Login,
-					ActorType:      ge.Actor.Type,
-					SubjectKind:    "commit",
-					HeadBranch:     branch,
-					SourceBranch:   branch,
-					HeadSHA:        head,
-					DefaultBranch:  repo.DefaultBranch,
-				})
+			normalized, normalizeErr := s.normalizeRepoEvent(repo, fullName, ge, mentionHandle)
+			if normalizeErr != nil {
+				return s.failGitHubPoll(ctx, &st, code, nil, normalizeErr)
 			}
+			events = append(events, normalized...)
 		}
 	} else if code != http.StatusNotFound {
 		return s.failGitHubPoll(ctx, &st, code, nil, err)
@@ -589,93 +578,8 @@ func (s *service) parseRateLimitReset(h http.Header) time.Time {
 	return now.Add(s.cfg.githubRateLimitDefaultWait)
 }
 
-func (s *service) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
-	if s.githubApp == nil || strings.TrimSpace(s.githubApp.webhookSecret) == "" {
-		s.fail(w, 403, errors.New("GitHub webhook secret is not configured"))
-		return
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.githubMaxWebhookBodyBytes))
-	if err != nil {
-		s.fail(w, 400, fmt.Errorf("reading webhook body: %w", err))
-		return
-	}
-	if !s.githubApp.verifyWebhookSignature(raw, r.Header.Get("X-Hub-Signature-256")) {
-		s.fail(w, 401, errors.New("invalid GitHub webhook signature"))
-		return
-	}
-	ghEventType := strings.TrimSpace(r.Header.Get("X-GitHub-Event"))
-	deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery"))
-	if ghEventType == "ping" {
-		writeJSON(w, 200, map[string]bool{"ok": true})
-		return
-	}
-
-	var envelope struct {
-		Repository struct {
-			FullName string `json:"full_name"`
-			ID       int64  `json:"id"`
-		} `json:"repository"`
-	}
-	if parseErr := json.Unmarshal(raw, &envelope); parseErr != nil {
-		s.fail(w, 400, errors.New("invalid webhook JSON payload"))
-		return
-	}
-	repo, fullName, found, err := s.findRegisteredGitHubRepo(r.Context(), envelope.Repository.ID, envelope.Repository.FullName)
-	if err != nil {
-		s.fail(w, 502, err)
-		return
-	}
-	if !found {
-		writeJSON(w, 202, map[string]any{"ignored": true, "reason": "repository is not registered"})
-		return
-	}
-	mentionHandle := s.cfg.githubMentionHandle
-	if mentionHandle == "" {
-		mentionHandle = "@factory"
-	}
-	events, err := s.normalizeWebhookPayload(repo, fullName, ghEventType, deliveryID, raw, mentionHandle)
-	if err != nil {
-		s.fail(w, 400, err)
-		return
-	}
-	published := 0
-	for i := range events {
-		if err := s.publishGitHubEvent(r.Context(), &events[i]); err != nil {
-			s.fail(w, 502, err)
-			return
-		}
-		published++
-	}
-	writeJSON(w, 202, map[string]any{"accepted": published})
-}
-
-func (s *service) findRegisteredGitHubRepo(ctx context.Context, ghRepoID int64, fullName string) (foundRepo *repository, canonicalFullName string, found bool, err error) {
-	ids, err := s.blobs.list(ctx, repositoryPrefix)
-	if err != nil {
-		return nil, "", false, err
-	}
-	for _, id := range ids {
-		var repo repository
-		if getErr := s.blobs.getJSON(ctx, id, &repo); getErr != nil {
-			continue
-		}
-		if repo.Kind != kindGitHub {
-			continue
-		}
-		_, owner, slug, urlErr := canonicalGitHubURL(repo.URL)
-		if urlErr != nil {
-			continue
-		}
-		canonicalName := owner + "/" + slug
-		if (ghRepoID > 0 && repo.GitHubRepositoryID != nil && *repo.GitHubRepositoryID == ghRepoID) ||
-			(fullName != "" && strings.EqualFold(canonicalName, fullName)) {
-			return &repo, canonicalName, true, nil
-		}
-	}
-	return nil, "", false, nil
-}
-
-func (s *service) normalizeWebhookPayload(repo *repository, fullName, ghEvent, deliveryID string, raw []byte, mentionHandle string) ([]githubEvent, error) {
+func (s *service) normalizeRepoEvent(repo *repository, fullName string, event *ghRepoEvent, mentionHandle string) ([]githubEvent, error) {
+	deliveryID := event.ID
 	var p struct {
 		Issue *ghIssue `json:"issue"`
 		Label *struct {
@@ -710,66 +614,67 @@ func (s *service) normalizeWebhookPayload(repo *repository, fullName, ghEvent, d
 		Sender ghUser `json:"sender"`
 		Action string `json:"action"`
 		Ref    string `json:"ref"`
-		After  string `json:"after"`
+		After  string `json:"head"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := json.Unmarshal(event.Payload, &p); err != nil {
 		return nil, err
 	}
-	switch ghEvent {
-	case "issues":
+	p.Sender = event.Actor
+	switch event.Type {
+	case "IssuesEvent":
 		if p.Issue == nil {
 			return nil, nil
 		}
 		switch p.Action {
 		case "opened":
-			return s.normalizeIssueEvent(repo, fullName, "issue.opened", p.Action, "webhook", deliveryID, p.Issue, mentionHandle), nil
+			return s.normalizeIssueEvent(repo, fullName, "issue.opened", p.Action, "poll", deliveryID, p.Issue, mentionHandle), nil
 		case "labeled":
 			label := ""
 			if p.Label != nil {
 				label = p.Label.Name
 			}
-			ev := s.normalizeIssueBase(repo, fullName, "issue.labeled", p.Action, "webhook", deliveryID, p.Issue)
+			ev := s.normalizeIssueBase(repo, fullName, "issue.labeled", p.Action, "poll", deliveryID, p.Issue)
 			ev.ID = githubEventID(fmt.Sprintf("issue:%s:%d:issue.labeled:%s:%s", fullName, p.Issue.Number, label, p.Issue.UpdatedAt.UTC().Format(time.RFC3339)))
 			return []githubEvent{ev}, nil
 		}
-	case "issue_comment":
-		if p.Action == "created" && p.Issue != nil && p.Comment != nil {
+	case "IssueCommentEvent":
+		if p.Action == githubActionCreated && p.Issue != nil && p.Comment != nil {
 			subjectKind := "issue"
 			if p.Issue.PullRequest != nil {
 				subjectKind = publishPullRequest
 			}
-			return s.normalizeCommentEvents(repo, fullName, subjectKind, p.Issue.Number, p.Issue.Title, "", "", "", "webhook", deliveryID, p.Comment, mentionHandle), nil
+			return s.normalizeCommentEvents(repo, fullName, subjectKind, p.Issue.Number, p.Issue.Title, "", "", "", "poll", deliveryID, p.Comment, mentionHandle), nil
 		}
-	case publishPullRequest:
+	case "PullRequestEvent":
 		if p.PullRequest == nil {
 			return nil, nil
 		}
 		switch p.Action {
 		case "opened":
-			out := []githubEvent{s.normalizePREvent(repo, fullName, "pr.opened", p.Action, "webhook", deliveryID, p.PullRequest)}
+			out := []githubEvent{s.normalizePREvent(repo, fullName, "pr.opened", p.Action, "poll", deliveryID, p.PullRequest)}
 			if containsMentionHandle(p.PullRequest.Title+"\n"+p.PullRequest.Body, mentionHandle) {
-				out = append(out, s.normalizePRMention(repo, fullName, "webhook", deliveryID, p.PullRequest))
+				out = append(out, s.normalizePRMention(repo, fullName, "poll", deliveryID, p.PullRequest))
 			}
 			return out, nil
 		case "synchronize":
-			return []githubEvent{s.normalizePREvent(repo, fullName, "pr.synchronized", p.Action, "webhook", deliveryID, p.PullRequest)}, nil
+			return []githubEvent{s.normalizePREvent(repo, fullName, "pr.synchronized", p.Action, "poll", deliveryID, p.PullRequest)}, nil
 		case "review_requested":
-			return []githubEvent{s.normalizePREvent(repo, fullName, "pr.review_requested", p.Action, "webhook", deliveryID, p.PullRequest)}, nil
+			return []githubEvent{s.normalizePREvent(repo, fullName, "pr.review_requested", p.Action, "poll", deliveryID, p.PullRequest)}, nil
 		case "closed":
 			if p.PullRequest.Merged || p.PullRequest.MergedAt != nil {
-				return []githubEvent{s.normalizePREvent(repo, fullName, "pr.merged", p.Action, "webhook", deliveryID, p.PullRequest)}, nil
+				return []githubEvent{s.normalizePREvent(repo, fullName, "pr.merged", p.Action, "poll", deliveryID, p.PullRequest)}, nil
 			}
 		}
-	case "pull_request_review_comment":
-		if p.Action == "created" && p.PullRequest != nil && p.Comment != nil {
-			return s.normalizeCommentEvents(repo, fullName, publishPullRequest, p.PullRequest.Number, p.PullRequest.Title, p.PullRequest.Base.Ref, p.PullRequest.Head.Ref, p.PullRequest.Head.SHA, "webhook", deliveryID, p.Comment, mentionHandle), nil
+	case "PullRequestReviewCommentEvent":
+		if p.Action == githubActionCreated && p.PullRequest != nil && p.Comment != nil {
+			return s.normalizeCommentEvents(repo, fullName, publishPullRequest, p.PullRequest.Number, p.PullRequest.Title, p.PullRequest.Base.Ref, p.PullRequest.Head.Ref, p.PullRequest.Head.SHA, "poll", deliveryID, p.Comment, mentionHandle), nil
 		}
-	case "push":
+	case "PushEvent":
 		branch := strings.TrimPrefix(p.Ref, "refs/heads/")
 		if branch == "" || p.After == "" || p.After == "0000000000000000000000000000000000000000" {
 			return nil, nil
 		}
-		ts := s.now().UTC()
+		ts := event.CreatedAt.UTC()
 		htmlURL := ""
 		title := ""
 		if p.HeadCommit != nil {
@@ -787,7 +692,7 @@ func (s *service) normalizeWebhookPayload(repo *repository, fullName, ghEvent, d
 			Repository:     repo.Name,
 			FullName:       fullName,
 			OccurredAt:     ts,
-			DeliveryMethod: "webhook",
+			DeliveryMethod: "poll",
 			DeliveryID:     deliveryID,
 			Actor:          p.Sender.Login,
 			ActorType:      p.Sender.Type,
@@ -799,11 +704,11 @@ func (s *service) normalizeWebhookPayload(repo *repository, fullName, ghEvent, d
 			HeadSHA:        p.After,
 			DefaultBranch:  repo.DefaultBranch,
 		}}, nil
-	case "check_run":
+	case "CheckRunEvent":
 		if p.Action == "completed" && p.CheckRun != nil {
 			ts := p.CheckRun.CompletedAt.UTC()
 			if ts.IsZero() {
-				ts = s.now().UTC()
+				ts = event.CreatedAt.UTC()
 			}
 			ev := githubEvent{
 				ID:             githubEventID(fmt.Sprintf("check_run:%s:%d:%s", fullName, p.CheckRun.ID, ts.Format(time.RFC3339))),
@@ -813,7 +718,7 @@ func (s *service) normalizeWebhookPayload(repo *repository, fullName, ghEvent, d
 				Repository:     repo.Name,
 				FullName:       fullName,
 				OccurredAt:     ts,
-				DeliveryMethod: "webhook",
+				DeliveryMethod: "poll",
 				DeliveryID:     deliveryID,
 				Actor:          p.Sender.Login,
 				ActorType:      p.Sender.Type,
@@ -897,14 +802,11 @@ type ghPullRequest struct {
 }
 
 type ghRepoEvent struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Actor     ghUser    `json:"actor"`
-	CreatedAt time.Time `json:"created_at"`
-	Payload   struct {
-		Ref  string `json:"ref"`
-		Head string `json:"head"`
-	} `json:"payload"`
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	Actor     ghUser          `json:"actor"`
+	CreatedAt time.Time       `json:"created_at"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
 func labelNames(labels []ghLabel) []string {
@@ -1008,7 +910,7 @@ func (s *service) normalizeCommentEvents(repo *repository, fullName, subjectKind
 		SourceBranch:   sourceBranch,
 		DefaultBranch:  repo.DefaultBranch,
 		CommentID:      c.ID,
-		RawAction:      "created",
+		RawAction:      githubActionCreated,
 	}
 	if subjectKind == "pull_request" && number > 0 {
 		base.PRNumber = number

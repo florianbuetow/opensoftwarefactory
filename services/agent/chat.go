@@ -22,19 +22,22 @@ import (
 
 // sessionChatRequest is the body of POST /chat: one user message for one tab of a session.
 type sessionChatRequest struct {
-	Workflow  string            `json:"workflow"`
-	TraceID   string            `json:"trace_id"`
-	StepID    string            `json:"step_id"`
-	Session   string            `json:"session"`
-	Tab       string            `json:"tab"`
-	Agent     string            `json:"agent"`
-	Message   string            `json:"message"`
-	CreatedBy string            `json:"created_by"`
-	Skills    map[string]string `json:"skills,omitempty"`
+	Workflow    string `json:"workflow"`
+	TraceID     string `json:"trace_id"`
+	StepID      string `json:"step_id"`
+	ExecutionID string `json:"execution_id,omitempty"`
+	Session     string `json:"session"`
+	Tab         string `json:"tab"`
+	Agent       string `json:"agent"`
+	Message     string `json:"message"`
+	CreatedBy   string `json:"created_by"`
 	// DevPod is the run's dev pod; empty when the run has none.
-	DevPod                    string `json:"dev_pod,omitempty"`
-	TimeoutSeconds            int    `json:"timeout_seconds,omitempty"`
-	SkillScriptTimeoutSeconds int    `json:"skill_script_timeout_seconds,omitempty"`
+	DevPod                    string            `json:"dev_pod,omitempty"`
+	ManifestRef               string            `json:"manifest_ref,omitempty"`
+	Skills                    map[string]string `json:"skills,omitempty"`
+	Pods                      []WorkspacePod    `json:"pods,omitempty"`
+	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
+	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 }
 
 // chatLog is the stored history of one tab, <session>/chats/<tab>.json. Messages is the
@@ -258,8 +261,14 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 	ctx, span := otel.Tracer("opensoftwarefactory/agent").Start(ctx, "agent.chat",
 		trace.WithAttributes(attribute.String("factory.trace_id", req.TraceID), attribute.String("factory.step", req.StepID), attribute.String("factory.agent", ref)))
 	defer span.End()
-	ctx = withCorrelation(ctx, &StepRequest{TraceID: req.TraceID, Workflow: req.Workflow, DevPod: req.DevPod, StepID: req.StepID, Agent: ref, OutputArtifact: chatID}, ref, 1)
-	ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
+	stepRequest := &StepRequest{TraceID: req.TraceID, Workflow: req.Workflow, ExecutionID: req.ExecutionID, DevPod: req.DevPod, Pods: req.Pods, ManifestRef: req.ManifestRef, StepID: req.StepID, Agent: ref, OutputArtifact: chatID}
+	ctx = withCorrelation(ctx, stepRequest, ref, 1)
+	pods := req.Pods
+	if len(pods) == 0 {
+		ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
+	} else {
+		ctx = withDevPods(ctx, pods, ref, req.TraceID)
+	}
 	ctx = withSkills(ctx, req.Skills, req.SkillScriptTimeoutSeconds)
 	log := s.Logger.With("trace_id", req.TraceID, "step", req.StepID, "agent", ref, "chat", chatID, "created_by", req.CreatedBy)
 	started := time.Now()
@@ -325,7 +334,9 @@ func (s *Service) Chat(ctx context.Context, req *sessionChatRequest) (reply, cha
 		prompt += skillNote
 		history.Created = now
 		note := sessionNote(req.Session)
-		if strings.TrimSpace(req.DevPod) != "" {
+		if len(pods) > 0 {
+			note += devPodsNote(def.Commands, pods)
+		} else if strings.TrimSpace(req.DevPod) != "" {
 			note += devPodNote(def.Commands)
 		}
 		if addErr := history.add(map[string]string{"role": roleSystem, "content": prompt + note}); addErr != nil {
@@ -425,7 +436,7 @@ func (s *Service) chatTurn(ctx context.Context, ref string, def *Definition, his
 				Kind: kindToolCall, Name: tc.Function.Name, Turn: calls, Started: event.Started,
 				EstimatedInputTokens: &toolInputEstimate, EstimationMethod: estimationMethod,
 			}
-			text, toolFailed, err := s.runTurnTool(eventCtx, routes, tc)
+			text, toolFailed, err := s.runTurnTool(withModelTurn(eventCtx, calls), routes, tc)
 			if err != nil {
 				err = translateAgentTimeout(ctx, err)
 				finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))

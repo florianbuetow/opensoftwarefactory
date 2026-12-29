@@ -50,6 +50,11 @@ var supportedGitHubEventTypes = map[string]bool{
 }
 
 var supportedIntegrationEventTypes = map[string]map[string]bool{
+	"gitlab":    providerIntegrationEventTypes(),
+	"forgejo":   providerIntegrationEventTypes(),
+	"gitea":     providerIntegrationEventTypes(),
+	"bitbucket": providerIntegrationEventTypes(),
+	"azure":     providerIntegrationEventTypes(),
 	"linear": {
 		"issue.created":       true,
 		"issue.updated":       true,
@@ -94,6 +99,24 @@ var supportedIntegrationEventTypes = map[string]map[string]bool{
 		"chat.command": true,
 		"chat.mention": true,
 	},
+}
+
+func providerIntegrationEventTypes() map[string]bool {
+	return map[string]bool{
+		"push":                   true,
+		"change_request.opened":  true,
+		"change_request.updated": true,
+		"comment.created":        true,
+	}
+}
+
+func isGitProviderSource(source string) bool {
+	switch source {
+	case "gitlab", "forgejo", "gitea", "bitbucket", "azure":
+		return true
+	default:
+		return false
+	}
 }
 
 // GitHubIntakeFilter narrows a source:"github" intake binding to specific connected
@@ -342,13 +365,17 @@ func validateBinding(b *IntakeBinding) error {
 	default:
 		allowedEvents, ok := supportedIntegrationEventTypes[b.Source]
 		if !ok {
-			return errors.New(`source must be "factory", "github", "linear", "jira", "confluence", "slack", "telegram", "discord", or "twitch"`)
+			return errors.New(`source must be "factory", a supported Git provider, or a configured integration kind`)
 		}
 		if b.Integration == nil || len(b.Integration.Instances) == 0 || len(b.Integration.EventTypes) == 0 {
 			return errors.New("integration.instances and integration.event_types must be explicit non-empty filters")
 		}
 		for _, instanceID := range b.Integration.Instances {
-			if !integrationInstanceIDPat.MatchString(instanceID) {
+			valid := integrationInstanceIDPat.MatchString(instanceID)
+			if isGitProviderSource(b.Source) {
+				valid = repositoryNamePattern.MatchString(instanceID)
+			}
+			if !valid {
 				return fmt.Errorf("invalid integration instance %q", instanceID)
 			}
 		}

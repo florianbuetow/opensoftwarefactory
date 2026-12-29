@@ -5,8 +5,10 @@ with {"ok": true, "result": ...} or {"ok": false, "error": "<message for the age
 Standard library only. It holds no credential.
 """
 
+import contextvars
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -18,6 +20,15 @@ from typing import IO, cast
 from podhttp import JsonObject, RefusalError, required_env, required_int_env, serve, take_token, text_list
 
 WORKSPACE = os.path.realpath(required_env("DEVPOD_WORKSPACE"))
+_workspace: contextvars.ContextVar[str | None] = contextvars.ContextVar("devpod_workspace", default=None)
+
+
+def active_workspace() -> str:
+    """Return the request checkout root, or the configured legacy workspace."""
+    selected = _workspace.get()
+    return WORKSPACE if selected is None else selected
+
+
 OUTPUT_LIMIT = required_int_env("DEVPOD_OUTPUT_LIMIT")
 DEFAULT_TIMEOUT = required_int_env("DEVPOD_DEFAULT_TIMEOUT_SECONDS")
 MAX_TIMEOUT = required_int_env("DEVPOD_MAX_TIMEOUT_SECONDS")
@@ -37,13 +48,15 @@ def resolve(path: object, must_exist: bool) -> str:
         raise RefusalError("A path is required. Give a path relative to /workspace, for example src/panel.py.")
     if "\x00" in path:
         raise RefusalError("The path contains a character that is not allowed.")
-    joined = path if os.path.isabs(path) else os.path.join(WORKSPACE, path)
+    root = active_workspace()
+    joined = path if os.path.isabs(path) else os.path.join(root, path)
     if os.path.isabs(path) and path.startswith("/workspace") and WORKSPACE != "/workspace":
         joined = os.path.join(WORKSPACE, os.path.relpath(path, "/workspace"))
     real = os.path.realpath(joined)
-    if real != WORKSPACE and not real.startswith(WORKSPACE + os.sep):
-        raise RefusalError(f"The path {path} is outside /workspace. Only files inside /workspace can be used.")
-    relative = os.path.relpath(real, WORKSPACE)
+    if real != root and not real.startswith(root + os.sep):
+        scope = "/workspace" if root == WORKSPACE else "the selected checkout"
+        raise RefusalError(f"The path {path} is outside {scope}. Only its files can be used.")
+    relative = os.path.relpath(real, root)
     parts = [] if relative == "." else relative.split(os.sep)
     lexical = os.path.normpath(joined).split(os.sep)
     if ".git" in parts or ".git" in lexical:
@@ -55,7 +68,7 @@ def resolve(path: object, must_exist: bool) -> str:
 
 def display(real: str) -> str:
     """The path as the agent sees it: relative to the workspace, with `/`."""
-    relative = os.path.relpath(real, WORKSPACE)
+    relative = os.path.relpath(real, active_workspace())
     return relative.replace(os.sep, "/")
 
 
@@ -168,7 +181,7 @@ def write_file(args: JsonObject) -> JsonObject:
     """Write a whole file, creating it and its folders when needed."""
     real = resolve(text_arg(args, "path"), must_exist=False)
     content = text_arg(args, "content")
-    if real == WORKSPACE:
+    if real == active_workspace():
         raise RefusalError("The path must name a file inside /workspace.")
     created = not os.path.exists(real)
     parent = os.path.dirname(real)
@@ -218,11 +231,16 @@ def _ripgrep(pattern: str, real: str) -> bytes:
         "--regexp",
         pattern,
         "--",
-        os.path.relpath(real, WORKSPACE),
+        os.path.relpath(real, active_workspace()),
     ]
     try:
         process = subprocess.Popen(
-            command, cwd=WORKSPACE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+            command,
+            cwd=active_workspace(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
         )
     except FileNotFoundError as error:
         raise RefusalError("Search is not available in this pod: ripgrep (rg) is not installed.") from error
@@ -319,7 +337,7 @@ def run_command(args: JsonObject) -> JsonObject:
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(
             ["bash", "-lc", command],
-            cwd=WORKSPACE,
+            cwd=active_workspace(),
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=err,
@@ -423,7 +441,7 @@ def _skill_files(args: JsonObject, root: str) -> str:
     return script
 
 
-def _start_skill_script(root: str, script: str, arguments: list[str]) -> subprocess.Popen[bytes]:
+def _start_skill_script(root: str, script: str, arguments: list[str], cwd: str) -> subprocess.Popen[bytes]:
     """Start the script of a skill that was written below `root`."""
     executable = os.path.join(root, *script.split("/"))
     if not os.path.isfile(executable):
@@ -436,7 +454,7 @@ def _start_skill_script(root: str, script: str, arguments: list[str]) -> subproc
     try:
         return subprocess.Popen(
             [executable, *arguments],
-            cwd=WORKSPACE,
+            cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -448,6 +466,22 @@ def _start_skill_script(root: str, script: str, arguments: list[str]) -> subproc
         raise RefusalError(
             f"The skill script {script} could not be started: {reason}. Fix the script and save a new skill version."
         ) from error
+
+
+def checkout_workspace(args: JsonObject) -> str:
+    """Resolve a safe checkout alias to an existing directory below the workspace."""
+    try:
+        checkout = args["checkout"]
+    except KeyError:
+        checkout = "default"
+    if not isinstance(checkout, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", checkout):
+        raise RefusalError("checkout must be a safe logical name.")
+    cwd = WORKSPACE if checkout == "default" else os.path.realpath(os.path.join(WORKSPACE, checkout))
+    if cwd != WORKSPACE and not cwd.startswith(WORKSPACE + os.sep):
+        raise RefusalError("checkout escapes the workspace.")
+    if not os.path.isdir(cwd):
+        raise RefusalError(f"checkout {checkout!r} does not exist.")
+    return cwd
 
 
 def run_skill_script(args: JsonObject) -> JsonObject:
@@ -467,7 +501,7 @@ def run_skill_script(args: JsonObject) -> JsonObject:
         raise RefusalError("args must be a list of text arguments.")
 
     with tempfile.TemporaryDirectory(prefix="factory-skill-") as root:
-        process = _start_skill_script(root, _skill_files(args, root), arguments)
+        process = _start_skill_script(root, _skill_files(args, root), arguments, checkout_workspace(args))
         stdout = OutputWindow(max_bytes)
         stderr = OutputWindow(max_bytes)
         readers = [
@@ -520,7 +554,11 @@ def handle_op(body: JsonObject) -> JsonObject:
         raise RefusalError("Unknown op {!r}. The ops are: {}.".format(name, ", ".join(sorted(OPS))))
     if not isinstance(args, dict):
         raise RefusalError("args must be a JSON object.")
-    return {"ok": True, "result": OPS[name](cast(JsonObject, args))}
+    token = _workspace.set(checkout_workspace(cast(JsonObject, args)))
+    try:
+        return {"ok": True, "result": OPS[name](cast(JsonObject, args))}
+    finally:
+        _workspace.reset(token)
 
 
 def handle_skill_script(body: JsonObject) -> JsonObject:

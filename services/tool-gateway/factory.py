@@ -1,5 +1,7 @@
 """HTTP clients for the factory services that tools call."""
 
+import hashlib
+import json
 import os
 import re
 from collections.abc import Mapping
@@ -310,8 +312,19 @@ class Connectors:
             raise ValueError(
                 "this run has no dev pod, so the dev pod tools cannot be used: the workflow needs a devpod step before this step"
             )
+        forwarded = dict(args)
+        checkout = forwarded.pop("checkout", "")
+        logical_operation = forwarded.pop("operation", "")
+        forwarded.pop("pod_alias", None)
+        operation_bytes = json.dumps(
+            [run, agent, pod, tool, logical_operation, checkout, forwarded], sort_keys=True, separators=(",", ":")
+        ).encode()
+        operation = hashlib.sha256(operation_bytes).hexdigest()
         try:
-            response = self.client.post(f"/api/devpods/{quote(pod)}/tool", json={"tool": tool, "args": args, "agent": agent, "run": run})
+            response = self.client.post(
+                f"/api/devpods/{quote(pod)}/tool",
+                json={"tool": tool, "args": forwarded, "agent": agent, "run": run, "checkout": checkout, "operation_id": operation},
+            )
         except httpx.HTTPError as exc:
             raise RuntimeError(f"the connector service did not answer {tool}: {type(exc).__name__}") from exc
         if response.is_error:
@@ -323,10 +336,28 @@ class Connectors:
 
     def skill(self, pod: str, agent: str, run: str, version: str, skill: str, tool: str, args: dict[str, Any]) -> object:
         """Read or run a carried skill through the connector service."""
+        forwarded = dict(args)
+        checkout = forwarded.pop("checkout", "")
+        logical_operation = forwarded.pop("operation", "")
+        forwarded.pop("pod_alias", None)
+        payload: dict[str, Any] = {
+            "tool": tool,
+            "pod": pod,
+            "agent": agent,
+            "run": run,
+            "version": version,
+            "skill": skill,
+            "args": forwarded,
+        }
+        if tool == "run_skill_script":
+            operation_bytes = json.dumps(
+                [run, agent, pod, tool, skill, version, logical_operation, checkout, forwarded], sort_keys=True, separators=(",", ":")
+            ).encode()
+            payload.update({"checkout": checkout, "operation_id": hashlib.sha256(operation_bytes).hexdigest()})
         try:
             response = self.client.post(
                 "/api/skills/tool",
-                json={"tool": tool, "pod": pod, "agent": agent, "run": run, "version": version, "skill": skill, "args": args},
+                json=payload,
                 timeout=None,
             )
         except httpx.HTTPError as exc:

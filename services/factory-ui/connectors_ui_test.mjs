@@ -102,6 +102,35 @@ test("a saved repository sends the contract's fields, and the token only when on
   assert.equal(repositoryBody({ ...form, kind: "plain", url: "owner/repo" }).url, "owner/repo", "plain repositories are not rewritten");
 });
 
+test("provider repositories keep their exact installation and remote identity", () => {
+  const { repositories, repositoryBody, kindWord, formProblems } = logic();
+  const stored = repositories([{ name: "nested", kind: "gitlab", url: "https://gitlab.example/acme/platform/app.git", instance: "https://gitlab.example", namespace: "acme/platform", remote_id: "314", credential: "read" }])[0];
+  assert.deepEqual(plain(stored), {
+    name: "nested", kind: "gitlab", url: "https://gitlab.example/acme/platform/app.git", instance: "https://gitlab.example",
+    namespace: "acme/platform", remoteId: "314", defaultBranch: "main", setupCommand: "", timeoutSeconds: 0, timeoutMode: "", approvePublish: true, credential: "read",
+  });
+  assert.equal(kindWord("forgejo"), "Forgejo / Codeberg");
+  const form = { name: "nested", kind: "gitlab", url: stored.url, instance: stored.instance, namespace: stored.namespace, remoteId: stored.remoteId, defaultBranch: "main", setupCommand: "", timeoutMinutes: "", timeoutMode: "", approvePublish: true, credential: "read", token: "token" };
+  assert.deepEqual(plain(formProblems(form, null, [])), {});
+  assert.deepEqual(plain(repositoryBody(form)), {
+    kind: "gitlab", url: stored.url, instance: stored.instance, namespace: stored.namespace, remote_id: stored.remoteId,
+    default_branch: "main", setup_command: "", approve_publish: true, credential: "read", token: "token",
+  });
+  assert.deepEqual(plain(formProblems({ ...form, instance: "", namespace: "", remoteId: "" }, null, [])), {
+    instance: "Enter the provider installation URL.", namespace: "Enter the provider namespace or project.", remoteId: "Enter the provider repository ID.",
+  });
+});
+
+test("provider discovery keeps capabilities and never copies credentials", () => {
+  const { discoveredRepositories } = logic();
+  const list = discoveredRepositories({ repositories: [
+    { provider: "gitlab", instance: "https://gitlab.example", namespace: "zeta", remote_id: "2", url: "https://gitlab.example/zeta/app.git", default_branch: "main", name: "app", capabilities: { read: true, write: false }, token: "secret" },
+    { provider: "gitlab", instance: "https://gitlab.example", namespace: "alpha", remote_id: "1", url: "https://gitlab.example/alpha/app.git", default_branch: "trunk", name: "app", capabilities: { read: true, write: true, review: true } },
+  ] });
+  assert.deepEqual(plain(list.map((repo) => [repo.namespace, repo.remoteId, repo.defaultBranch, repo.capabilities.write])), [["alpha", "1", "trunk", true], ["zeta", "2", "main", false]]);
+  assert.equal(JSON.stringify(list).includes("secret"), false);
+});
+
 test("GitHub URLs accept complete and partial forms and derive a valid lowercase name", () => {
   const { normalizeGitHubURL, githubRepoName } = logic();
   assert.equal(normalizeGitHubURL("https://github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
@@ -177,7 +206,7 @@ const fire = async (node, type, ev = {}) => {
   await settle();
 };
 
-function pages({ repos = REPOS, pods = PODS, podConfig = { default_timeout_seconds: 1800, default_timeout_mode: "since_last_usage" }, files = {}, fail = {} } = {}) {
+function pages({ repos = REPOS, pods = PODS, discovered = [], podConfig = { default_timeout_seconds: 1800, default_timeout_mode: "since_last_usage" }, files = {}, fail = {} } = {}) {
   const ids = new Map();
   const byId = (id) => { if (!ids.has(id)) ids.set(id, new FakeNode("div")); return ids.get(id); };
   const calls = [], notices = [], questions = [], menus = [], dialogs = [];
@@ -204,6 +233,7 @@ function pages({ repos = REPOS, pods = PODS, podConfig = { default_timeout_secon
     if (method === "GET" && rest === "/git/repositories") return server.repos;
     if (method === "GET" && rest === "/devpods") return server.pods;
     if (method === "GET" && rest === "/devpods/config") return podConfig;
+    if (method === "POST" && /^\/git\/providers\/[^/]+\/discover$/.test(rest)) return { repositories: discovered };
     const repo = /^\/git\/repositories\/([^/]+)$/.exec(rest);
     if (repo && method === "PUT") {
       const { token, ...kept } = body; // never returned
@@ -383,7 +413,7 @@ test("a repository is added through the form; the token is sent once and never s
   await ui.context.$("connector-new-slot").children[0].onclick();
   assert.equal(ui.dialogs.at(-1).title, "New repository");
   assert.deepEqual(all(ui.dialogs.at(-1).body).filter((n) => n.tag === "label").map((n) => n.textContent),
-    ["Name", "Kind", "URL", "Default branch", "Setup command", "Timeout (minutes)", "Timeout mode", "Ask a person before publishing", "Access", "Token"]);
+    ["Name", "Kind", "URL", "Instance", "Namespace or project", "Repository ID", "Default branch", "Setup command", "Timeout (minutes)", "Timeout mode", "Ask a person before publishing", "Access", "Token"]);
   assert.equal(ui.field("Token").type, "password");
   assert.equal(ui.field("Token").disabled, true, "no credential, no token");
   assert.equal(ui.field("Timeout (minutes)").placeholder, "30", "the default");
@@ -423,6 +453,37 @@ test("a repository is added through the form; the token is sent once and never s
   await ui.save();
   assert.deepEqual(ui.writes().at(-1).body, { kind: "github", url: "https://github.com/acme/payments.git", default_branch: "trunk", setup_command: "", timeout_seconds: 2700, timeout_mode: "after_start", approve_publish: true, credential: "read-write" });
   assert.doesNotMatch(JSON.stringify(all(ui.main).map((n) => n.textContent)), /ghp_secret/);
+});
+
+test("provider discovery selects an exact remote without exposing the token", async () => {
+  const found = { provider: "gitlab", instance: "https://gitlab.example", namespace: "acme/platform", remote_id: "314", url: "https://gitlab.example/acme/platform/app.git", default_branch: "trunk", name: "app", capabilities: { read: true, write: true, review: true } };
+  const ui = pages({ discovered: [found] });
+  await ui.open();
+  await ui.context.$("connector-new-slot").children[0].onclick();
+  const parent = ui.dialogs.at(-1);
+  const control = (label) => {
+    const box = all(parent.body).find((node) => node.className.split(" ").includes("field") && node.children[0]?.textContent === label);
+    assert.ok(box, label); return box.querySelector("input, select");
+  };
+  control("Kind").value = "gitlab";
+  await fire(control("Kind"), "change");
+  control("Instance").value = found.instance;
+  control("Token").value = "discovery-secret";
+  const discover = find(parent.body, (node) => node.tag === "button" && node.textContent === "Discover repositories…");
+  await fire(discover, "click");
+  const selection = ui.dialogs.at(-1);
+  assert.equal(selection.title, "Select repository");
+  const permissions = find(selection.body, node => node.role === "status" || node.attrs.role === "status");
+  assert.match(permissions.textContent, /gitlab.example.*314.*trunk.*Read, Write, Review/);
+  assert.ok(!permissions.textContent.includes("discovery-secret"));
+  await fire(selection.footer[1], "click");
+  assert.equal(control("URL").value, found.url);
+  assert.equal(control("Namespace or project").value, found.namespace);
+  assert.equal(control("Repository ID").value, found.remote_id);
+  assert.equal(control("Default branch").value, "trunk");
+  assert.equal(control("Access").value, "read-write");
+  assert.deepEqual(ui.writes().at(-1), { method: "POST", path: "/api/connectors/git/providers/gitlab/discover", body: { instance: found.instance, token: "discovery-secret" } });
+  assert.equal(JSON.stringify(found).includes("discovery-secret"), false);
 });
 
 test("a refused save keeps the form open and names the reason", async () => {
@@ -615,7 +676,7 @@ test("a dev pod with a pinned source commit shows it in the pod view status line
   assert.match(ui.detail.textContent, /Commit 0123456/);
 });
 
-test("GitHub App connection callback and public GitHub import work through Connectors", async () => {
+test("Existing GitHub App installation and public GitHub import work through Connectors", async () => {
   const ui = pages({ repos: [] });
   ui.context.location.assign = (u) => { ui.context.location.assigned = u; };
   const origApi = ui.context.api;
@@ -624,7 +685,6 @@ test("GitHub App connection callback and public GitHub import work through Conne
   const wrapped = async (method, path, body) => {
     ghCalls.push({ method, path, body: body === undefined ? undefined : plain(body) });
     if (method === "GET" && path === "/api/connectors/git/github/status") return { configured: true, slug: "factory-bot" };
-    if (method === "POST" && path === "/api/connectors/git/github/app/start") return { url: "https://github.com/apps/factory-bot/installations/new?state=s1" };
     if (method === "GET" && path === "/api/connectors/git/github/installations/42/repositories") {
       return { installation_id: 42, account: "acme", repositories: [{ full_name: "acme/claims", default_branch: "main" }] };
     }
@@ -676,20 +736,29 @@ test("GitHub App connection callback and public GitHub import work through Conne
     runIndex: { records: new Map(), label: () => "", refresh: async () => {} },
   };
   vm.runInNewContext(source, ctx);
-  ctx.tabs.connectors.show("?github_installation_id=42");
+  ctx.tabs.connectors.show("");
   await settle();
-  assert.equal(ctx.location.hash, "#connectors");
+  await byId("connector-new-slot").children[0].onclick();
+  find(dialogs.at(-1).body, n => n.tag === "button" && n.textContent === "Connect GitHub App…").onclick();
+  const installation = find(dialogs.at(-1).body, n => n.id === "gh-installation");
+  const verify = dialogs.at(-1).footer[1];
+  for (const invalid of ["0", "-1", "42/other", "9007199254740992"]) {
+    installation.value = invalid;
+    installation.oninput();
+    assert.equal(verify.disabled, true);
+  }
+  installation.value = "42";
+  installation.oninput();
+  assert.equal(verify.disabled, false);
+  await verify.onclick();
+  await settle();
+  assert.equal(ctx.location.assigned, undefined);
   assert.equal(dialogs.at(-1).title, "Connect GitHub App (acme)");
   await dialogs.at(-1).footer[1].onclick();
   await settle();
   assert.equal(dialogs.at(-1).closed, true);
   assert.equal(notices.at(-1).text, "Connected");
   assert.equal(ui.server.repos[0].github_installation_id, 42);
-
-  // Error callback shows notice and clears hash.
-  ctx.tabs.connectors.show("?github_error=bad%20state");
-  await settle();
-  assert.deepEqual(notices.at(-1), { text: "bad state", kind: "error" });
 
   // App-backed repository preserves github_installation_id in repositoryBody and skips token check.
   const { repositories, repositoryBody, formProblems } = logic();

@@ -53,7 +53,7 @@ var agentRefPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(/[
 // depend on an interactive step, as on a gate: its output artifact is the
 // session file the person chose.
 func Validate(d *Definition) error {
-	return validate(d, nil)
+	return validate(d, nil, nil)
 }
 
 // ValidateWithLimits checks a definition against the service's complete operational settings.
@@ -65,10 +65,10 @@ func ValidateWithLimits(d *Definition, limits *OperationalLimits) error {
 	if err := limits.Validate(); err != nil {
 		return err
 	}
-	return validate(d, limits)
+	return validate(d, limits, nil)
 }
 
-func validate(d *Definition, limits *OperationalLimits) error {
+func validate(d *Definition, limits *OperationalLimits, inherited []WorkspacePod) error {
 	if !ValidWorkflowName(d.Name) {
 		return fmt.Errorf("workflow name %q must be letters, digits, and dashes, in up to three groups separated by /", d.Name)
 	}
@@ -226,34 +226,8 @@ func validate(d *Definition, limits *OperationalLimits) error {
 			return err
 		}
 	}
-	// A workflow has at most one dev pod. The steps that depend on the devpod step work in it.
-	pod := ""
-	for i := range d.Steps {
-		s := &d.Steps[i]
-		if s.Service != DevPodService {
-			continue
-		}
-		if pod != "" {
-			return fmt.Errorf("workflow %q: steps %q and %q are both devpod steps; a workflow has only one", d.Name, pod, s.ID)
-		}
-		pod = s.ID
-	}
-	inPod := map[string]bool{}
-	if pod != "" {
-		inPod = dependents(d, pod)
-		// A step after a merge or batch runs once per message, which would create the pod again.
-		for i := range d.Steps {
-			other := &d.Steps[i]
-			if other.IsNode() && dependents(d, other.ID)[pod] {
-				return fmt.Errorf("workflow %q: devpod step %q cannot come after the %s step %q", d.Name, pod, other.Service, other.ID)
-			}
-		}
-	}
-	for i := range d.Steps {
-		s := &d.Steps[i]
-		if (s.Service == DevPodStopService || s.Service == CommandService) && !inPod[s.ID] {
-			return fmt.Errorf("workflow %q: %s step %q must depend on the devpod step of the workflow, directly or through other steps", d.Name, s.Service, s.ID)
-		}
+	if _, err := workspaceBindings(d, inherited, nil); err != nil {
+		return err
 	}
 	for i := range d.Steps {
 		s := &d.Steps[i]
@@ -406,8 +380,10 @@ func ValidateDevPodOverride(def *Definition, ov *DevPodOverride) error {
 	var devpod *Step
 	for i := range def.Steps {
 		if def.Steps[i].Service == DevPodService {
+			if devpod != nil || len(def.Steps[i].Checkouts) > 0 {
+				return fmt.Errorf("workflow %q requires keyed source_overrides", def.Name)
+			}
 			devpod = &def.Steps[i]
-			break
 		}
 	}
 	if devpod == nil {
@@ -701,6 +677,9 @@ func ValidateSet(definitions []Definition) error {
 			if final := FinalSteps(&nested); len(final) != 1 {
 				return fmt.Errorf("workflow %q runs inside workflow %q (step %q) and needs exactly one final step, but has %d (%s)",
 					nested.Name, d.Name, ref[0], len(final), strings.Join(final, ", "))
+			}
+			if err := validateChildBindings(d, &nested, ref); err != nil {
+				return err
 			}
 			if err := visit(&nested); err != nil {
 				return err

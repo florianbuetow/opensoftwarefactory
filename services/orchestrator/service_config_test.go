@@ -32,7 +32,7 @@ func TestLoadServiceConfig(t *testing.T) {
 	if settings.Pipeline.DefaultCapacity != 16 || settings.Pipeline.DefaultInputTimeout != 300 || settings.Pipeline.DefaultCommandTimeout != 10*time.Minute || settings.Pipeline.MaxCommandTimeout != 10*time.Minute || settings.Pipeline.MaxGroupLabel != 80 {
 		t.Fatalf("pipeline execution settings = %+v", settings.Pipeline)
 	}
-	if settings.Pipeline.DefaultStepTimeout != 10*time.Minute || settings.Pipeline.ActivityTimeout != time.Minute || settings.Pipeline.ActivityMaxAttempts != 3 || settings.Pipeline.ActivityTimeoutBuffer != time.Minute || settings.Pipeline.HeartbeatTimeout != 30*time.Second || settings.Pipeline.TeamTurnMaxAttempts != 1 {
+	if settings.Pipeline.DefaultStepTimeout != 10*time.Minute || settings.Pipeline.ActivityTimeout != time.Minute || settings.Pipeline.ActivityMaxAttempts != 3 || settings.Pipeline.ActivityTimeoutBuffer != time.Minute || settings.Pipeline.HeartbeatTimeout != 2*time.Minute || settings.Pipeline.TeamTurnMaxAttempts != 1 {
 		t.Fatalf("pipeline activity settings = %+v", settings.Pipeline)
 	}
 	if settings.Recalculation.BatchSize != 100 || settings.Recalculation.BatchTimeout != time.Minute || settings.Recalculation.RetryInitialInterval != time.Second || settings.Recalculation.RetryMaxInterval != time.Minute || settings.Recalculation.RetrySleep != 5*time.Second {

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "name": "test/pod-peer-a",
+  "description": "Verify the random web marker, persist its receipt, and reply once.",
+  "unpack_inputs": true,
+  "models": [
+    "test-default"
+  ],
+  "effort": "none",
+  "tools": [
+    "devpod/read_file",
+    "devpod/write_file",
+    "factory/send_message"
+  ],
+  "max_turns": 16,
+  "timeout_seconds": 600,
+  "temperature": 0,
+  "output_contract": {
+    "format": "json",
+    "mappings": [
+      {
+        "path": "/nonce",
+        "type": "string",
+        "name": "nonce"
+      },
+      {
+        "path": "/evidence",
+        "type": "string",
+        "name": "evidence"
+      }
+    ]
+  }
+}

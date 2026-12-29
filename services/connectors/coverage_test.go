@@ -775,20 +775,10 @@ func TestGitHubAppAndSyncErrorBranches(t *testing.T) {
 	if rec := doReq(t, vh, http.MethodGet, "/api/git/github/installations/1/repositories", ""); rec.Code != 422 {
 		t.Fatalf("install repos without app=%d", rec.Code)
 	}
-	if rec := doReq(t, vh, http.MethodPost, "/api/git/github/app/start", ""); rec.Code != 422 {
-		t.Fatalf("app start without app=%d", rec.Code)
-	}
 	vs.cfg.defaultTimeoutSeconds = 900
 	vs.cfg.defaultTimeoutMode = timeoutModeSinceLastUsage
 	if vs.effectiveTimeoutSeconds(&devPod{}) != 900 || vs.effectiveTimeoutMode(&devPod{}) != timeoutModeSinceLastUsage {
 		t.Fatal("default devpod timeout mismatch")
-	}
-	// Additional GitHub webhook signature & rate-limit helpers.
-	if newGitHubApp := (&githubApp{webhookSecret: "sec"}); !newGitHubApp.verifyWebhookSignature([]byte("hi"), "") && newGitHubApp.verifyWebhookSignature([]byte("hi"), "sha256=deadbeef") {
-		t.Fatal("invalid sig should fail")
-	}
-	if rec := doReq(t, vh, http.MethodPost, "/api/github/webhook", "{}"); rec.Code != 403 {
-		t.Fatalf("webhook without app=%d", rec.Code)
 	}
 	if err := validateSkillFile("scripts/ok.sh"); err != nil {
 		t.Fatalf("valid skill file rejected: %v", err)

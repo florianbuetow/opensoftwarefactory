@@ -84,6 +84,7 @@ type Activities struct {
 
 // FinishRunRequest names the metadata of a run and how the run ended.
 type FinishRunRequest struct {
+	Workspaces       string `json:"workspaces,omitempty"`
 	TraceID          string `json:"trace_id"`
 	Metadata         string `json:"metadata"`
 	Status           string `json:"status"`
@@ -110,6 +111,11 @@ func (a *Activities) FinishRun(ctx context.Context, req *FinishRunRequest) error
 	}
 	if _, done := fields["finished"]; done {
 		return nil
+	}
+	if req.Workspaces != "" {
+		if fields["workspaces"], err = json.Marshal(req.Workspaces); err != nil {
+			return err
+		}
 	}
 	finishedAt := time.Now().UTC().Format(time.RFC3339)
 	if fields["finished"], err = json.Marshal(finishedAt); err != nil {

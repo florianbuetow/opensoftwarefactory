@@ -25,7 +25,7 @@ else:
 # passes for them is replaced.
 
 
-def list_files(pod: str, agent: str, run: str, path: str = ".") -> JsonObject:
+def list_files(pod: str, agent: str, run: str, path: str = ".", pod_alias: str = "", checkout: str = "", operation: str = "") -> JsonObject:
     """List the files and folders in one folder of the repository you work on.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -36,10 +36,20 @@ def list_files(pod: str, agent: str, run: str, path: str = ".") -> JsonObject:
     "truncated"}. Fails with a message if the folder does not exist.
     Example: list_files(path="src").
     """
-    return _devpod_object(pod, agent, run, "list_files", {"path": path or "."})
+    return _devpod_object(pod, agent, run, "list_files", _target({"path": path or "."}, pod_alias, checkout, operation))
 
 
-def read_file(pod: str, agent: str, run: str, path: str, start_line: int = 0, end_line: int = 0) -> str:
+def read_file(
+    pod: str,
+    agent: str,
+    run: str,
+    path: str,
+    start_line: int = 0,
+    end_line: int = 0,
+    pod_alias: str = "",
+    checkout: str = "",
+    operation: str = "",
+) -> str:
     """Return the text of a file of the repository you work on.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -57,7 +67,7 @@ def read_file(pod: str, agent: str, run: str, path: str, start_line: int = 0, en
         args["start_line"] = start_line
     if end_line:
         args["end_line"] = end_line
-    result = _devpod(pod, agent, run, "read_file", args)
+    result = _devpod(pod, agent, run, "read_file", _target(args, pod_alias, checkout, operation))
     if not isinstance(result, dict):
         return str(result)
     answer = cast(dict[str, Any], result)
@@ -72,7 +82,16 @@ def read_file(pod: str, agent: str, run: str, path: str, start_line: int = 0, en
     return content
 
 
-def write_file(pod: str, agent: str, run: str, path: str, content: str) -> JsonObject:
+def write_file(
+    pod: str,
+    agent: str,
+    run: str,
+    path: str,
+    content: str,
+    pod_alias: str = "",
+    checkout: str = "",
+    operation: str = "",
+) -> JsonObject:
     r"""Write a whole file in the repository you work on, creating it or replacing its content.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -86,10 +105,12 @@ def write_file(pod: str, agent: str, run: str, path: str, content: str) -> JsonO
     another way.
     Example: write_file(path="notes/plan.md", content="# Plan\\n").
     """
-    return _devpod_object(pod, agent, run, "write_file", {"path": path, "content": content})
+    return _devpod_object(pod, agent, run, "write_file", _target({"path": path, "content": content}, pod_alias, checkout, operation))
 
 
-def edit_file(pod: str, agent: str, run: str, path: str, old_text: str, new_text: str) -> JsonObject:
+def edit_file(
+    pod: str, agent: str, run: str, path: str, old_text: str, new_text: str, pod_alias: str = "", checkout: str = "", operation: str = ""
+) -> JsonObject:
     """Replace one piece of text in a file of the repository you work on.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -104,10 +125,21 @@ def edit_file(pod: str, agent: str, run: str, path: str, old_text: str, new_text
     message says why and what to do instead.
     Example: edit_file(path="src/panel.py", old_text="total = 0", new_text="total = 1").
     """
-    return _devpod_object(pod, agent, run, "edit_file", {"path": path, "old_text": old_text, "new_text": new_text})
+    return _devpod_object(
+        pod, agent, run, "edit_file", _target({"path": path, "old_text": old_text, "new_text": new_text}, pod_alias, checkout, operation)
+    )
 
 
-def search(pod: str, agent: str, run: str, pattern: str, path: str = "") -> JsonObject:
+def search(
+    pod: str,
+    agent: str,
+    run: str,
+    pattern: str,
+    path: str = "",
+    pod_alias: str = "",
+    checkout: str = "",
+    operation: str = "",
+) -> JsonObject:
     """Search the files of the repository you work on for a regular expression.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -122,10 +154,12 @@ def search(pod: str, agent: str, run: str, pattern: str, path: str = "") -> Json
     args: dict[str, Any] = {"pattern": pattern}
     if path:
         args["path"] = path
-    return _devpod_object(pod, agent, run, "search", args)
+    return _devpod_object(pod, agent, run, "search", _target(args, pod_alias, checkout, operation))
 
 
-def run_command(pod: str, agent: str, run: str, command: str, timeout_seconds: int = 0) -> JsonObject:
+def run_command(
+    pod: str, agent: str, run: str, command: str, timeout_seconds: int = 0, pod_alias: str = "", checkout: str = "", operation: str = ""
+) -> JsonObject:
     """Run one shell command in the root of the repository you work on.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -144,10 +178,10 @@ def run_command(pod: str, agent: str, run: str, command: str, timeout_seconds: i
     args: dict[str, Any] = {"command": command}
     if timeout_seconds:
         args["timeout_seconds"] = timeout_seconds
-    return _devpod_object(pod, agent, run, "run_command", args)
+    return _devpod_object(pod, agent, run, "run_command", _target(args, pod_alias, checkout, operation))
 
 
-def report_blocked(pod: str, agent: str, run: str, reason: str) -> str:
+def report_blocked(pod: str, agent: str, run: str, reason: str, pod_alias: str = "", checkout: str = "", operation: str = "") -> str:
     """Say that you cannot finish the work, and end it as blocked.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -159,10 +193,10 @@ def report_blocked(pod: str, agent: str, run: str, reason: str) -> str:
     After this call your work ends; do not call any more tools.
     Example: report_blocked(reason="The test service is down, so the checks cannot run.").
     """
-    return _devpod_text(_devpod(pod, agent, run, "report_blocked", {"reason": reason}))
+    return _devpod_text(_devpod(pod, agent, run, "report_blocked", _target({"reason": reason}, pod_alias, checkout, operation)))
 
 
-def push_branch(pod: str, agent: str, run: str) -> str:
+def push_branch(pod: str, agent: str, run: str, pod_alias: str = "", checkout: str = "", operation: str = "") -> str:
     """Publish your commits: push the work branch to the Git host of the repository.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -175,10 +209,19 @@ def push_branch(pod: str, agent: str, run: str) -> str:
     when the repository cannot be written to.
     Example: push_branch().
     """
-    return _devpod_text(_devpod(pod, agent, run, "push_branch", {}))
+    return _devpod_text(_devpod(pod, agent, run, "push_branch", _target({}, pod_alias, checkout, operation)))
 
 
-def create_pull_request(pod: str, agent: str, run: str, title: str, body: str) -> str:
+def create_pull_request(
+    pod: str,
+    agent: str,
+    run: str,
+    title: str,
+    body: str,
+    pod_alias: str = "",
+    checkout: str = "",
+    operation: str = "",
+) -> str:
     """Create the pull request that offers your commits on the work branch for review.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -193,10 +236,27 @@ def create_pull_request(pod: str, agent: str, run: str, title: str, body: str) -
     Example: create_pull_request(title="Show the payment date",
     body="Adds the payment date to the panel. Checked with ./verify.sh.").
     """
-    return _devpod_text(_devpod(pod, agent, run, "create_pull_request", {"title": title, "body": body}))
+    return _devpod_text(
+        _devpod(
+            pod,
+            agent,
+            run,
+            "create_pull_request",
+            _target({"title": title, "body": body}, pod_alias, checkout, operation),
+        )
+    )
 
 
-def update_pull_request(pod: str, agent: str, run: str, title: str = "", body: str = "") -> str:
+def update_pull_request(
+    pod: str,
+    agent: str,
+    run: str,
+    title: str = "",
+    body: str = "",
+    pod_alias: str = "",
+    checkout: str = "",
+    operation: str = "",
+) -> str:
     """Change the title or the description of the pull request of your work.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -210,10 +270,10 @@ def update_pull_request(pod: str, agent: str, run: str, title: str = "", body: s
         args["title"] = title
     if body:
         args["body"] = body
-    return _devpod_text(_devpod(pod, agent, run, "update_pull_request", args))
+    return _devpod_text(_devpod(pod, agent, run, "update_pull_request", _target(args, pod_alias, checkout, operation)))
 
 
-def get_pull_request(pod: str, agent: str, run: str) -> str:
+def get_pull_request(pod: str, agent: str, run: str, pod_alias: str = "", checkout: str = "", operation: str = "") -> str:
     """Return the pull request of your work: title, description, branches and comments.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -221,10 +281,10 @@ def get_pull_request(pod: str, agent: str, run: str) -> str:
     pull request yet.
     Example: get_pull_request().
     """
-    return _devpod_text(_devpod(pod, agent, run, "get_pull_request", {}))
+    return _devpod_text(_devpod(pod, agent, run, "get_pull_request", _target({}, pod_alias, checkout, operation)))
 
 
-def comment_on_pull_request(pod: str, agent: str, run: str, body: str) -> str:
+def comment_on_pull_request(pod: str, agent: str, run: str, body: str, pod_alias: str = "", checkout: str = "", operation: str = "") -> str:
     """Add a comment to the pull request of your work.
 
     pod, agent and run are filled in by the system; do not pass them.
@@ -233,7 +293,14 @@ def comment_on_pull_request(pod: str, agent: str, run: str, body: str) -> str:
     request yet.
     Example: comment_on_pull_request(body="All checks pass.").
     """
-    return _devpod_text(_devpod(pod, agent, run, "comment_on_pull_request", {"body": body}))
+    return _devpod_text(_devpod(pod, agent, run, "comment_on_pull_request", _target({"body": body}, pod_alias, checkout, operation)))
+
+
+def _target(args: dict[str, Any], pod_alias: str, checkout: str, operation: str) -> dict[str, Any]:
+    """Carry the logical selectors the assignment boundary verified to connectors."""
+    if not pod_alias and not checkout and not operation:
+        return args
+    return {**args, "pod_alias": pod_alias, "checkout": checkout, "operation": operation}
 
 
 def _devpod(pod: str, agent: str, run: str, tool: str, args: dict[str, Any]) -> object:

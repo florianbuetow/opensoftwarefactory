@@ -223,3 +223,12 @@ func TestSkillAndToolArgsRejectWrongTypes(t *testing.T) {
 		t.Fatalf("non-string tool path: ok=%v msg=%q", ok, msg)
 	}
 }
+
+func TestRepositoryFreeSkillUsesDefaultWorkspace(t *testing.T) {
+	for _, alias := range []string{"", "default"} {
+		selected, err := selectPodCheckout(&devPod{ID: "test-empty"}, alias)
+		if err != nil || selected.Checkout != checkoutDefault {
+			t.Fatalf("repository-free alias %q: checkout %q, err %v", alias, selected.Checkout, err)
+		}
+	}
+}

@@ -352,12 +352,16 @@ type TeamRejection struct {
 
 // TeamInput starts the team loop of one team step.
 type TeamInput struct {
-	TraceID  string `json:"trace_id"`
-	Workflow string `json:"workflow"`
-	Inputs   []Item `json:"inputs"`
-	Prefix   string `json:"prefix"`
-	Artifact string `json:"artifact"`
-	Team     string `json:"team"`
+	Sources     []RecordedSource `json:"sources,omitempty"`
+	Inherited   []WorkspacePod   `json:"inherited,omitempty"`
+	TaskRef     string           `json:"task_ref,omitempty"`
+	ExecutionID string           `json:"execution_id,omitempty"`
+	TraceID     string           `json:"trace_id"`
+	Workflow    string           `json:"workflow"`
+	Inputs      []Item           `json:"inputs"`
+	Prefix      string           `json:"prefix"`
+	Artifact    string           `json:"artifact"`
+	Team        string           `json:"team"`
 	// Run changes whenever the team step runs again, so OpenTeam can tell that from a retry.
 	Run       string         `json:"run,omitempty"`
 	Rejection *TeamRejection `json:"rejection,omitempty"`
@@ -365,7 +369,9 @@ type TeamInput struct {
 	DevPod               *DevPod           `json:"dev_pod,omitempty"`
 	Intake               *IntakeInput      `json:"intake,omitempty"`
 	Step                 Step              `json:"step"`
+	Generation           int               `json:"generation,omitempty"`
 	Depth                int               `json:"depth,omitempty"`
+	Scoped               bool              `json:"scoped,omitempty"`
 	ResolveAgentSettings bool              `json:"resolve_agent_settings,omitempty"`
 	Limits               OperationalLimits `json:"limits,omitempty"`
 }
@@ -373,6 +379,10 @@ type TeamInput struct {
 // TeamTurnRequest is the input of the agent service's TeamTurn activity. DevPod is the ID of
 // the run's dev pod, empty when the run has none.
 type TeamTurnRequest struct {
+	Pods        []WorkspacePod `json:"pods,omitempty"`
+	ManifestRef string         `json:"manifest_ref,omitempty"`
+	ExecutionID string         `json:"execution_id,omitempty"`
+
 	Skills                    map[string]string    `json:"skills,omitempty"`
 	TraceID                   string               `json:"trace_id"`
 	Workflow                  string               `json:"workflow"`
@@ -393,7 +403,9 @@ type TeamTurnRequest struct {
 // turnOutcome is what the team loop reads from a finished turn: the reason when the member
 // ended its work with report_blocked.
 type turnOutcome struct {
-	Blocked string `json:"blocked,omitempty"`
+	WorkspaceRef string `json:"workspace_ref,omitempty"`
+	Blocked      string `json:"blocked,omitempty"`
+	Warning      string `json:"warning,omitempty"`
 }
 
 // TeamPath names the blob prefix of a team step: "teams/", the run prefix without its
@@ -526,6 +538,10 @@ func dependents(d *Definition, step string) map[string]bool {
 // Name is the workflow reference, such as build@v2. Inputs is what its steps without
 // dependencies receive.
 type nestedRun struct {
+	Sources   []RecordedSource `json:"sources,omitempty"`
+	Inherited []WorkspacePod   `json:"inherited,omitempty"`
+	TaskRef   string           `json:"task_ref,omitempty"`
+
 	TraceID    string
 	Name       string
 	Prefix     string
@@ -536,6 +552,7 @@ type nestedRun struct {
 	Intake               *IntakeInput
 	Inputs               []Item
 	Depth                int
+	Scoped               bool `json:"scoped,omitempty"`
 	ResolveAgentSettings bool
 	Limits               OperationalLimits
 }
@@ -544,9 +561,10 @@ type nestedRun struct {
 // items of its single final step, which are the output of the nesting step. Blocked holds
 // the reason when an agent of the nested run ended its work with report_blocked.
 type NestedResult struct {
-	Artifacts map[string]string `json:"artifacts"`
-	Blocked   string            `json:"blocked,omitempty"`
-	Output    []Item            `json:"output"`
+	WorkspaceRef string            `json:"workspace_ref,omitempty"`
+	Artifacts    map[string]string `json:"artifacts"`
+	Blocked      string            `json:"blocked,omitempty"`
+	Output       []Item            `json:"output"`
 }
 
 // startNested resolves the referenced workflow version against the stored configuration and
@@ -571,6 +589,10 @@ func startNested(ctx, ownCtx workflow.Context, run *nestedRun) workflow.Future {
 			setter.Set(nil, err)
 			return
 		}
+		if _, err := workspaceBindings(&resolved.Definition, run.Inherited, nil); err != nil {
+			setter.Set(nil, err)
+			return
+		}
 		childCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 			WorkflowID: run.WorkflowID,
 			TaskQueue:  TaskQueue,
@@ -580,13 +602,13 @@ func startNested(ctx, ownCtx workflow.Context, run *nestedRun) workflow.Future {
 		})
 		var child Result
 		if err := workflow.ExecuteChildWorkflow(childCtx, WorkflowName, Input{
-			TraceID:              run.TraceID,
-			Definition:           resolved.Definition,
-			Inputs:               run.Inputs,
-			Prefix:               run.Prefix,
-			Depth:                run.Depth,
-			Run:                  run.Run,
-			DevPod:               run.DevPod,
+			TraceID:    run.TraceID,
+			Definition: resolved.Definition,
+			Inputs:     run.Inputs,
+			Prefix:     run.Prefix,
+			Depth:      run.Depth,
+			Run:        run.Run,
+			DevPod:     run.DevPod, Inherited: run.Inherited, TaskRef: run.TaskRef, Sources: run.Sources, Scoped: run.Scoped,
 			Intake:               run.Intake,
 			ResolveAgentSettings: run.ResolveAgentSettings,
 			Limits:               run.Limits,
@@ -604,7 +626,7 @@ func startNested(ctx, ownCtx workflow.Context, run *nestedRun) workflow.Future {
 			))
 			return
 		}
-		setter.Set(NestedResult{Artifacts: child.Artifacts, Output: child.Final}, nil)
+		setter.Set(NestedResult{WorkspaceRef: child.WorkspaceRef, Artifacts: child.Artifacts, Output: child.Final}, nil)
 	})
 	return future
 }
@@ -746,14 +768,33 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 			schedulePing(m.Name, settings)
 		}
 	}
+	var workspaceRefs []string
 	runs := map[string]int{}
 	turns := 0
 	nudges := 0
 	var failure error
 	blocked := ""
+	lastWarning := ""
 	pod := ""
 	if in.DevPod != nil {
 		pod = in.DevPod.ID
+	}
+	grants := map[string][]WorkspacePod{}
+	refs := map[string]string{}
+	if in.Scoped {
+		for _, m := range in.Step.TeamMembers() {
+			if m.Kind != AgentMember {
+				continue
+			}
+			settings := agentSettings[m.Ref]
+			grants[m.Name] = in.memberPods(m.Name, CanMutate(settings.Tools, settings.Skills))
+			ref := fmt.Sprintf("%s.workspace-%d-%s", in.Artifact, in.Generation, m.Name)
+			refs[m.Name] = ref
+			manifest := WorkspaceManifest{SchemaVersion: 1, Creator: "orchestrator", TraceID: in.TraceID, Execution: in.ExecutionID, Step: in.Step.ID, Member: m.Name, Generation: in.Generation, Pods: grants[m.Name]}
+			if err := recordScope(ownCtx, ref, &manifest, in.TaskRef, in.Inputs); err != nil {
+				return StepResult{}, err
+			}
+		}
 	}
 	for {
 		if forceShutdown {
@@ -772,6 +813,8 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 				var out StepResult
 				write := WriteTeamOutputRequest{TraceID: in.TraceID, Step: in.Step.ID, Team: in.Team, Artifact: in.Artifact, Cooperative: coopShutdown}
 				err := workflow.ExecuteActivity(ownCtx, WriteTeamOutputActivity, write).Get(ctx, &out)
+				sort.Strings(workspaceRefs)
+				out.WorkspaceRefs = workspaceRefs
 				return out, err
 			}
 		case coopShutdown:
@@ -800,7 +843,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.TeamTurnMaxAttempts},
 					})
 					turn := startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
-						TraceID: in.TraceID, Workflow: in.Workflow, StepID: in.Step.ID, Team: in.Team, Member: lead, Agent: member.Ref,
+						TraceID: in.TraceID, Workflow: in.Workflow, StepID: in.Step.ID, Team: in.Team, Member: lead, Agent: member.Ref, Pods: grants[lead], ManifestRef: refs[lead], ExecutionID: in.ExecutionID,
 						Skills: settings.Skills, DevPod: pod, TimeoutSeconds: reqTimeout,
 						SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 						PullEnabled:               settings.HasPullMessages(),
@@ -821,6 +864,8 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					var out StepResult
 					write := WriteTeamOutputRequest{TraceID: in.TraceID, Step: in.Step.ID, Team: in.Team, Artifact: in.Artifact, Cooperative: true}
 					err := workflow.ExecuteActivity(ownCtx, WriteTeamOutputActivity, write).Get(ctx, &out)
+					sort.Strings(workspaceRefs)
+					out.WorkspaceRefs = workspaceRefs
 					return out, err
 				}
 			}
@@ -892,7 +937,7 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 						RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.TeamTurnMaxAttempts},
 					})
 					turn = startAgentTurn(ctx, ownCtx, memberCtx, &PrepareTeamTurnRequest{
-						TraceID: in.TraceID, Workflow: in.Workflow, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref,
+						TraceID: in.TraceID, Workflow: in.Workflow, StepID: in.Step.ID, Team: in.Team, Member: name, Agent: member.Ref, Pods: grants[name], ManifestRef: refs[name], ExecutionID: in.ExecutionID,
 						Skills: settings.Skills, DevPod: pod, TimeoutSeconds: reqTimeout,
 						SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 						PullEnabled:               settings.HasPullMessages(),
@@ -908,6 +953,12 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					}
 					if out.Blocked != "" && blocked == "" {
 						blocked = out.Blocked
+					}
+					if out.Warning != "" {
+						lastWarning = fmt.Sprintf("member %q (%s): %s", name, member.Ref, out.Warning)
+					}
+					if out.WorkspaceRef != "" {
+						workspaceRefs = append(workspaceRefs, out.WorkspaceRef)
 					}
 					if member.Kind == AgentMember && !coopShutdown {
 						settings := agentSettings[member.Ref]
@@ -931,10 +982,14 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 					continue
 				}
 				cancelAllPings()
-				return StepResult{}, temporal.NewNonRetryableApplicationError(fmt.Sprintf(
-					"team %q stalled: no member has unread messages and the lead agent %q has not finished the team",
-					in.Step.ID, lead,
-				), "TeamStalled", nil)
+				msg := fmt.Sprintf(
+					"team %q stalled: no member has unread messages and the lead agent %q has not finished the team after %d nudges",
+					in.Step.ID, lead, nudges,
+				)
+				if lastWarning != "" {
+					msg += fmt.Sprintf("; last turn warning: %s", lastWarning)
+				}
+				return StepResult{}, temporal.NewNonRetryableApplicationError(msg, "TeamStalled", nil)
 			}
 		}
 		selector.Select(ctx)
@@ -996,10 +1051,10 @@ func startMemberRun(ctx, ownCtx workflow.Context, in *TeamInput, member TeamMemb
 		var nested NestedResult
 		if err := startNested(ctx, ownCtx, &nestedRun{
 			TraceID: in.TraceID, Name: member.Ref, Prefix: prefix, Depth: in.Depth + 1,
-			Inputs:               []Item{{Source: InputSource, Artifact: task.Artifact, Round: 1}},
-			WorkflowID:           fmt.Sprintf("%s/%s.r%d.%d", workflow.GetInfo(ctx).WorkflowExecution.ID, member.Name, round, n),
-			Run:                  fmt.Sprintf("%s/r%d.%d", in.Run, round, n),
-			DevPod:               in.DevPod,
+			Inputs:     []Item{{Source: InputSource, Artifact: task.Artifact, Round: 1}},
+			WorkflowID: fmt.Sprintf("%s/%s.r%d.%d", workflow.GetInfo(ctx).WorkflowExecution.ID, member.Name, round, n),
+			Run:        fmt.Sprintf("%s/r%d.%d", in.Run, round, n),
+			DevPod:     in.DevPod, Inherited: in.memberPods(member.Name, true), TaskRef: in.TaskRef, Sources: in.Sources, Scoped: in.Scoped,
 			Intake:               in.Intake,
 			ResolveAgentSettings: in.ResolveAgentSettings,
 			Limits:               in.Limits,
@@ -1018,7 +1073,7 @@ func startMemberRun(ctx, ownCtx workflow.Context, in *TeamInput, member TeamMemb
 		for _, item := range nested.Output {
 			reply.Artifacts = append(reply.Artifacts, item.Artifact)
 		}
-		setter.Set(turnOutcome{}, workflow.ExecuteActivity(ownCtx, PostTeamMessageActivity, reply).Get(ctx, nil))
+		setter.Set(turnOutcome{WorkspaceRef: nested.WorkspaceRef}, workflow.ExecuteActivity(ownCtx, PostTeamMessageActivity, reply).Get(ctx, nil))
 	})
 	return future
 }
@@ -1284,6 +1339,8 @@ func (a *Activities) TeamState(ctx context.Context, req TeamStateRequest) (TeamS
 // PrepareTeamTurnRequest constructs the prompt inputs for one agent member turn.
 type PrepareTeamTurnRequest struct {
 	Skills                    map[string]string `json:"skills,omitempty"`
+	ManifestRef               string            `json:"manifest_ref,omitempty"`
+	ExecutionID               string            `json:"execution_id,omitempty"`
 	TraceID                   string            `json:"trace_id"`
 	Workflow                  string            `json:"workflow"`
 	StepID                    string            `json:"step_id"`
@@ -1293,6 +1350,7 @@ type PrepareTeamTurnRequest struct {
 	DevPod                    string            `json:"dev_pod,omitempty"`
 	Ping                      string            `json:"ping,omitempty"`
 	ShutdownMarker            string            `json:"shutdown_marker,omitempty"`
+	Pods                      []WorkspacePod    `json:"pods,omitempty"`
 	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
 	PullEnabled               bool              `json:"pull_enabled,omitempty"`
@@ -1317,7 +1375,7 @@ func (a *Activities) PrepareTeamTurn(ctx context.Context, req *PrepareTeamTurnRe
 	}
 	turnReq := TeamTurnRequest{
 		TraceID: req.TraceID, Workflow: req.Workflow, StepID: req.StepID, Team: req.Team, Member: req.Member, Agent: req.Agent,
-		Skills: req.Skills, DevPod: req.DevPod, TimeoutSeconds: req.TimeoutSeconds,
+		Skills: req.Skills, DevPod: req.DevPod, Pods: req.Pods, ManifestRef: req.ManifestRef, ExecutionID: req.ExecutionID, TimeoutSeconds: req.TimeoutSeconds,
 		SkillScriptTimeoutSeconds: req.SkillScriptTimeoutSeconds,
 		PullEnabled:               req.PullEnabled,
 		Ping:                      req.Ping,
@@ -1604,4 +1662,14 @@ func titleCase(id string) string {
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+func (in *TeamInput) memberPods(name string, write bool) []WorkspacePod {
+	ids := in.Step.MemberPods[name]
+	if in.Step.MemberPods == nil {
+		for _, p := range in.Inherited {
+			ids = append(ids, p.Alias)
+		}
+	}
+	return scopedPods(in.Inherited, ids, write)
 }

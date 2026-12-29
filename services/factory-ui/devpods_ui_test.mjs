@@ -145,9 +145,9 @@ test("what the orchestrator would refuse about the dev pod steps shows as proble
   assert.deepEqual(of({ ...pod, timeout_seconds: -60 }), ["Timeout must be a whole number of 1 or more minutes"]);
   assert.deepEqual(of({ ...pod, timeout_mode: "bogus" }), ["Timeout mode must be after_start or since_last_usage, not bogus"]);
   assert.deepEqual(of({ ...pod, timeout_seconds: 2700, timeout_mode: "after_start" }), []);
-  // A second dev pod step, named as the page names steps.
+  // Independent dev pod steps are valid and use their step IDs as aliases.
   const second = { id: "pod-2", service: "devpod", repository: "r", source_branch: "main", work_branch: "agent/x" };
-  assert.deepEqual(of(second, { steps: [...w.steps, second] }), ["A workflow has only one dev pod step, and POD is another"]);
+  assert.deepEqual(of(second, { steps: [...w.steps, second] }), []);
   // A dev pod after a merge or batch would be created once per message.
   const after = { steps: [{ id: "a", service: "agent" }, { id: "collect", service: "merge", depends_on: ["a"] }, { ...pod, depends_on: ["collect"] }] };
   assert.deepEqual(of(after.steps[2], after), ["A dev pod cannot come after the merge step COLLECT"]);
@@ -156,6 +156,65 @@ test("what the orchestrator would refuse about the dev pod steps shows as proble
   // No new sentence ends in ": <text>", which the panel would read as a step ID.
   for (const problem of [...of(w.steps[4]), ...of(second, { steps: [...w.steps, second] }), ...of(rules)]) assert.doesNotMatch(problem, /: /);
   assert.match(workflows, /L\.stepProblems\(w, s, titleCase\)/);
+});
+
+test("workspace selectors preserve omitted and empty while rejecting ambiguous, unknown and stopped aliases", () => {
+  const { stepProblems, podCandidates } = editor();
+  const web = { id: "web", service: "devpod" }, api = { id: "api", service: "devpod" };
+  const inspect = { id: "inspect", service: "agent", depends_on: ["web", "api"] };
+  const flow = { steps: [web, api, inspect] };
+  assert.deepEqual(plain(podCandidates(flow, inspect).map((entry) => entry.alias)), ["web", "api"]);
+  assert.deepEqual(plain(stepProblems(flow, inspect)), ["Pods must select the upstream dev pods when more than one is available"]);
+  assert.deepEqual(plain(stepProblems(flow, { ...inspect, pods: [] })), [], "explicit empty means no workspace access");
+  assert.deepEqual(plain(stepProblems(flow, { ...inspect, pods: ["api", "web"] })), [], "declared order is preserved");
+  assert.deepEqual(plain(stepProblems(flow, { ...inspect, pods: ["web", "web", "other"] })), [
+    "Pods lists web twice", "Pods names other, which is not an upstream dev pod",
+  ]);
+  const stop = { id: "stop", service: "devpod-stop", pod_alias: "api", depends_on: ["api"] };
+  const after = { ...inspect, depends_on: ["web", "stop"], pods: ["api"] };
+  const stopped = { steps: [web, api, stop, after] };
+  assert.deepEqual(plain(stepProblems(stopped, after)), ["Pods names api, which has already stopped"]);
+});
+
+test("teams, commands and shared checkouts validate exact targets", () => {
+  const { stepProblems } = editor();
+  const web = { id: "web", service: "devpod", checkouts: [
+    { alias: "ui", repository: "site", source_branch: "main", work_branch: "agent/ui" },
+    { alias: "lib", repository: "lib", source_branch: "main", read_only: true },
+  ] };
+  const api = { id: "api", service: "devpod" };
+  const command = { id: "build", service: "command", command: "./build.sh", depends_on: ["web", "api"] };
+  const flow = { steps: [web, api, command] };
+  assert.deepEqual(plain(stepProblems(flow, command)), ["Pod alias is required when more than one dev pod is available"]);
+  assert.deepEqual(plain(stepProblems(flow, { ...command, pod_alias: "web" })), ["Checkout is required when the selected dev pod has multiple checkouts"]);
+  assert.deepEqual(plain(stepProblems(flow, { ...command, pod_alias: "web", checkout: "ui" })), []);
+  assert.deepEqual(plain(stepProblems(flow, { ...command, pod_alias: "web", checkout: "other" })), ["Checkout other is not in dev pod web"]);
+  assert.deepEqual(plain(stepProblems({ steps: [web] }, web)), []);
+  const mixed = { ...web, repository: "site", source_branch: "main", work_branch: "agent/x" };
+  assert.deepEqual(plain(stepProblems({ steps: [mixed] }, mixed)), ["A dev pod uses either one repository or a checkouts list, not both"]);
+  const team = { id: "crew", service: "team", agent: "test/lead@v1", agents: ["test/reader@v1"], depends_on: ["web", "api"], pods: ["web", "api"] };
+  const teamFlow = { steps: [web, api, team] };
+  assert.deepEqual(plain(stepProblems(teamFlow, team)), ["A multi-pod team needs a pod selection for every member"]);
+  assert.deepEqual(plain(stepProblems(teamFlow, { ...team, member_pods: { lead: ["web", "api"], reader: ["api"] } })), []);
+  assert.deepEqual(plain(stepProblems(teamFlow, { ...team, member_pods: { lead: ["web"], stranger: ["api"] } })), [
+    "Member reader needs a pod selection", "Pod selections name stranger, who is not a member",
+  ]);
+});
+
+test("workspace bindings survive workflow serialization without changing the prior version", () => {
+  const { storable } = editor();
+  const old = { name: "test/subsets", version: 1, versions: [1], created: "now", created_by: "test", steps: [
+    { id: "web", service: "devpod", checkouts: [{ alias: "ui", repository: "site", source_branch: "main", work_branch: "agent/ui" }] },
+    { id: "api", service: "devpod" },
+    { id: "crew", service: "team", agent: "test/lead@v1", agents: ["test/reader@v1"], depends_on: ["web", "api"], pods: ["web", "api"], member_pods: { lead: ["web", "api"], reader: ["api"] } },
+  ] };
+  const before = structuredClone(old);
+  const sent = plain(storable(structuredClone(old)));
+  assert.deepEqual(sent.steps[2].pods, ["web", "api"]);
+  assert.deepEqual(sent.steps[2].member_pods, { lead: ["web", "api"], reader: ["api"] });
+  assert.deepEqual(sent.steps[0].checkouts.map((checkout) => checkout.alias), ["ui"]);
+  assert.equal("version" in sent, false);
+  assert.deepEqual(old, before, "serializing the next version does not rewrite the stored one");
 });
 
 // ---- Editor: a gate's back edge ----
@@ -505,7 +564,7 @@ test("a publish decision is read in one place and is never a step of the run", a
   assert.equal(publish({ step: "review" }), null, "an ordinary gate");
   assert.equal(publish(undefined), null);
   assert.match(decisions, /const publish = DecisionsLogic\.publish\(c\.kind === "pending" \? c\.d : c\.rec\);/);
-  assert.match(decisions, /h\("p", \{ className: "decision-where" \}, \[publish\.repository, publish\.branch\]\.filter\(Boolean\)\.join\(" · "\)\),/);
+  assert.match(decisions, /h\("p", \{ className: "decision-where" \}, \[publish\.podAlias, publish\.checkout, publish\.repository, publish\.branch, publish\.revision\]\.filter\(Boolean\)\.join\(" · "\)\),/);
   // Its record, runs/<run>/<step>.publish-<n>, belongs to the step that asked.
   const helpers = {};
   vm.runInNewContext(`${app.slice(app.indexOf("const PUBLISH_PART ="), app.indexOf("// runExtras is the one place"))}\nglobalThis.out = publishStep;`, helpers);

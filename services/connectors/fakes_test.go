@@ -54,13 +54,13 @@ var testConnectorRuntime = connectorRuntimeConfig{
 		SearchMaxMatches: 100, ListMaxEntries: 1000, ReadLimit: 100000,
 		MatchTextLimit: 500, SearchTimeoutSeconds: 30,
 	},
-	GitHubPollIntervalSeconds: 60, GitHubAPITimeoutSeconds: 30, GitHubTokenRefreshSkewSeconds: 300,
-	GitHubSyncLookbackSeconds: 300, GitHubIntentTTLSeconds: 600, GitHubMentionHandle: "@factory",
-	GitHubMaxActiveIntents: 1000, GitHubMaxUploadPackProbeBytes: 262144, GitHubMaxMCPBodyBytes: 8388608,
+	GitHubSyncLookbackSeconds: 300, GitHubMentionHandle: "@factory",
+	GitHubMaxUploadPackProbeBytes: 262144, GitHubMaxMCPBodyBytes: 8388608,
+	GitHubMaxBranchResponseBytes: 1 << 20,
+	GitHubPollIntervalSeconds:    60, GitHubAPITimeoutSeconds: 30, GitHubTokenRefreshSkewSeconds: 300,
 	GitHubJWTClockSkewSeconds: 60, GitHubJWTTTLSeconds: 540, GitHubTokenDefaultTTLSeconds: 3600,
 	GitHubEventDedupeWindowSecs: 86400, GitHubRateLimitDefaultWaitSec: 60,
 	GitHubMaxAPIResponseBytes: 8 << 20, GitHubMaxRepoMetadataBytes: 4 << 20,
-	GitHubMaxBranchResponseBytes: 1 << 20, GitHubMaxWebhookBodyBytes: 4 << 20,
 	GitHubMaxMCPErrorBytes: 1 << 20,
 }
 
@@ -105,20 +105,17 @@ func testServiceConfig() config {
 		githubAPITimeout:              time.Duration(testConnectorRuntime.GitHubAPITimeoutSeconds) * time.Second,
 		githubTokenRefreshSkew:        time.Duration(testConnectorRuntime.GitHubTokenRefreshSkewSeconds) * time.Second,
 		githubSyncLookback:            time.Duration(testConnectorRuntime.GitHubSyncLookbackSeconds) * time.Second,
-		githubIntentTTL:               time.Duration(testConnectorRuntime.GitHubIntentTTLSeconds) * time.Second,
 		githubJWTClockSkew:            time.Duration(testConnectorRuntime.GitHubJWTClockSkewSeconds) * time.Second,
 		githubJWTTTL:                  time.Duration(testConnectorRuntime.GitHubJWTTTLSeconds) * time.Second,
 		githubTokenDefaultTTL:         time.Duration(testConnectorRuntime.GitHubTokenDefaultTTLSeconds) * time.Second,
 		githubEventDedupeWindow:       time.Duration(testConnectorRuntime.GitHubEventDedupeWindowSecs) * time.Second,
 		githubRateLimitDefaultWait:    time.Duration(testConnectorRuntime.GitHubRateLimitDefaultWaitSec) * time.Second,
 		githubMentionHandle:           testConnectorRuntime.GitHubMentionHandle,
-		githubMaxActiveIntents:        testConnectorRuntime.GitHubMaxActiveIntents,
 		githubMaxUploadPackProbeBytes: testConnectorRuntime.GitHubMaxUploadPackProbeBytes,
 		githubMaxMCPBodyBytes:         testConnectorRuntime.GitHubMaxMCPBodyBytes,
 		githubMaxAPIResponseBytes:     testConnectorRuntime.GitHubMaxAPIResponseBytes,
 		githubMaxRepoMetadataBytes:    testConnectorRuntime.GitHubMaxRepoMetadataBytes,
 		githubMaxBranchResponseBytes:  testConnectorRuntime.GitHubMaxBranchResponseBytes,
-		githubMaxWebhookBodyBytes:     testConnectorRuntime.GitHubMaxWebhookBodyBytes,
 		githubMaxMCPErrorBytes:        testConnectorRuntime.GitHubMaxMCPErrorBytes,
 	}
 }
@@ -132,13 +129,15 @@ const (
 // fakeKube is a Kubernetes API server that knows pods, secrets and network policies of one
 // namespace. A created pod runs at once and has an address.
 type fakeKube struct {
-	t        *testing.T
-	pods     map[string]map[string]any
-	secrets  map[string]map[string]any
-	policies map[string]map[string]any
-	srv      *httptest.Server
-	denied   []string // requests outside the namespace or without the token
-	mu       sync.Mutex
+	t              *testing.T
+	pods           map[string]map[string]any
+	secrets        map[string]map[string]any
+	policies       map[string]map[string]any
+	srv            *httptest.Server
+	failCreateKind string
+	failDeleteKind string
+	denied         []string
+	mu             sync.Mutex
 }
 
 func newFakeKube(t *testing.T) *fakeKube {
@@ -176,6 +175,10 @@ func (k *fakeKube) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodPost && name == "":
+		if kind == k.failCreateKind {
+			http.Error(w, "injected "+kind+" create failure", http.StatusInternalServerError)
+			return
+		}
 		metadata, _ := body["metadata"].(map[string]any)
 		created, named := metadata["name"].(string)
 		if !named {
@@ -220,6 +223,10 @@ func (k *fakeKube) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(object)
 	case r.Method == http.MethodDelete && name != "":
+		if kind == k.failDeleteKind {
+			http.Error(w, "injected "+kind+" delete failure", http.StatusInternalServerError)
+			return
+		}
 		if _, exists := store[name]; !exists {
 			missing()
 			return
@@ -272,17 +279,23 @@ func (k *fakeKube) tokens(key string) map[string]bool {
 
 // fakePod plays both servers of every dev pod: the tool server and git-helper.
 type fakePod struct {
-	t         *testing.T
-	kube      *fakeKube
-	bodies    map[string]map[string]any
-	exitCodes map[string]int // exit code per command
-	srv       *httptest.Server
-	calls     []string         // every call, in order
-	ops       []map[string]any // the arguments of every tool server operation
-	commits   []commit
-	mu        sync.Mutex
-	failClone bool
-	failPush  bool
+	pushCommit       string
+	cloneStarted     chan struct{}
+	kube             *fakeKube
+	bodies           map[string]map[string]any
+	exitCodes        map[string]int
+	srv              *httptest.Server
+	cloneRelease     <-chan struct{}
+	t                *testing.T
+	ops              []map[string]any
+	commits          []commit
+	calls            []string
+	mu               sync.Mutex
+	failClone        bool
+	failPush         bool
+	losePushResponse bool
+	failHealth       bool
+	failProtect      bool
 }
 
 func newFakePod(t *testing.T, kube *fakeKube) *fakePod {
@@ -304,6 +317,11 @@ func (p *fakePod) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	if r.URL.Path == "/healthz" {
+		if p.failHealth {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			answer(map[string]bool{"ok": false})
+			return
+		}
 		answer(map[string]bool{"ok": true})
 		return
 	}
@@ -351,14 +369,33 @@ func (p *fakePod) serve(w http.ResponseWriter, r *http.Request) {
 			answer(map[string]any{"ok": true, "result": "done"})
 		}
 	case "/clone":
-		p.calls = append(p.calls, "clone")
+		cloneCall := "clone"
+		if checkout, _ := body["checkout"].(string); checkout != "" {
+			cloneCall += ":" + checkout
+		}
+		p.calls = append(p.calls, cloneCall)
+		if p.cloneStarted != nil {
+			close(p.cloneStarted)
+			p.cloneStarted = nil
+		}
+		if p.cloneRelease != nil {
+			<-p.cloneRelease
+		}
 		if p.failClone {
 			answer(map[string]any{"ok": false, "output": "fatal: repository not found"})
 			return
 		}
 		answer(map[string]any{"ok": true, "start_commit": fakeStartCommit, "output": "Cloning into '/workspace'..."})
 	case "/protect":
-		p.calls = append(p.calls, "protect")
+		protectCall := "protect"
+		if checkout, _ := body["checkout"].(string); checkout != "" {
+			protectCall += ":" + checkout
+		}
+		p.calls = append(p.calls, protectCall)
+		if p.failProtect {
+			answer(map[string]any{"ok": false, "error": "injected protection failure"})
+			return
+		}
 		answer(map[string]any{"ok": true})
 	case "/push":
 		p.calls = append(p.calls, "push:"+fmt.Sprint(body["branch"]))
@@ -366,7 +403,17 @@ func (p *fakePod) serve(w http.ResponseWriter, r *http.Request) {
 			answer(map[string]any{"ok": false, "output": "remote: Permission denied"})
 			return
 		}
-		answer(map[string]any{"ok": true, "output": "To http://git-host:8080/claims-build.git\n * [new branch]"})
+		commit := ""
+		if len(p.commits) > 0 {
+			commit = p.commits[len(p.commits)-1].Hash
+		}
+		if p.pushCommit != "" {
+			commit = p.pushCommit
+		}
+		if p.losePushResponse {
+			panic(http.ErrAbortHandler)
+		}
+		answer(map[string]any{"ok": true, "output": "To http://git-host:8080/claims-build.git\n * [new branch]", "commit": commit})
 	case "/patch":
 		p.calls = append(p.calls, "patch:"+fmt.Sprint(body["base"]))
 		patch := ""
@@ -412,9 +459,11 @@ func (p *fakePod) count(prefix string) int {
 
 // fakeBlobs is the blob store: objects by ID, and a listing of a folder's own objects.
 type fakeBlobs struct {
-	objects map[string][]byte
-	srv     *httptest.Server
-	mu      sync.Mutex
+	objects      map[string][]byte
+	srv          *httptest.Server
+	mu           sync.Mutex
+	podPuts      int
+	failPodPutAt int
 }
 
 func newFakeBlobs(t *testing.T) *fakeBlobs {
@@ -439,6 +488,17 @@ func newFakeBlobs(t *testing.T) *fakeBlobs {
 		id := strings.TrimPrefix(r.URL.Path, "/blobs/")
 		switch r.Method {
 		case http.MethodPut:
+			if _, exists := b.objects[id]; exists && r.Header.Get("If-None-Match") == "*" {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			if strings.HasPrefix(id, podPrefix+"/") {
+				b.podPuts++
+				if b.failPodPutAt > 0 && b.podPuts == b.failPodPutAt {
+					http.Error(w, "injected pod persistence failure", 500)
+					return
+				}
+			}
 			data, _ := io.ReadAll(r.Body)
 			b.objects[id] = data
 			w.WriteHeader(204)

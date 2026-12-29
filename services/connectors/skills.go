@@ -23,13 +23,15 @@ var (
 )
 
 type skillToolInput struct {
-	Args    map[string]json.RawMessage `json:"args"`
-	Tool    string                     `json:"tool"`
-	Agent   string                     `json:"agent"`
-	Run     string                     `json:"run"`
-	Pod     string                     `json:"pod"`
-	Skill   string                     `json:"skill"`
-	Version string                     `json:"version"`
+	Args      map[string]json.RawMessage `json:"args"`
+	Tool      string                     `json:"tool"`
+	Agent     string                     `json:"agent"`
+	Run       string                     `json:"run"`
+	Pod       string                     `json:"pod"`
+	Skill     string                     `json:"skill"`
+	Version   string                     `json:"version"`
+	Operation string                     `json:"operation_id,omitempty"`
+	Checkout  string                     `json:"checkout,omitempty"`
 }
 
 type skillScriptResult struct {
@@ -102,11 +104,32 @@ func (s *service) runSkillScript(ctx context.Context, in *skillToolInput) (any, 
 	if p.State != stateReady {
 		return nil, errors.New("refused: the dev pod is still being created. Try again in a moment")
 	}
-	if in.Run == "" || !contains(p.Users, in.Run) {
+	if in.Run == "" || !contains(s.heldBy(&p), in.Run) {
 		return nil, fmt.Errorf("refused: run %q does not use this dev pod, so it may not run a skill script in it. A run can only work in the dev pod its own workflow created", in.Run)
 	}
-	if err := validateSkillNameVersion(in.Skill, in.Version); err != nil {
+	selected, err := selectPodCheckout(&p, in.Checkout)
+	if err != nil {
 		return nil, err
+	}
+	p = selected
+	operation := strings.TrimSpace(in.Operation)
+	reconcile := operation != ""
+	if operation == "" {
+		operation = in.Run + ":" + in.Agent + ":skill:" + in.Skill + "@" + in.Version
+	}
+	if reconcile {
+		if receipt, found, receiptErr := s.mutationReceipt(in.Pod, operation); receiptErr != nil {
+			return nil, receiptErr
+		} else if found {
+			return receipt, nil
+		}
+	}
+	if mutationErr := s.beginMutation(ctx, in.Pod, operation); mutationErr != nil {
+		return nil, mutationErr
+	}
+	defer s.endMutation(ctx, in.Pod, operation)
+	if validationErr := validateSkillNameVersion(in.Skill, in.Version); validationErr != nil {
+		return nil, validationErr
 	}
 	script, err := rawText(in.Args, "script")
 	if err != nil {
@@ -150,7 +173,7 @@ func (s *service) runSkillScript(ctx context.Context, in *skillToolInput) (any, 
 	defer s.active(ctx, in.Pod)
 	raw, err := s.opWithin(ctx, in.Pod, toolRunSkillScript, map[string]any{
 		"files": files, "script": script, "args": arguments, "timeout_seconds": timeout,
-		"max_lines": s.cfg.skillOutputLines, "max_bytes": s.cfg.skillOutputBytes,
+		"max_lines": s.cfg.skillOutputLines, "max_bytes": s.cfg.skillOutputBytes, "checkout": p.Checkout,
 	}, (time.Duration(timeout)+30)*time.Second)
 	if err != nil {
 		return nil, err
@@ -166,6 +189,11 @@ func (s *service) runSkillScript(ctx context.Context, in *skillToolInput) (any, 
 	out := map[string]any{"exit_code": result.ExitCode, "stdout": result.Stdout, "stderr": result.Stderr}
 	if warning := skillOutputWarning(result, &s.cfg); warning != "" {
 		out["warning"] = warning
+	}
+	if reconcile {
+		if err := s.recordMutationReceipt(ctx, in.Pod, operation, out); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

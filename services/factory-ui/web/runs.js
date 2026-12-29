@@ -239,6 +239,10 @@ const RunsLogic = (() => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const word = (value) => (typeof value === "string" ? value : "");
     if (service === "devpod") {
+      if (raw.checkouts?.length) return {
+        lines: raw.checkouts.map(c => [c.alias, c.path, c.provider, c.instance, c.remote_id, c.repository, c.source_branch, c.source_commit, c.work_branch, c.read_only ? "Read only" : "Writable"].filter(Boolean).join(" · ")),
+        command: "", output: "",
+      };
       const where = [word(raw.repository), word(raw.work_branch)].filter(Boolean).join(" · ") || "No repository";
       const commit = word(raw.start_commit) || word(raw.source_commit);
       const from = [word(raw.source_branch) ? `From ${raw.source_branch}` : "", commit ? `at ${commit.slice(0, 8)}` : ""].filter(Boolean).join(" ");
@@ -463,12 +467,16 @@ const RunsLogic = (() => {
     if (!workflow) { setStatus("Not started: the run names no workflow", "error"); return; }
     rerunning.add(run.trace_id);
     try {
-      const next = await api("POST", rerunUrl(run, opts), undefined, creatorHeaders());
+      const next = opts.mode
+        ? await api("POST", `/api/orchestrator/runs/${encodeURIComponent(run.trace_id)}/${opts.mode}`, opts.body, creatorHeaders())
+        : await api("POST", rerunUrl(run, opts), undefined, creatorHeaders());
       setSaveState("Started");
       runIndex.refresh().catch(() => {});
       location.hash = `#runs/${encodeURIComponent(next.trace_id)}`;
-    } catch (error) { setStatus(`Not started: ${error.message}`, "error"); }
-    finally { rerunning.delete(run.trace_id); }
+    } catch (error) {
+      if (opts.mode) throw error;
+      setStatus(`Not started: ${error.message}`, "error");
+    } finally { rerunning.delete(run.trace_id); }
   }
 
   // rerunMany starts each run again, like Re-run, and stays on the list: "Started 3 runs".
@@ -478,7 +486,7 @@ const RunsLogic = (() => {
       if (!run.workflow || rerunning.has(run.trace_id)) continue;
       rerunning.add(run.trace_id);
       try {
-        await api("POST", rerunUrl(run), undefined, creatorHeaders());
+        await api("POST", `/api/orchestrator/runs/${encodeURIComponent(run.trace_id)}/rerun`, {}, creatorHeaders());
         started++;
       } catch (error) { setStatus(`Not started: ${titleCase(run.workflow)}: ${error.message}`, "error"); }
       finally { rerunning.delete(run.trace_id); }
@@ -518,6 +526,11 @@ const RunsLogic = (() => {
   // runSource reads the recorded repository, source branch, and resolved commit hash of a run.
   async function runSource(run) {
     const st = runIndex.statuses.get(run.trace_id) || await runIndex.status(run.trace_id).catch(() => null);
+    const metadata = await runMetadata(run.trace_id, st || {});
+    if (metadata?.workspaces) {
+      const manifest = JSON.parse((await loadBlob(metadata.workspaces)).text);
+      return { sources: workspaceSources(manifest), repository: "", sourceBranch: "", sourceCommit: "" };
+    }
     const pod = st?.devPod || null;
     const ov = run?.["dev_pod_override"] || null;
     return {
@@ -533,10 +546,10 @@ const RunsLogic = (() => {
     const isBacktest = mode === "backtest";
     const [defs, reposRes, recorded] = await Promise.all([
       definitions(),
-      api("GET", "/api/connectors/repositories").catch(() => ({ repositories: [] })),
+      api("GET", "/api/connectors/git/repositories").catch(() => ({ repositories: [] })),
       runSource(run),
     ]);
-    const repoNames = (reposRes?.repositories || []).map((x) => x.name).filter(Boolean);
+    const repoNames = (Array.isArray(reposRes) ? reposRes : reposRes?.repositories || []).map((x) => x.name).filter(Boolean);
     const wfNames = [...new Set(defs.map((w) => w.name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     if (run.workflow && !wfNames.includes(run.workflow)) wfNames.unshift(run.workflow);
 
@@ -559,13 +572,15 @@ const RunsLogic = (() => {
       h("div", { className: "field" }, h("label", { htmlFor: branchInput.id }, "Source branch"), branchInput),
       h("div", { className: "field" }, h("label", { htmlFor: commitInput.id }, "Source commit"), commitInput),
     );
+    const workspace = recorded.sources && workspaceEditor(recorded.sources, isBacktest, repoNames);
     const submit = h("button", { type: "button", className: "primary" }, isBacktest ? "Backtest" : "Re-run");
     const cancel = h("button", { type: "button" }, "Cancel");
 
     const wfEntry = () => defs.find((w) => w.name === st.workflow);
     const devpodStep = () => {
       const entry = wfEntry();
-      return (entry?.steps || []).find((s) => s.service === "devpod") || null;
+      const pods = (entry?.steps || []).filter(s => s.service === "devpod");
+      return pods.length === 1 && !pods[0].checkouts ? pods[0] : null;
     };
 
     const renderWorkflows = () => {
@@ -593,7 +608,8 @@ const RunsLogic = (() => {
     const update = () => {
       const pod = devpodStep();
       const showSource = !!pod || !!(recorded.repository || recorded.sourceBranch || recorded.sourceCommit);
-      sourceBox.hidden = !showSource;
+      sourceBox.hidden = !!workspace || !showSource;
+      workspace?.setRemap(st.workflow !== run.workflow || st.version !== runVersion(run));
       let why = "";
       if (!st.workflow) why = "Needs a workflow";
       else if (!isBacktest && pod) {
@@ -645,7 +661,7 @@ const RunsLogic = (() => {
       body: h("div", { className: "rerun-dialog" },
         h("div", { className: "field" }, h("label", { htmlFor: wfSelect.id }, "Workflow"), wfSelect),
         h("div", { className: "field" }, h("label", { htmlFor: verSelect.id }, "Version"), verSelect),
-        sourceBox,
+        sourceBox, ...(workspace?.elements || []),
       ),
       footer: [cancel, submit],
     });
@@ -655,15 +671,22 @@ const RunsLogic = (() => {
       st.busy = true;
       update();
       const pod = devpodStep();
-      const opts = { workflow: st.workflow, version: st.version };
-      if (pod) {
-        if (st.repository.trim()) opts.repository = st.repository.trim();
-        if (st.sourceBranch.trim()) opts.sourceBranch = st.sourceBranch.trim();
-        if (st.sourceCommit.trim()) opts.sourceCommit = st.sourceCommit.trim();
-      }
+      const body = { workflow_name: st.workflow, workflow_version: st.version };
       try {
-        await rerun(run, opts);
+        if (workspace) {
+          const mapping = workspace.mapping();
+          if (mapping.length) body.source_mapping = mapping;
+          if (!isBacktest) body.source_overrides = workspace.changes();
+        }
+        else if (!isBacktest && pod) {
+          body.repository = st.repository.trim();
+          body.source_branch = st.sourceBranch.trim();
+          body.commit = st.sourceCommit.trim();
+        }
+        await rerun(run, { workflow: st.workflow, mode, body });
         dialog.close();
+      } catch (error) {
+        setStatus(error.message, "error");
       } finally {
         st.busy = false;
         update();

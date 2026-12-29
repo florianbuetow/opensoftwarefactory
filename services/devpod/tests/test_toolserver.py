@@ -68,6 +68,17 @@ class WorkspaceCase(unittest.TestCase):
 
 
 class PathTest(WorkspaceCase):
+    def test_selected_checkout_refuses_symlink_into_sibling(self):
+        os.makedirs(os.path.join(self.root, "web"))
+        os.makedirs(os.path.join(self.root, "api"))
+        self.put("api/secret.txt", "secret")
+        os.symlink(os.path.join(self.root, "api", "secret.txt"), os.path.join(self.root, "web", "sibling.txt"))
+        self.refused(
+            toolserver.handle_op,
+            {"op": "read_file", "args": {"checkout": "web", "path": "sibling.txt"}},
+            "outside the selected checkout",
+        )
+
     def test_parent_folder_is_refused(self):
         self.refused(toolserver.read_file, {"path": "../secret.txt"}, "outside /workspace")
         self.refused(toolserver.write_file, {"path": "src/../../x", "content": "x"}, "outside /workspace")

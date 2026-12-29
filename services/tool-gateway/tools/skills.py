@@ -29,7 +29,17 @@ def read_skill(pod: str, agent: str, run: str, version: str, skill: str, file: s
 
 
 def run_skill_script(
-    pod: str, agent: str, run: str, version: str, skill: str, script: str, args: list[str] | None = None, timeout_seconds: int = 0
+    pod: str,
+    agent: str,
+    run: str,
+    version: str,
+    skill: str,
+    script: str,
+    args: list[str] | None = None,
+    timeout_seconds: int = 0,
+    pod_alias: str = "",
+    checkout: str = "",
+    operation: str = "",
 ) -> JsonObject:
     """Run one script from a skill carried by this agent in the run's dev pod.
 
@@ -41,5 +51,7 @@ def run_skill_script(
     """
     resolved_args = args if args is not None else []
     payload = {"script": script, "args": resolved_args, "timeout_seconds": timeout_seconds}
+    if pod_alias or checkout or operation:
+        payload.update({"pod_alias": pod_alias, "checkout": checkout, "operation": operation})
     # The connector service answers run_skill_script with a JSON object.
     return cast(JsonObject, connectors.skill(pod, agent, run, version, skill, "run_skill_script", payload))

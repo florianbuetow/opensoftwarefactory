@@ -427,7 +427,7 @@ _restart-shared-runtime approval:
 
 # Prepare durable event storage and install generated local credentials.
 _event-storage:
-    docker exec {{cluster}}-control-plane install -d -o 1000 -g 1000 /var/lib/opensoftwarefactory/jetstream /var/lib/opensoftwarefactory/evaluation /var/lib/opensoftwarefactory/sqldb
+    docker exec {{cluster}}-control-plane install -d -o 1000 -g 1000 /var/lib/opensoftwarefactory/jetstream /var/lib/opensoftwarefactory/evaluation /var/lib/opensoftwarefactory/sqldb /var/lib/opensoftwarefactory/git-host
     kubectl --context {{context}} apply -f infra/kubernetes/overlays/local/factory/namespace.yaml
     kubectl --context {{context}} apply -f scratch/measurements/jetstream/secret.json
 
@@ -572,6 +572,11 @@ _verify-blobstore:
         sleep 0.25
     done
     curl -fsS http://127.0.0.1:18085/healthz >/dev/null
+
+# Load the workspace image for new dev pods without restarting Git hosting or existing pods.
+_update-devpod:
+    docker build --tag opensoftwarefactory-devpod:local services/devpod
+    kind load docker-image opensoftwarefactory-devpod:local --name {{cluster}}
 
 # Build and deploy only connectors with its generated configuration.
 _update-connectors:
@@ -1196,7 +1201,7 @@ test:
     node --check scripts/mem.js
     node --check scripts/mem.test.js
     for script in services/factory-ui/web/*.js; do node --check "$script"; done
-    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/log-collector.test.js scripts/mem.test.js
+    node --test --test-reporter=dot scripts/auxiliary-targets.test.js scripts/scripts.test.js scripts/e2e-multi-devpods.test.js scripts/e2e-pod-targets.test.js scripts/e2e-ui.test.js scripts/lifecycle.test.js scripts/migrate-systemprompt.test.js scripts/migrate-unpack-inputs.test.js scripts/migrate-agent-timeout.test.js scripts/code-docs.test.js scripts/openobserve.test.js scripts/log-collector.test.js scripts/mem.test.js
     # Every UI test file, found by name: a new *_test.mjs runs here without being listed.
     node --test --test-reporter=dot services/factory-ui/*_test.mjs
     kubectl kustomize infra/kubernetes/overlays/local >/dev/null

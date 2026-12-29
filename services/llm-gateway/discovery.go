@@ -49,7 +49,8 @@ type ProviderSummary struct {
 }
 
 type providerSelection struct {
-	Models map[string]string `json:"models"`
+	Models   map[string]string `json:"models"`
+	Disabled []string          `json:"disabled,omitempty"`
 }
 
 var (
@@ -65,7 +66,7 @@ func (g *Gateway) loadSelections(ctx context.Context) error {
 	if g.blobstoreURL == "" {
 		return nil
 	}
-	loaded := make(map[string]map[string]string)
+	loaded := make(map[string]providerSelection)
 	for _, p := range g.providers {
 		sel, ok, err := g.fetchSelection(ctx, p.Name)
 		if err != nil {
@@ -103,46 +104,45 @@ func (g *Gateway) waitForSelections(ctx context.Context) error {
 	}
 }
 
-func (g *Gateway) fetchSelection(ctx context.Context, providerName string) (selMap map[string]string, found bool, err error) {
+func (g *Gateway) fetchSelection(ctx context.Context, providerName string) (sel providerSelection, found bool, err error) {
 	endpoint := g.blobstoreURL + "/blobs/" + g.selectionBlobID(providerName)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
-		return nil, false, err
+		return providerSelection{}, false, err
 	}
 	resp, err := g.evidenceClient.Do(req)
 	if err != nil {
-		return nil, false, err
+		return providerSelection{}, false, err
 	}
 	defer func() { err = closeAfter(err, resp.Body) }()
 	if resp.StatusCode == http.StatusNotFound {
 		if _, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, g.limits.maxDrainBytes)); drainErr != nil {
-			return nil, false, drainErr
+			return providerSelection{}, false, drainErr
 		}
-		return nil, false, nil
+		return providerSelection{}, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("blobstore GET %s: %s", providerName, resp.Status)
+		return providerSelection{}, false, fmt.Errorf("blobstore GET %s: %s", providerName, resp.Status)
 	}
-	var sel providerSelection
 	if err := json.NewDecoder(io.LimitReader(resp.Body, g.limits.maxEvidenceResponseBytes)).Decode(&sel); err != nil {
-		return nil, false, fmt.Errorf("decoding selection for %s: %w", providerName, err)
+		return providerSelection{}, false, fmt.Errorf("decoding selection for %s: %w", providerName, err)
 	}
 	if sel.Models == nil {
 		sel.Models = map[string]string{}
 	}
 	for alias, upstream := range sel.Models {
 		if strings.TrimSpace(alias) == "" || strings.TrimSpace(upstream) == "" {
-			return nil, false, fmt.Errorf("stored selection for %s contains empty model name", providerName)
+			return providerSelection{}, false, fmt.Errorf("stored selection for %s contains empty model name", providerName)
 		}
 	}
-	return sel.Models, true, nil
+	return sel, true, nil
 }
 
-func (g *Gateway) storeSelection(ctx context.Context, providerName string, models map[string]string) (err error) {
+func (g *Gateway) storeSelection(ctx context.Context, providerName string, sel providerSelection) (err error) {
 	if g.blobstoreURL == "" {
 		return nil
 	}
-	data, err := json.MarshalIndent(providerSelection{Models: models}, "", "  ")
+	data, err := json.MarshalIndent(sel, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -167,14 +167,30 @@ func (g *Gateway) storeSelection(ctx context.Context, providerName string, model
 	return nil
 }
 
+// activeModelsLocked merges config.yaml models with any saved UI selection.
+// Models added to config.yaml stay active unless explicitly listed in Disabled.
+func (g *Gateway) activeModelsLocked(p *Provider) map[string]string {
+	active := make(map[string]string, len(p.Models))
+	for alias, upstream := range p.Models {
+		active[alias] = upstream
+	}
+	sel, ok := g.selections[p.Name]
+	if !ok {
+		return active
+	}
+	for _, alias := range sel.Disabled {
+		delete(active, alias)
+	}
+	for alias, upstream := range sel.Models {
+		active[alias] = upstream
+	}
+	return active
+}
+
 func (g *Gateway) rebuildRoutesLocked() error {
 	next := make(map[string]route)
 	for _, p := range g.providers {
-		active := p.Models
-		if sel, ok := g.selections[p.Name]; ok {
-			active = sel
-		}
-		for alias, upstream := range active {
+		for alias, upstream := range g.activeModelsLocked(p) {
 			if existing, dup := next[alias]; dup {
 				return fmt.Errorf("model alias %q is already configured on provider %q", alias, existing.provider.Name)
 			}
@@ -195,11 +211,8 @@ func (g *Gateway) findProvider(name string) *Provider {
 }
 
 func (g *Gateway) providerSummaryLocked(p *Provider) ProviderSummary {
-	sel, hasOverride := g.selections[p.Name]
-	active := p.Models
-	if hasOverride {
-		active = sel
-	}
+	_, hasOverride := g.selections[p.Name]
+	active := g.activeModelsLocked(p)
 	return ProviderSummary{
 		Name:          p.Name,
 		BaseURL:       p.BaseURL,
@@ -294,15 +307,7 @@ func (g *Gateway) getProviderModels(w http.ResponseWriter, r *http.Request, p *P
 
 	g.mu.RLock()
 	summary := g.providerSummaryLocked(p)
-	sel, hasOverride := g.selections[p.Name]
-	active := p.Models
-	if hasOverride {
-		active = sel
-	}
-	activeCopy := make(map[string]string, len(active))
-	for k, v := range active {
-		activeCopy[k] = v
-	}
+	activeCopy := g.activeModelsLocked(p)
 	g.mu.RUnlock()
 
 	models := mergeDiscoveredAndConfigured(p, catalog, discovered, activeCopy)
@@ -362,10 +367,7 @@ func (g *Gateway) putProviderModels(w http.ResponseWriter, r *http.Request, p *P
 		if other.Name == p.Name {
 			continue
 		}
-		otherModels := other.Models
-		if sel, ok := g.selections[other.Name]; ok {
-			otherModels = sel
-		}
+		otherModels := g.activeModelsLocked(other)
 		for alias := range cleaned {
 			if _, exists := otherModels[alias]; exists {
 				g.mu.RUnlock()
@@ -378,7 +380,16 @@ func (g *Gateway) putProviderModels(w http.ResponseWriter, r *http.Request, p *P
 	}
 	g.mu.RUnlock()
 
-	if err := g.storeSelection(r.Context(), p.Name, cleaned); err != nil {
+	var disabled []string
+	for alias := range p.Models {
+		if _, kept := cleaned[alias]; !kept {
+			disabled = append(disabled, alias)
+		}
+	}
+	sort.Strings(disabled)
+	nextSel := providerSelection{Models: cleaned, Disabled: disabled}
+
+	if err := g.storeSelection(r.Context(), p.Name, nextSel); err != nil {
 		g.log.ErrorContext(r.Context(), "storing provider models failed", "provider", p.Name, "error", err)
 		if writeErr := apiError(w, http.StatusBadGateway, fmt.Sprintf("Unable to save model selection: %v", err), "api_error"); writeErr != nil {
 			g.log.ErrorContext(r.Context(), "provider models error write failed", "error", writeErr)
@@ -388,9 +399,9 @@ func (g *Gateway) putProviderModels(w http.ResponseWriter, r *http.Request, p *P
 
 	g.mu.Lock()
 	if g.selections == nil {
-		g.selections = make(map[string]map[string]string)
+		g.selections = make(map[string]providerSelection)
 	}
-	g.selections[p.Name] = cleaned
+	g.selections[p.Name] = nextSel
 	rebuildErr := g.rebuildRoutesLocked()
 	summary := g.providerSummaryLocked(p)
 	g.mu.Unlock()

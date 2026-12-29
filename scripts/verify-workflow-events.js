@@ -1,4 +1,5 @@
 // Real JetStream + Temporal + factory processes. Only the paid model provider is a deterministic HTTP fixture.
+import { podFixture } from "./verify-multi-devpods.js";
 import { catalogFixture } from "./verify-factory-tools.js";
 import { startToolGateway } from "./integration-tools.js";
 import assert from 'node:assert/strict';
@@ -11,6 +12,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=await mkdtemp(path.join(tmpdir(),'factory-events-'));
+const pods=process.argv[2]==='multi-devpods'?podFixture():null;
 const children=[];let provider;let telemetryCollector;let telemetryEndpoint='';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function freePort(){const s=net.createServer();await new Promise((r,j)=>{s.once('error',j);s.listen(0,'127.0.0.1',r);});const p=s.address().port;await new Promise(r=>s.close(r));return p;}
@@ -48,7 +50,7 @@ try{
  for(const service of ['blobstore','sqldb','evaluation','registry','llm-gateway','orchestrator','agent','connectors'])execFileSync('go',['build','-o',path.join(dir,service),'.'],{cwd:path.join(root,'services',service),stdio:'inherit'});
  const ports={};for(const name of ['nats','monitor','temporal','temporalHTTP','blobstore','sqldb','evaluation','registry','llm-gateway','orchestrator','agent','connectors','provider','tools','skills','policies'])ports[name]=await freePort();
  const url=name=>`http://127.0.0.1:${ports[name]}`;
- const catalog = catalogFixture();
+ const catalog = pods ?? catalogFixture();
  let calls=0, omitUsage=false;
  provider=http.createServer(async(req,res)=>{let payload="";for await(const chunk of req)payload+=chunk;res.setHeader('Content-Type','application/json');if(req.method==='GET'){res.end(JSON.stringify(req.url.endsWith('/models')?{object:'list',data:[{id:'fixture-model',object:'model'}]}:{id:'fixture-model',object:'model'}));return;}const next=catalog.reply(JSON.parse(payload));calls++;res.end(JSON.stringify({id:`completion-${calls}`,object:'chat.completion',model:'fixture-model',choices:[{index:0,message:next??{role:'assistant',content:'{"quality":0,"finding":"Evidence retained"}'},finish_reason:next?.tool_calls?'tool_calls':'stop'}],...(omitUsage?{}:{usage:{prompt_tokens:20,completion_tokens:10,total_tokens:30,prompt_tokens_details:{cached_tokens:4}}})}));});
  await new Promise(r=>provider.listen(ports.provider,'127.0.0.1',r));
@@ -76,8 +78,11 @@ try{
  await ready(launch('orchestrator',path.join(dir,'orchestrator'),['-config',path.join(root,'infra/kubernetes/base/orchestrator/config.yaml'),'-addr',`127.0.0.1:${ports.orchestrator}`],shared),url('orchestrator')+'/healthz');
  const workerEnv=await startToolGateway({root,dir,launch,ready,shared,ports,url});
  await ready(launch('agent',path.join(dir,'agent'),['-config',path.join(root,'infra/kubernetes/base/agent/config.yaml')],{...workerEnv,LLM_URL:url('llm-gateway')+'/v1',CHAT_ADDR:`127.0.0.1:${ports.agent}`}),url('agent')+'/healthz');
- await ready(launch('connectors',path.join(dir,'connectors'),['-config',path.join(root,'infra/kubernetes/base/connectors/config.yaml')],{...shared,NATS_USER:'fixture-consumer',NATS_PASSWORD:'fixture-consumer',GITHUB_NATS_STREAM:'GITHUB_EVENTS',CONNECTORS_ADDR:`127.0.0.1:${ports.connectors}`,CONNECTOR_SEED_FILE:path.join(dir,'no-seeds'),KUBERNETES_API_URL:'http://127.0.0.1:1',KUBERNETES_TOKEN_FILE:path.join(dir,'absent-token'),GITHUB_API_URL:'https://api.github.com',GITHUB_WEB_URL:'https://github.com',GITHUB_MCP_URL:'http://127.0.0.1:1',GIT_HOST_URL:'http://127.0.0.1:1',FACTORY_NAMESPACE:'opensoftwarefactory',DEVPOD_NAMESPACE:'opensoftwarefactory-devpods',DEVPOD_IMAGE:'opensoftwarefactory-devpod:local',DEVPOD_IMAGE_PULL_POLICY:'Never'}),url('connectors')+'/healthz');
- if(process.argv[2]==='factory-tools'){
+ if(pods) await new Promise(resolve=>pods.server.listen(ports.connectors,'127.0.0.1',resolve));
+ else await ready(launch('connectors',path.join(dir,'connectors'),['-config',path.join(root,'infra/kubernetes/base/connectors/config.yaml')],{...shared,NATS_USER:'fixture-consumer',NATS_PASSWORD:'fixture-consumer',GITHUB_NATS_STREAM:'GITHUB_EVENTS',CONNECTORS_ADDR:`127.0.0.1:${ports.connectors}`,CONNECTOR_SEED_FILE:path.join(dir,'no-seeds'),KUBERNETES_API_URL:'http://127.0.0.1:1',KUBERNETES_TOKEN_FILE:path.join(dir,'absent-token'),GITHUB_API_URL:'https://api.github.com',GITHUB_WEB_URL:'https://github.com',GITHUB_MCP_URL:'http://127.0.0.1:1',GIT_HOST_URL:'http://127.0.0.1:1',FACTORY_NAMESPACE:'opensoftwarefactory',DEVPOD_NAMESPACE:'opensoftwarefactory-devpods',DEVPOD_IMAGE:'opensoftwarefactory-devpod:local',DEVPOD_IMAGE_PULL_POLICY:'Never'}),url('connectors')+'/healthz');
+ if(pods){
+  await pods.verify({api,url,until,temporal,ports});
+ }else if(process.argv[2]==='factory-tools'){
   await catalog.verify({api,url,until});
  }else{
  for(const name of ['worker','judge']){
@@ -114,4 +119,4 @@ try{
  console.log('NOT VERIFIED here: actual OpenObserve projection, browser rendering, or shared cluster deployment.');
  }
 }catch(error){for(const c of children)console.error(`--- ${c.label} ---\n${c.output}`);throw error;}
-finally{for(const c of children.reverse()){if(c.exitCode!==null||c.signalCode)continue;c.kill('SIGTERM');await Promise.race([new Promise(r=>c.once('exit',r)),sleep(5000)]);if(c.exitCode===null&&!c.signalCode){c.kill('SIGKILL');await new Promise(r=>c.once('exit',r));}}if(provider)await new Promise(r=>provider.close(r));if(telemetryCollector)await new Promise(r=>telemetryCollector.close(r));await rm(dir,{recursive:true,force:true});}
+finally{if(pods){pods.server.closeAllConnections();pods.server.close();}for(const c of children.reverse()){if(c.exitCode!==null||c.signalCode)continue;c.kill('SIGTERM');await Promise.race([new Promise(r=>c.once('exit',r)),sleep(5000)]);if(c.exitCode===null&&!c.signalCode){c.kill('SIGKILL');await new Promise(r=>c.once('exit',r));}}if(provider)await new Promise(r=>provider.close(r));if(telemetryCollector)await new Promise(r=>telemetryCollector.close(r));await rm(dir,{recursive:true,force:true});}

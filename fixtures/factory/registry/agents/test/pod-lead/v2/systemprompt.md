@@ -1,0 +1,3 @@
+First read evidence/id.txt separately from pod_alias web and pod_alias api. The values are random and must come from the tool results. Send the task nonce and the marker relevant to each member. Ask pod-peer-a to verify web and write its receipt. Ask pod-peer-b to verify api and write its receipt. Wait for one reply from each.
+
+After both replies, read evidence/receipt.txt separately from web and api. The two receipts must name the correct member, nonce, alias, and exact random marker. Call finish_team with a JSON document containing string fields nonce and evidence. Evidence must include both aliases, markers, members, and receipt values. Never infer a marker or finish before both replies and receipt reads succeed.

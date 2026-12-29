@@ -88,6 +88,44 @@ func (s *server) agentAssignedToStep(ctx context.Context, trace, workflowRef, st
 	return false, nil
 }
 
+func (s *server) stepUsesLegacyPod(workflowRef, stepID string) (bool, error) {
+	name, version, ok := pipeline.ParseWorkflowRef(workflowRef)
+	if !ok || version < 1 {
+		return false, nil
+	}
+	c, err := s.config()
+	if err != nil {
+		return false, err
+	}
+	def, ok := c.find(name, version)
+	if !ok {
+		return false, errors.New("assigned workflow version is unavailable")
+	}
+	byID := make(map[string]*pipeline.Step, len(def.Steps))
+	for i := range def.Steps {
+		byID[def.Steps[i].ID] = &def.Steps[i]
+	}
+	seen := map[string]bool{}
+	var uses func(string) bool
+	uses = func(id string) bool {
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+		step := byID[id]
+		if step == nil {
+			return false
+		}
+		for _, dependency := range step.DependsOn {
+			if parent := byID[dependency]; parent != nil && (parent.Service == pipeline.DevPodService || uses(dependency)) {
+				return true
+			}
+		}
+		return false
+	}
+	return uses(stepID), nil
+}
+
 func (s *server) recordedWorkflowRef(ctx context.Context, trace, name string) string {
 	raw, err := s.blobs.Get(ctx, pipeline.ArtifactID(pipeline.RunPrefix(trace), pipeline.MetadataFile))
 	if err != nil {

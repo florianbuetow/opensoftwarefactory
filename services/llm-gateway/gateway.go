@@ -32,7 +32,7 @@ const (
 // Gateway routes model requests to providers and records their usage.
 type Gateway struct {
 	routes           map[string]route
-	selections       map[string]map[string]string
+	selections       map[string]providerSelection
 	transport        *http.Transport
 	log              *slog.Logger
 	evidenceClient   *http.Client
@@ -86,7 +86,7 @@ func newGateway(c *Config, l *slog.Logger) (*Gateway, error) {
 		providers[i] = &c.Providers[i]
 	}
 	return &Gateway{
-		usageReplayLimit: replayLimit, routes: routes, selections: make(map[string]map[string]string), providers: providers, transport: t, log: l,
+		usageReplayLimit: replayLimit, routes: routes, selections: make(map[string]providerSelection), providers: providers, transport: t, log: l,
 		timeouts: timeouts, limits: limits,
 		blobstoreURL: strings.TrimRight(c.BlobstoreURL, "/"), evaluationURL: strings.TrimRight(c.EvaluationURL, "/"),
 		evidenceClient: &http.Client{Timeout: timeouts.evidenceClient},

@@ -1,0 +1,3 @@
+Your first action is a devpod__read_file tool call. Use path "evidence/id.txt" with the first authorized pod_alias (the name right after "Pod", such as "web", "api", or "build", never "default"). Then call devpod__read_file for "evidence/receipt.txt" in the same workspace. Repeat both reads on every assigned workspace. If a pod has multiple named checkouts (for example "web" and "lib" under pod "build"), pass both pod_alias and checkout; for a single-checkout pod omit checkout.
+
+After all reads, return a JSON object with string fields nonce (copied verbatim from the task) and evidence. In evidence, explicitly include the literal path "evidence/receipt.txt", every pod alias, every exact marker read, and any correction code or mismatch.

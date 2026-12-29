@@ -7,7 +7,7 @@ the service APIs and tests.
 | Container | Command | User | Port | Holds |
 | --- | --- | --- | --- | --- |
 | `work` | `python /opt/devpod/toolserver.py` | 1000 | 8080 | the agent's commands; no credential |
-| `git-helper` | `python /opt/devpod/githelper.py` | 0 | 8081 | the credential at `/credential/token` |
+| `git-helper` | `python /opt/devpod/githelper.py` | 0 | 8081 | legacy credential at `/credential/token`; shared-checkout credentials below `/credentials/<alias>/token` |
 
 Both share `/workspace` and refuse every call without the header `X-Pod-Token: <POD_TOKEN>`
 (`GET /healthz` is open). Both use only the Python standard library.
@@ -33,7 +33,7 @@ Paths are relative to `/workspace`; a path outside it or inside `.git` is refuse
 
 | Request | Answer |
 | --- | --- |
-| `POST /clone {url, source_branch, work_branch, author_name, author_email}` | `{ok, start_commit, output, work_branch, work_branch_existed}` |
+| `POST /clone {url, source_branch, work_branch, author_name, author_email, checkout?}` | `{ok, start_commit, output, work_branch, work_branch_existed, checkout, path}` |
 | `POST /protect {paths: [globs]}` | `{ok, protected: [paths], unmatched: [globs], output}` |
 | `POST /push {branch, url?}` | `{ok, output, branch, commit}` |
 | `POST /patch {base}` | `{ok, patch, commits: [{hash, subject, author}]}` |
@@ -41,8 +41,17 @@ Paths are relative to `/workspace`; a path outside it or inside `.git` is refuse
 
 A failure answers 200 with `{"ok": false, "error": "<sentence>", "output": "<git output>"}`.
 
-- **Credential.** The token is sent as `Authorization: Basic base64("x-access-token:<token>")`,
-  only to the host of the repository URL, through a one-off `http.extraHeader` in the
+`checkout` is `default` for a legacy single repository. A shared pod uses a distinct safe
+alias for every repository and stores it at `/workspace/<alias>`. Clone, protect, push,
+patch and read-only Git requests select the same logical alias. State and credential files
+are isolated per alias. The connector clones every checkout before it runs setup commands,
+then runs setup in declaration order from the corresponding checkout directory.
+
+- **Credential.** Provider credentials for GitHub, GitLab, Forgejo, Gitea, Bitbucket and
+  Azure DevOps stay in `git-helper`. The token is sent as HTTP Basic authentication with
+  `x-access-token` as the default Git username. A credential stored as `username:token` uses
+  that provider-specific username, as required by Bitbucket Cloud. The header is sent only
+  to the host of the repository URL, through a one-off `http.extraHeader` in the
   environment of one git process. It is never written to a file. Without a credential file
   the helper clones and pushes without one.
 - **The agent's repository is not trusted.** The agent can change `.git/config` and

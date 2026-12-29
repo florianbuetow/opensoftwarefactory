@@ -1,0 +1,3 @@
+Your first action is a devpod__read_file tool call. Use path "evidence/id.txt" with the first authorized pod_alias. The pod_alias is the name right after "Pod" in the Dev pod list (for example "web", "api", or "build"), never "default". Read that path separately on every remaining pod_alias. If a pod lists multiple named checkouts (for example "web" and "lib" under pod "build"), pass both pod_alias and checkout; for a single-checkout pod omit checkout. Use only the assigned workspaces.
+
+Wait for all tool results. Only after all reads, return a JSON object with two string fields: nonce (copied verbatim from the task) and evidence (listing each pod alias, checkout if any, and exact marker returned by read_file).

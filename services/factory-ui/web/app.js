@@ -120,24 +120,33 @@ function notify(text, kind = "") {
 
 // setStatus reports a result. An Undo action is kept for Cmd/Ctrl+Z instead of a button,
 // on the page where it happened and until the next edit there (dropUndo).
-let undoAction = null;
+let undoAction = null, redoAction = null;
 function setStatus(text, kind = "", action) {
   if (!text) return;
-  if (action && /undo/i.test(action.label)) undoAction = { run: action.run, tab: activeTab };
+  if (action && /undo/i.test(action.label)) {
+    undoAction = { run: action.run, redo: action.redo, tab: activeTab };
+    redoAction = null;
+  }
   notify(text, kind);
 }
 
-function dropUndo() { undoAction = null; }
+function dropUndo() { undoAction = redoAction = null; }
 
 function setSaveState(text = "Saved") { notify(text); }
 
 document.addEventListener("keydown", (ev) => {
-  if (!(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.key.toLowerCase() !== "z" || undoAction?.tab !== activeTab) return;
+  const action = ev.shiftKey ? redoAction : undoAction;
+  if (!(ev.metaKey || ev.ctrlKey) || ev.key.toLowerCase() !== "z" || action?.tab !== activeTab) return;
   if (ev.target.closest?.("input, textarea, select, [contenteditable]")) return;
   ev.preventDefault();
-  const { run } = undoAction;
-  undoAction = null;
-  run();
+  dropUndo();
+  if (ev.shiftKey) {
+    action.redo();
+    undoAction = action;
+  } else {
+    action.run();
+    if (action.redo) redoAction = action;
+  }
 });
 
 // The state vocabulary: a filled dot plus a word, with fixed colors.
@@ -2191,3 +2200,50 @@ function startApp() {
 }
 
 window.addEventListener("DOMContentLoaded", startApp);
+
+// Both launch dialogs bind each edit to a logical source, independent of pod order.
+function workspaceSources(manifest, execution = "root") {
+  return manifest.pods.flatMap(pod => pod.checkouts.map(c => ({
+    ...c, execution: pod.execution || execution, pod_alias: pod.alias, checkout: c.alias,
+  })));
+}
+
+function workspaceEditor(sources, locked, repos) {
+  let remap = false;
+  const editors = sources.map(source => {
+    const key = { execution: source.execution, pod_alias: source.pod_alias, checkout: source.checkout };
+    const title = [key.execution, key.pod_alias, key.checkout].join(" / ");
+    const repo = h("select", { disabled: locked }, ...[...new Set([source.repository, ...repos])].map(name => h("option", { value: name }, name)));
+    const branch = h("input", { value: source.source_branch, disabled: locked, spellcheck: false, required: true });
+    const commit = h("input", { value: source.source_commit, disabled: locked, spellcheck: false, required: true, placeholder: "HEAD" });
+    const fields = [["Repository", repo], ["Source branch", branch], ["Source commit", commit]];
+    const destinations = Object.entries(key).map(([field, value]) => [field, h("input", { value, spellcheck: false })]);
+    const labels = { execution: "Target execution", pod_alias: "Target pod", checkout: "Target checkout" };
+    const mapping = h("div", { className: "rerun-source-fields", hidden: true },
+      ...destinations.map(([field, control]) => h("label", { className: "field" }, labels[field], control)));
+    const target = () => remap ? Object.fromEntries(destinations.map(([field, control]) => [field, control.value.trim()])) : key;
+    const element = h("fieldset", { className: "workspace-source" },
+      h("legend", {}, title),
+      h("div", { className: "muted" }, [source.provider, source.instance, source.remote_id].filter(Boolean).join(" · ")),
+      mapping, ...fields.map(([name, control]) => h("label", { className: "field" }, name, control)));
+    return { element, mapping, mappingEntry() {
+      const to = target();
+      if (Object.values(to).some(value => !value)) throw new Error(`${title} needs a complete target`);
+      return Object.keys(key).some(k => key[k] !== to[k]) ? [{ from: key, to }] : [];
+    }, changes() {
+      if (locked) return [];
+      const edit = {};
+      if (repo.value !== source.repository) edit.repository = repo.value;
+      if (branch.value.trim() !== source.source_branch) edit.source_branch = branch.value.trim();
+      if (commit.value.trim() !== source.source_commit) edit.source_commit = commit.value.trim();
+      if (!branch.value.trim() || !/^(HEAD|[0-9a-f]{7,64})$/i.test(commit.value.trim())) throw new Error(`${title} needs a branch and HEAD or a commit hash`);
+      return Object.keys(edit).length ? [{ ...target(), ...edit }] : [];
+    } };
+  });
+  return {
+    elements: editors.map(e => e.element),
+    setRemap(enabled) { remap = enabled; for (const editor of editors) editor.mapping.hidden = !remap; },
+    mapping: () => editors.flatMap(e => e.mappingEntry()),
+    changes: () => editors.flatMap(e => e.changes()),
+  };
+}

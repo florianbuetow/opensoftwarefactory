@@ -223,6 +223,10 @@ func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err = s.validateWorkspaceWriters(r.Context(), &def); err != nil {
+		s.fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
 	if s.functions != nil {
 		for _, fnRef := range pipeline.FunctionRefs(def) {
 			fSettings, fnErr := s.functions(r.Context(), fnRef)
@@ -530,4 +534,30 @@ func (s *server) deleteWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.logger.Info("workflow deleted", "workflow", name)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Validate the same pinned grants for a preview and a saved workflow. An
+// interactive step may select any of its pinned agents during the session.
+func (s *server) validateWorkspaceWriters(ctx context.Context, def *pipeline.Definition) error {
+	hasPod := false
+	for i := range def.Steps {
+		if def.Steps[i].Service == pipeline.DevPodService {
+			hasPod = true
+			break
+		}
+	}
+	if !hasPod {
+		return nil
+	}
+	writers := map[string]bool{}
+	if s.agents != nil {
+		for _, ref := range pipeline.AgentRefs(*def) {
+			settings, err := s.agents(ctx, ref)
+			if err != nil {
+				return err
+			}
+			writers[ref] = pipeline.CanMutate(settings.Tools, settings.Skills)
+		}
+	}
+	return pipeline.ValidateWriters(def, func(ref string) bool { return writers[ref] })
 }

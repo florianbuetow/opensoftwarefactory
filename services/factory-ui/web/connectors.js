@@ -8,7 +8,9 @@
 // ---- Logic without the DOM (covered by connectors_ui_test.mjs) ----
 
 const ConnectorsLogic = (() => {
-  const KINDS = [["plain", "Plain"], ["github", "GitHub"]];
+  const KINDS = [["plain", "Plain"], ["github", "GitHub"], ["gitlab", "GitLab"], ["forgejo", "Forgejo / Codeberg"], ["gitea", "Gitea"], ["bitbucket", "Bitbucket Cloud"], ["azure", "Azure DevOps Services"]];
+
+  const providerKind = (kind) => KINDS.some(([value]) => value === kind) ? kind : "plain";
   const CREDENTIALS = [["none", "No credential"], ["read", "Read"], ["read-write", "Read and write"]];
   const TIMEOUT_MODES = [["since_last_usage", "Since last usage"], ["after_start", "After start"]];
   const REPOSITORY_NAME = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
@@ -95,17 +97,28 @@ const ConnectorsLogic = (() => {
     return items(answer, "repositories").filter((r) => r.name).map((r) => {
       const secs = Number(r.timeout_seconds);
       const out = {
-        name: text(r.name), kind: r.kind === "github" ? "github" : "plain", url: text(r.url),
+        name: text(r.name), kind: providerKind(r.kind), url: text(r.url),
         defaultBranch: text(r.default_branch) || "main", setupCommand: text(r.setup_command),
         timeoutSeconds: Number.isInteger(secs) && secs >= 1 ? secs : 0,
         timeoutMode: validTimeoutMode(r.timeout_mode) ? r.timeout_mode : "",
-        approvePublish: typeof r.approve_publish === "boolean" ? r.approve_publish : r.kind === "github",
+        approvePublish: typeof r.approve_publish === "boolean" ? r.approve_publish : providerKind(r.kind) !== "plain",
         credential: ["read", "read-write"].includes(r.credential) ? r.credential : "none",
       };
+      if (text(r.instance)) out.instance = text(r.instance);
+      if (text(r.namespace)) out.namespace = text(r.namespace);
+      if (text(r.remote_id)) out.remoteId = text(r.remote_id);
       if (Number(r.github_installation_id) > 0) out.githubInstallationId = Number(r.github_installation_id);
       if (Number(r.github_repository_id) > 0) out.githubRepositoryId = Number(r.github_repository_id);
       return out;
     }).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function discoveredRepositories(answer) {
+    return items(answer, "repositories").filter((r) => r.name && r.url && r.remote_id).map((r) => ({
+      provider: providerKind(r.provider), instance: text(r.instance), namespace: text(r.namespace), remoteId: text(r.remote_id),
+      url: text(r.url), defaultBranch: text(r.default_branch) || "main", name: text(r.name),
+      capabilities: Object.fromEntries(["read", "write", "review", "comment", "catch_up"].map((key) => [key, r.capabilities?.[key] === true])),
+    })).sort((a, b) => `${a.namespace}/${a.name}`.localeCompare(`${b.namespace}/${b.name}`));
   }
 
   // Browser links leave the stored clone URL intact for the connector and its dev pods.
@@ -134,7 +147,8 @@ const ConnectorsLogic = (() => {
     return items(answer, "devpods").filter((p) => p.id).map((p) => {
       const secs = Number(p.timeout_seconds);
       return {
-        id: text(p.id), repository: text(p.repository), name: text(p.name),
+        ...(p.checkouts?.length ? { checkouts: p.checkouts } : {}),
+        id: text(p.id), repository: p.checkouts?.length ? p.checkouts.map(c => [c.alias, c.repository, c.provider, c.instance, c.source_branch, c.start_commit].filter(Boolean).join(" · ")).join(", ") : text(p.repository), name: text(p.name),
         sourceBranch: text(p.source_branch), sourceCommit: text(p.source_commit), workBranch: text(p.work_branch),
         runs: (Array.isArray(p.runs) ? p.runs : []).map(text).filter(Boolean),
         created: time(p.created), lastActivity: time(p.last_activity), expires: time(p.expires),
@@ -166,13 +180,19 @@ const ConnectorsLogic = (() => {
   // token as it is; a repository without a credential keeps none.
   function repositoryBody(form) {
     const mins = text(form.timeoutMinutes).trim();
-    const kind = form.kind === "github" ? "github" : "plain";
+    const kind = providerKind(form.kind);
     const body = {
       kind, url: kind === "github" ? normalizeGitHubURL(form.url) : text(form.url).trim(),
       default_branch: text(form.defaultBranch).trim() || "main", setup_command: text(form.setupCommand).trim(),
       approve_publish: !!form.approvePublish,
       credential: ["read", "read-write"].includes(form.credential) ? form.credential : "none",
     };
+    if (kind !== "plain") {
+      const instance = text(form.instance).trim(), namespace = text(form.namespace).trim(), remoteId = text(form.remoteId).trim();
+      if (instance) body.instance = instance;
+      if (namespace) body.namespace = namespace;
+      if (kind !== "github" && remoteId) body.remote_id = remoteId;
+    }
     if (mins) body.timeout_seconds = Number(mins) * 60;
     if (validTimeoutMode(form.timeoutMode)) body.timeout_mode = form.timeoutMode;
     if (Number(form.githubInstallationId) > 0) {
@@ -196,6 +216,11 @@ const ConnectorsLogic = (() => {
       else if (names.includes(name)) problems.name = `${name} already exists.`;
     }
     if (!text(form.url).trim()) problems.url = "Enter a URL.";
+    if (form.kind !== "plain" && form.kind !== "github") {
+      if (!text(form.instance).trim()) problems.instance = "Enter the provider installation URL.";
+      if (!text(form.namespace).trim()) problems.namespace = "Enter the provider namespace or project.";
+      if (!text(form.remoteId).trim()) problems.remoteId = "Enter the provider repository ID.";
+    }
     const timeout = text(form.timeoutMinutes).trim();
     if (timeout && !(Number.isInteger(Number(timeout)) && Number(timeout) >= 1)) problems.timeoutMinutes = "Enter whole minutes, 1 or more.";
     const stored = existing && existing.credential !== "none";
@@ -280,7 +305,7 @@ const ConnectorsLogic = (() => {
 
   return {
     KINDS, CREDENTIALS, TIMEOUT_MODES, kindWord, accessWord, timeoutModeWord, minutesFromSeconds, minutesText,
-    podConfig, ttlText, ttlTip, repositories, repositoryLink, normalizeGitHubURL, sanitizeRepositoryName, githubRepoName, devPods, fileList, fileContent, gitOutput,
+    podConfig, ttlText, ttlTip, repositories, discoveredRepositories, repositoryLink, normalizeGitHubURL, sanitizeRepositoryName, githubRepoName, devPods, fileList, fileContent, gitOutput,
     repositoryBody, formProblems, timeLeft, phaseState, podHash, parsePodHash, childPath, agentFiles, destroyQuestion, diffLines,
     EXTERNAL_KINDS: [["linear", "Linear"], ["jira", "Jira"], ["confluence", "Confluence"], ["trello", "Trello"], ["slack", "Slack"], ["telegram", "Telegram"], ["discord", "Discord"], ["twitch", "Twitch Chat"]],
     externalProviders(answer) {
@@ -755,6 +780,8 @@ const ConnectorsLogic = (() => {
 
   // ---- Repositories ----
 
+  const canPoll = repo => !!repo && (!!repo.githubInstallationId || !["plain", "github"].includes(repo.kind));
+
   function repositoryTable() {
     if (state.error) return errorPanel(state.error);
     if (!state.loaded) return null;
@@ -765,17 +792,17 @@ const ConnectorsLogic = (() => {
       const link = href ? h("a", { href, target: "_blank", rel: "noopener", onclick: stop, onkeydown: stop, oncontextmenu: stop }, href) : r.url;
       const tr = h("tr", {},
         h("td", {}, r.name),
-        h("td", { title: r.githubInstallationId ? `Connected via GitHub App installation ${r.githubInstallationId}` : undefined }, r.githubInstallationId ? "GitHub App" : L.kindWord(r.kind)),
+        h("td", { title: r.githubInstallationId ? `Connected via GitHub App installation ${r.githubInstallationId}` : [r.instance, r.namespace, r.remoteId].filter(Boolean).join(" · ") || undefined }, r.githubInstallationId ? "GitHub App" : L.kindWord(r.kind)),
         h("td", { className: "name-cell", dataset: { full: href || r.url } }, link),
         h("td", { className: "opt" }, r.defaultBranch),
         h("td", {}, L.accessWord(r.credential)));
       tr.addEventListener("contextmenu", (ev) => openMenu(ev, [
         ["Edit…", () => editRepository(r), "", `Changes the settings of ${r.name}`],
-        ...(r.githubInstallationId ? [["Sync now", () => syncGitHubRepository(r), "", `Polls GitHub events for ${r.name}`]] : []),
+        ...(canPoll(r) ? [["Sync now", () => syncRepository(r), "", `Polls ${L.kindWord(r.kind)} events for ${r.name}`]] : []),
         "-",
         ["Delete", () => deleteRepository(r), "danger", `Removes ${r.name} and its stored token`],
         "-",
-        ["Connect GitHub App…", startGitHubApp, "", state.github.configured ? "Installs or selects repositories from the Factory GitHub App" : "GitHub App is not configured", !state.github.configured],
+        ["Connect GitHub App…", startGitHubApp, "", state.github.configured ? "Selects repositories from an existing Factory GitHub App installation" : "GitHub App is not configured", !state.github.configured],
         ["Import public GitHub…", importPublicGitHub, "", "Imports and tests a public GitHub repository by URL"],
         ["New repository", () => editRepository(null), "", "Adds a Git repository"],
       ]));
@@ -797,6 +824,9 @@ const ConnectorsLogic = (() => {
     const name = h("input", { value: repo?.name || "", autocomplete: "off", spellcheck: false, disabled: !!repo, title: repo ? "A repository keeps its name; workflows refer to it" : undefined });
     const kind = h("select", { disabled: appBacked, title: appBacked ? "Managed by GitHub App installation" : undefined }, ...L.KINDS.map(([value, label]) => h("option", { value, selected: value === (repo?.kind || "plain") }, label)));
     const url = h("input", { value: repo?.url || "", autocomplete: "off", spellcheck: false, disabled: appBacked, title: appBacked ? "Managed by GitHub App installation" : undefined, placeholder: "https://github.com/owner/name.git" });
+    const instance = h("input", { value: repo?.instance || "", autocomplete: "off", spellcheck: false, disabled: appBacked, placeholder: "https://git.example.com" });
+    const namespace = h("input", { value: repo?.namespace || "", autocomplete: "off", spellcheck: false, disabled: appBacked, placeholder: "Owner, workspace, group, or project" });
+    const remoteId = h("input", { value: repo?.remoteId || "", autocomplete: "off", spellcheck: false, disabled: appBacked, placeholder: "Provider repository ID" });
     const branch = h("input", { value: repo?.defaultBranch || "", autocomplete: "off", spellcheck: false, placeholder: "main" });
     const setup = h("input", { value: repo?.setupCommand || "", autocomplete: "off", spellcheck: false, placeholder: "No setup command" });
     const { minutes: timeout, modeSelect: timeoutMode } = timeoutControls("connector-repo", repo?.timeoutSeconds || 0, repo?.timeoutMode, state.defaults);
@@ -806,12 +836,13 @@ const ConnectorsLogic = (() => {
     // A new repository asks before publishing when it is on GitHub, until the box is changed by hand.
     let approveTouched = !!repo;
     approve.addEventListener("change", () => { approveTouched = true; });
-    kind.addEventListener("change", () => { if (!approveTouched) approve.checked = kind.value === "github"; });
+    kind.addEventListener("change", () => { if (!approveTouched) approve.checked = kind.value !== "plain"; showIdentity(); showToken(); });
     const stored = !!repo && repo.credential !== "none";
     const showToken = () => {
-      token.disabled = appBacked || credential.value === "none";
-      token.placeholder = appBacked ? "Managed by GitHub App" : credential.value === "none" ? "No token" : stored ? "Unchanged" : "";
-      token.title = appBacked ? "GitHub App mints short-lived tokens per operation" : credential.value === "none" ? "Needs an access other than No credential" : "";
+      const discovery = !repo && !["plain", "github"].includes(kind.value);
+      token.disabled = appBacked || (credential.value === "none" && !discovery);
+      token.placeholder = appBacked ? "Managed by GitHub App" : discovery && credential.value === "none" ? "Used to discover repositories" : credential.value === "none" ? "No token" : stored ? "Unchanged" : "";
+      token.title = appBacked ? "GitHub App mints short-lived tokens per operation" : discovery && credential.value === "none" ? "Used for outbound read-only discovery, then stored only when Access permits it" : credential.value === "none" ? "Needs an access other than No credential" : "";
       if (token.disabled) token.value = "";
     };
     credential.addEventListener("change", showToken);
@@ -820,6 +851,9 @@ const ConnectorsLogic = (() => {
       name: field("Name", name, "name", "What workflows call the repository: lower-case letters, digits, dashes and dots"),
       kind: field("Kind", kind, "kind", "GitHub opens pull requests through GitHub's API; Plain stores a pull request record with a patch"),
       url: field("URL", url, "url", "The address the dev pod clones from, over HTTP or HTTPS"),
+      instance: field("Instance", instance, "instance", "The exact provider installation URL"),
+      namespace: field("Namespace or project", namespace, "namespace", "The provider namespace used to distinguish repositories with the same name"),
+      remoteId: field("Repository ID", remoteId, "remote-id", "The immutable ID returned by the provider"),
       defaultBranch: field("Default branch", branch, "branch", "The branch a work branch may never be"),
       setupCommand: field("Setup command", setup, "setup", "Runs once in a new dev pod after the clone, such as an install of dependencies"),
       timeoutMinutes: field("Timeout (minutes)", timeout, "timeout", "Minutes until an unused or expired dev pod of this repository is shut down"),
@@ -827,11 +861,20 @@ const ConnectorsLogic = (() => {
       credential: field("Access", credential, "credential", "What the token allows: Read clones a private repository, Read and write also pushes the work branch"),
       token: field("Token", token, "token", "Stored as a secret and never shown again; an empty field keeps the stored token"),
     };
+    const discover = !repo ? h("button", { type: "button", hidden: true }, "Discover repositories…") : null;
+    function showIdentity() {
+      const visible = kind.value !== "plain" && kind.value !== "github";
+      fields.instance.box.hidden = !visible;
+      fields.namespace.box.hidden = !visible;
+      fields.remoteId.box.hidden = !visible;
+      if (discover) discover.hidden = !visible;
+    }
+    showIdentity();
     const approveBox = h("div", { className: "field check-field" },
       h("label", { className: "check", htmlFor: id("approve"), title: "Ticked, a push and a pull request wait on Decisions until a person approves them" }, approve, "Ask a person before publishing"));
     approve.id = id("approve");
     const read = () => ({
-      name: name.value, kind: kind.value, url: url.value, defaultBranch: branch.value, setupCommand: setup.value,
+      name: name.value, kind: kind.value, url: url.value, instance: instance.value, namespace: namespace.value, remoteId: remoteId.value, defaultBranch: branch.value, setupCommand: setup.value,
       timeoutMinutes: timeout.value, timeoutMode: timeoutMode.value, approvePublish: approve.checked, credential: credential.value, token: token.value,
       githubInstallationId: repo?.githubInstallationId || 0, githubRepositoryId: repo?.githubRepositoryId || 0,
     });
@@ -857,11 +900,44 @@ const ConnectorsLogic = (() => {
       finally { save.disabled = false; }
     };
     save.onclick = submit;
+    if (discover) discover.onclick = async () => {
+      const provider = kind.value;
+      if (!instance.value.trim() || !token.value.trim()) { setStatus("Discovery needs an instance and token.", "error"); return; }
+      discover.disabled = true;
+      try {
+        const answer = await api("POST", `${API}/git/providers/${enc(provider)}/discover`, { instance: instance.value.trim(), token: token.value.trim() });
+        const choices = L.discoveredRepositories(answer);
+        if (!choices.length) { setStatus("No accessible repositories found.", "error"); return; }
+        const select = h("select", {}, ...choices.map((choice) => h("option", { value: choice.remoteId }, `${choice.namespace} / ${choice.name}`)));
+        const apply = () => {
+          const choice = choices.find((candidate) => candidate.remoteId === select.value);
+          if (!choice) return;
+          url.value = choice.url; instance.value = choice.instance; namespace.value = choice.namespace; remoteId.value = choice.remoteId; branch.value = choice.defaultBranch;
+          if (!name.value) name.value = L.sanitizeRepositoryName(choice.name);
+          credential.value = choice.capabilities.write ? "read-write" : "read";
+          approve.checked = true; choiceDialog.close();
+        };
+        const access = h("div", { className: "muted", role: "status" });
+        const describe = () => {
+          const choice = choices.find(candidate => candidate.remoteId === select.value);
+          if (!choice) return;
+          const grants = Object.entries(choice.capabilities).filter(([, granted]) => granted).map(([name]) => name === "catch_up" ? "Event history" : name[0].toUpperCase() + name.slice(1));
+          access.textContent = [choice.instance, choice.remoteId, choice.defaultBranch, grants.join(", ") || "No confirmed grants"].join(" · ");
+        };
+        select.onchange = describe;
+        describe();
+        const choiceDialog = openDialog({
+          title: "Select repository", body: h("div", { className: "field" }, h("label", {}, "Repository"), select, access),
+          footer: [h("button", { type: "button", onclick: () => choiceDialog.close() }, "Cancel"), h("button", { type: "button", className: "primary", onclick: apply }, "Select")],
+        });
+      } catch (e) { setStatus(`Discovery failed: ${e.message}`, "error"); }
+      finally { discover.disabled = false; }
+    };
     const quickGitHub = !repo ? h("div", { className: "connector-actions" },
       h("button", {
         type: "button",
         disabled: !state.github.configured,
-        title: state.github.configured ? "Authorize the Factory GitHub App on GitHub" : "GitHub App is not configured on this Factory",
+        title: state.github.configured ? "Verify an existing GitHub App installation" : "GitHub App is not configured on this Factory",
         onclick: () => { dlg.close(); startGitHubApp(); },
       }, "Connect GitHub App…"),
       h("button", {
@@ -870,12 +946,23 @@ const ConnectorsLogic = (() => {
         onclick: () => { dlg.close(); importPublicGitHub(); },
       }, "Import public GitHub…")) : null;
     const body = h("form", { className: "connector-form", onsubmit: (ev) => { ev.preventDefault(); submit(); } },
-      quickGitHub,
-      fields.name.box, fields.kind.box, fields.url.box, fields.defaultBranch.box, fields.setupCommand.box, fields.timeoutMinutes.box, fields.timeoutMode.box,
+      quickGitHub, discover,
+      fields.name.box, fields.kind.box, fields.url.box, fields.instance.box, fields.namespace.box, fields.remoteId.box, fields.defaultBranch.box, fields.setupCommand.box, fields.timeoutMinutes.box, fields.timeoutMode.box,
       approveBox, fields.credential.box, fields.token.box,
       h("button", { type: "submit", hidden: true, tabIndex: -1, "aria-hidden": "true" })); // Enter in a field saves
-    const footer = repo?.githubInstallationId
-      ? [h("button", { type: "button", onclick: () => syncGitHubRepository(repo) }, "Sync now"), cancel, save]
+    const syncStatus = h("p", { className: "muted", role: "status", hidden: true });
+    const describeSync = st => {
+      syncStatus.hidden = false;
+      syncStatus.className = st.last_error || st.unrecoverable_interval ? "error-text" : "muted";
+      syncStatus.textContent = [st.last_success_at ? "Last poll " + fullTime(st.last_success_at) : "No successful poll",
+        st.last_error, st.unrecoverable_interval].filter(Boolean).join(" · ");
+    };
+    if (canPoll(repo)) {
+      body.append(syncStatus);
+      api("GET", `${API}/git/repositories/${enc(repo.name)}/sync`).then(describeSync, error => describeSync({ last_error: error.message }));
+    }
+    const footer = canPoll(repo)
+      ? [h("button", { type: "button", onclick: () => syncRepository(repo, describeSync) }, "Sync now"), cancel, save]
       : [cancel, save];
     const dlg = openDialog({
       title: repo ? "Edit repository" : "New repository",
@@ -885,19 +972,35 @@ const ConnectorsLogic = (() => {
     });
   }
 
-  async function syncGitHubRepository(repo) {
+  async function syncRepository(repo, describe) {
     try {
       const st = await api("POST", `${API}/git/repositories/${enc(repo.name)}/sync`, {});
+      if (describe) describe(st);
+      if (st.unrecoverable_interval) {
+        setStatus(`${repo.name} · ${st.unrecoverable_interval}`, "error");
+        return;
+      }
       const published = Number(st?.events_published) || 0;
       notify(`Synced ${repo.name} (${published} events total)`);
     } catch (e) { setStatus(`Cannot sync ${repo.name}: ${e.message}`, "error"); }
   }
 
-  async function startGitHubApp() {
-    try {
-      const res = await api("POST", `${API}/git/github/app/start`);
-      if (res?.url) location.assign(res.url);
-    } catch (e) { setStatus(`Cannot start GitHub App connection: ${e.message}`, "error"); }
+  function startGitHubApp() {
+    const id = h("input", { id: "gh-installation", inputMode: "numeric", autocomplete: "off", spellcheck: false });
+    const cancel = h("button", { type: "button" }, "Cancel");
+    const verify = h("button", { type: "button", className: "primary", disabled: true }, "Verify installation");
+    const dialog = openDialog({
+      title: "Connect GitHub App", width: 440,
+      body: h("div", { className: "field" }, h("label", { htmlFor: id.id }, "Existing installation ID"), id),
+      footer: [cancel, verify],
+    });
+    id.oninput = () => { verify.disabled = !/^[1-9][0-9]*$/.test(id.value.trim()) || !Number.isSafeInteger(Number(id.value)); };
+    cancel.onclick = () => dialog.close();
+    verify.onclick = () => {
+      if (verify.disabled) return;
+      dialog.close();
+      return openGitHubAppSelect(id.value.trim());
+    };
   }
 
   function importPublicGitHub() {
@@ -1139,7 +1242,7 @@ const ConnectorsLogic = (() => {
       return;
     }
     openMenu(ev, [
-      ["Connect GitHub App…", startGitHubApp, "", state.github.configured ? "Installs or selects repositories from the Factory GitHub App" : "GitHub App is not configured", !state.github.configured],
+      ["Connect GitHub App…", startGitHubApp, "", state.github.configured ? "Selects repositories from an existing Factory GitHub App installation" : "GitHub App is not configured", !state.github.configured],
       ["Import public GitHub…", importPublicGitHub, "", "Imports and tests a public GitHub repository by URL"],
       ["New repository", () => editRepository(null), "", "Adds a Git repository"],
     ]);
@@ -1157,15 +1260,6 @@ const ConnectorsLogic = (() => {
       if (query) {
         const params = new URLSearchParams(query);
         if (cleanSub === "trello" && params.has("state")) void completeTrello(params);
-        const installID = params.get("github_installation_id");
-        const ghError = params.get("github_error");
-        if (ghError) {
-          location.replace("#connectors");
-          setStatus(ghError, "error");
-        } else if (installID) {
-          location.replace("#connectors");
-          openGitHubAppSelect(installID);
-        }
       }
       clearInterval(state.timer);
       // The dev pods are read again every 10 s while the page is open.
@@ -1182,7 +1276,7 @@ const ConnectorsLogic = (() => {
   const L = ConnectorsLogic;
   const enc = encodeURIComponent;
   const LOG = "@log", DIFF = "@diff";
-  const state = { id: "", pod: null, pods: [], gone: false, want: { view: "diff", path: "" }, shown: "", seq: 0, timer: null, treeFor: "" };
+  const state = { id: "", checkout: "", pod: null, pods: [], gone: false, want: { view: "diff", path: "" }, shown: "", seq: 0, timer: null, treeFor: "" };
   const detail = $("devpod-detail");
   const tree = createTree($("devpod-tree"), {
     onSelect(n) {
@@ -1208,11 +1302,20 @@ const ConnectorsLogic = (() => {
     const sep = () => h("span", { className: "sep" }, "·");
     if (!p) return h("div", { className: "run-meta" }, statusChip("idle", "Unknown"));
     const tip = p.repository ? DESTROY_TIP : "Shuts the dev pod down now; its files are lost";
+    const selected = p.checkouts?.find(c => c.alias === state.checkout);
     const info = p.repository
       ? [sep(), h("span", {}, h("span", { className: "muted" }, "Repository "), p.repository),
         sep(), h("span", { title: p.sourceCommit ? `Created from ${p.sourceBranch} at ${p.sourceCommit}` : `Created from ${p.sourceBranch}` }, h("span", { className: "muted" }, "Work branch "), p.workBranch),
         ...(p.sourceCommit ? [sep(), h("span", { title: `Pinned commit on ${p.sourceBranch}: ${p.sourceCommit}` }, h("span", { className: "muted" }, "Commit "), p.sourceCommit.slice(0, 7))] : [])]
       : [...(p.name ? [sep(), h("span", {}, p.name)] : []), sep(), h("span", { className: "muted" }, "No repository")];
+    if (p.checkouts?.some(c => c.alias !== "default")) {
+      const picker = h("select", { "aria-label": "Git checkout" },
+        h("option", { value: "", selected: !selected }, "Select checkout"),
+        ...p.checkouts.map(c => h("option", { value: c.alias, selected: selected === c }, c.alias)));
+      picker.onchange = () => { state.checkout = picker.value; state.shown = ""; loadView(++state.seq); };
+      info.splice(0, info.length, sep(), picker);
+      if (selected) info.push(sep(), h("span", { title: selected.start_commit }, [selected.repository, selected.provider, selected.instance, selected.remote_id, selected.source_branch, selected.work_branch, selected.start_commit, selected.read_only ? "Read only" : "Writable"].filter(Boolean).join(" · ")));
+    }
     const ttl = L.ttlText(p), left = L.timeLeft(p);
     const ttlParts = [
       ...(ttl ? [sep(), h("span", { title: L.ttlTip(p) || undefined }, h("span", { className: "muted" }, "TTL "), ttl)] : []),
@@ -1319,7 +1422,7 @@ const ConnectorsLogic = (() => {
       return [h("div", { className: "file-head" }, h("h3", { className: "section-title" }, "Commit log")),
         output.trim() ? h("div", { className: "file-block code source" }, output) : h("p", { className: "muted" }, "No commits")];
     }
-    const source = state.pod?.sourceBranch;
+    const source = state.pod?.checkouts?.find(c => c.alias === state.checkout)?.source_branch || state.pod?.sourceBranch;
     return [h("div", { className: "file-head" }, h("h3", { className: "section-title" }, source ? `Diff against ${source}` : "Diff")),
       output.trim()
         ? h("div", { className: "file-block code source diff" }, ...L.diffLines(output).map((line) => h("span", { className: `diff-line${line.kind ? ` diff-${line.kind}` : ""}` }, `${line.text}\n`)))
@@ -1336,7 +1439,12 @@ const ConnectorsLogic = (() => {
       fill(detail, h("div", { className: "section" }, metaLine(), emptyPanel("No files")));
       return;
     }
-    const url = view === "file" ? `${API}/${enc(state.id)}/file?path=${enc(path)}` : `${API}/${enc(state.id)}/${view}`;
+    if (view !== "file" && state.pod?.checkouts?.some(c => c.alias !== "default") && !state.checkout) {
+      if (!quiet) fill(detail, h("div", { className: "section" }, metaLine()));
+      return;
+    }
+    const suffix = state.checkout ? `?checkout=${enc(state.checkout)}` : "";
+    const url = view === "file" ? `${API}/${enc(state.id)}/file?path=${enc(path)}` : `${API}/${enc(state.id)}/${view}${suffix}`;
     let answer;
     try { answer = await api("GET", url); }
     catch (e) {
@@ -1442,7 +1550,7 @@ const ConnectorsLogic = (() => {
         return;
       }
       const seq = ++state.seq;
-      if (at.id !== state.id) { state.id = at.id; state.pod = null; state.treeFor = ""; state.shown = ""; tree.setRoots([]); fill(detail); }
+      if (at.id !== state.id) { state.checkout = ""; state.id = at.id; state.pod = null; state.treeFor = ""; state.shown = ""; tree.setRoots([]); fill(detail); }
       state.want = { view: at.view, path: at.path };
       open(seq);
       runIndex.refresh().catch(() => {}); // Destroy's warning names the run that holds the pod by its workflow

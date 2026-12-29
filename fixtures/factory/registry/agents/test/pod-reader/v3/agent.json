@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "name": "test/pod-reader",
+  "description": "Read each assigned checkout marker (9B model).",
+  "unpack_inputs": true,
+  "models": [
+    "qwen3.5-9b-mlx"
+  ],
+  "effort": "none",
+  "tools": [
+    "devpod/list_files",
+    "devpod/read_file"
+  ],
+  "max_turns": 24,
+  "timeout_seconds": 600,
+  "temperature": 0,
+  "output_contract": {
+    "format": "json",
+    "mappings": [
+      {
+        "path": "/nonce",
+        "type": "string",
+        "name": "nonce"
+      },
+      {
+        "path": "/evidence",
+        "type": "string",
+        "name": "evidence"
+      }
+    ]
+  }
+}

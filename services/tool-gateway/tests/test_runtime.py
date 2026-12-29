@@ -113,6 +113,45 @@ def test_scoped_artifact_and_successor() -> None:
     runtime.check_arguments(CALLER, "factory/put_artifact", {"object_id": f"runs/{TRACE}/artifacts/result"})
     runtime.check_arguments(CALLER, "factory/agent_create", {"settings": {"tools": ["factory/agent_get"]}})
     runtime.check_arguments(CALLER, "skills/read_skill", {"agent": ACTOR, "run": TRACE, "skill": "test/docs", "version": "v1", "pod": ""})
+    with_pod = {**CALLER, "pod": "pod-123"}
+    runtime.check_arguments(with_pod, "skills/read_skill", {"agent": ACTOR, "run": TRACE, "skill": "test/docs", "version": "v1", "pod": ""})
+    with pytest.raises(PermissionError):
+        runtime.check_arguments(with_pod, "skills/read_skill", {"agent": ACTOR, "run": TRACE, "skill": "test/docs", "version": "v1", "pod": "other"})
+
+
+def test_workspace_alias_checkout_and_access_are_bound_to_assignment() -> None:
+    caller = {
+        **CALLER,
+        "pods": [
+            {
+                "alias": "web",
+                "pod_id": "physical-web",
+                "access": "write",
+                "checkouts": [{"alias": "ui"}, {"alias": "lib", "read_only": True}],
+            },
+            {"alias": "api", "pod_id": "physical-api", "access": "read", "checkouts": [{"alias": "default"}]},
+        ],
+    }
+    runtime.check_arguments(
+        caller,
+        "devpod/read_file",
+        {"agent": ACTOR, "run": TRACE, "pod": "physical-web", "pod_alias": "web", "checkout": "lib"},
+    )
+    runtime.check_arguments(
+        caller,
+        "devpod/write_file",
+        {"agent": ACTOR, "run": TRACE, "pod": "physical-web", "pod_alias": "web", "checkout": "ui"},
+    )
+    denied = [
+        {"pod": "physical-api", "pod_alias": "api", "checkout": "default"},
+        {"pod": "physical-web", "pod_alias": "web", "checkout": "lib"},
+        {"pod": "physical-web", "pod_alias": "api", "checkout": "ui"},
+        {"pod": "other", "pod_alias": "web", "checkout": "ui"},
+        {"pod": "physical-web", "pod_alias": "web", "checkout": "other"},
+    ]
+    for target in denied:
+        with pytest.raises(PermissionError):
+            runtime.check_arguments(caller, "devpod/write_file", {"agent": ACTOR, "run": TRACE, **target})
 
 
 def test_author_can_only_delegate_explicit_pinned_skills_and_commands() -> None:

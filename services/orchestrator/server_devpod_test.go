@@ -137,7 +137,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 	before, _ := workflowObjects(workflows)
 	podStep := `{"id":"pod","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/x"}`
 	for name, tc := range map[string]struct{ steps, want string }{
-		"two pods":        {podStep + `,{"id":"pod2","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/y"}`, "only one"},
+		"two pods":        {podStep + `,{"id":"pod2","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"agent/y"},{"id":"inspect","service":"agent","agent":"a@v1","depends_on":["pod","pod2"]}`, "explicit pods"},
 		"command no pod":  {`{"id":"verify","service":"command","command":"./verify.sh"}`, "must depend on the devpod step"},
 		"stop no pod":     {podStep + `,{"id":"stop","service":"devpod-stop"}`, "must depend on the devpod step"},
 		"same branch":     {`{"id":"pod","service":"devpod","repository":"claims-build","source_branch":"main","work_branch":"main"}`, "must differ"},

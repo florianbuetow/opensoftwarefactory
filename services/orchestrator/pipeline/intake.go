@@ -25,6 +25,7 @@ var (
 		"protected", "rules", "command", "allow_failure", "depends_on", "timeout", "max_attempts", "capacity", "size",
 		"input_timeout", "position", "source_commit", "timeout_seconds", "timeout_mode", "read_only",
 		"human", "entry_channel", "stop_on_exit", "function", "params", "files",
+		"pods", "member_pods", "pod_alias", "checkout", "checkouts",
 	}
 )
 

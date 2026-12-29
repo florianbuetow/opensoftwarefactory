@@ -5,7 +5,11 @@
       "version": 4,
       "description": "List Trello boards, Linear issues and accessible Atlassian sites.",
       "steps": [
-        { "id": "list", "service": "agent", "agent": "test/connector-list@v4" }
+        {
+          "id": "list",
+          "service": "agent",
+          "agent": "test/connector-list@v4"
+        }
       ]
     },
     {
@@ -13,7 +17,11 @@
       "version": 3,
       "description": "List Trello boards, Linear issues and accessible Atlassian sites.",
       "steps": [
-        { "id": "list", "service": "agent", "agent": "test/connector-list@v3" }
+        {
+          "id": "list",
+          "service": "agent",
+          "agent": "test/connector-list@v3"
+        }
       ]
     },
     {
@@ -21,7 +29,11 @@
       "version": 2,
       "description": "Read-only connector discovery check.",
       "steps": [
-        { "id": "list", "service": "agent", "agent": "test/connector-list@v2" }
+        {
+          "id": "list",
+          "service": "agent",
+          "agent": "test/connector-list@v2"
+        }
       ]
     },
     {
@@ -29,7 +41,11 @@
       "version": 1,
       "description": "Read-only connector discovery check.",
       "steps": [
-        { "id": "list", "service": "agent", "agent": "test/connector-list@v1" }
+        {
+          "id": "list",
+          "service": "agent",
+          "agent": "test/connector-list@v1"
+        }
       ]
     },
     {
@@ -37,7 +53,21 @@
       "version": 1,
       "description": "Exercise failure attribution when the lead agent times out during its team turn.",
       "steps": [
-        { "id": "review", "service": "team", "agent": "test/echo@v1", "agents": ["test/chat@v1"], "channels": [["echo", "chat"]], "timeout": "1ms" }
+        {
+          "id": "review",
+          "service": "team",
+          "agent": "test/echo@v1",
+          "agents": [
+            "test/chat@v1"
+          ],
+          "channels": [
+            [
+              "echo",
+              "chat"
+            ]
+          ],
+          "timeout": "1ms"
+        }
       ]
     },
     {
@@ -45,7 +75,11 @@
       "version": 1,
       "description": "Exercise a failing team inside a child workflow before it produces output.",
       "steps": [
-        { "id": "check", "service": "workflow", "workflow": "test/team-turn-timeout@v1" }
+        {
+          "id": "check",
+          "service": "workflow",
+          "workflow": "test/team-turn-timeout@v1"
+        }
       ]
     },
     {
@@ -53,7 +87,15 @@
       "version": 1,
       "description": "Test workflow: one agent step. Used by the factory's own tests; runs of it are removed by the test that starts them.",
       "steps": [
-        { "id": "answer", "service": "agent", "agent": "test/echo@v1", "position": { "x": 0, "y": 40 } }
+        {
+          "id": "answer",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        }
       ]
     },
     {
@@ -61,9 +103,39 @@
       "version": 1,
       "description": "Test workflow: an agent step, an interactive step that waits for a person, and an agent step after it. Used by the factory's own tests; runs of it are removed by the test that starts them.",
       "steps": [
-        { "id": "answer", "service": "agent", "agent": "test/echo@v1", "position": { "x": 0, "y": 40 } },
-        { "id": "talk", "service": "interactive", "agent": "test/chat@v1", "depends_on": ["answer"], "position": { "x": 0, "y": 176 } },
-        { "id": "after", "service": "agent", "agent": "test/echo@v1", "depends_on": ["talk"], "position": { "x": 0, "y": 312 } }
+        {
+          "id": "answer",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        },
+        {
+          "id": "talk",
+          "service": "interactive",
+          "agent": "test/chat@v1",
+          "depends_on": [
+            "answer"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
+        },
+        {
+          "id": "after",
+          "service": "agent",
+          "agent": "test/echo@v1",
+          "depends_on": [
+            "talk"
+          ],
+          "position": {
+            "x": 0,
+            "y": 312
+          }
+        }
       ]
     },
     {
@@ -75,10 +147,22 @@
           "id": "team",
           "service": "team",
           "agent": "test/echo@v1",
-          "agents": ["test/chat@v1"],
-          "workflows": ["test/one-step@v1"],
-          "channels": [["echo", "chat"]],
-          "position": { "x": 0, "y": 40 }
+          "agents": [
+            "test/chat@v1"
+          ],
+          "workflows": [
+            "test/one-step@v1"
+          ],
+          "channels": [
+            [
+              "echo",
+              "chat"
+            ]
+          ],
+          "position": {
+            "x": 0,
+            "y": 40
+          }
         }
       ]
     },
@@ -91,11 +175,21 @@
           "id": "dispatch",
           "service": "team",
           "agent": "test/foreman@v1",
-          "agents": ["test/subagent@v1"],
-          "channels": [["foreman", "subagent"]],
+          "agents": [
+            "test/subagent@v1"
+          ],
+          "channels": [
+            [
+              "foreman",
+              "subagent"
+            ]
+          ],
           "max_turns": 8,
           "timeout": "5m",
-          "position": { "x": 0, "y": 40 }
+          "position": {
+            "x": 0,
+            "y": 40
+          }
         }
       ]
     },
@@ -108,11 +202,21 @@
           "id": "dispatch",
           "service": "team",
           "agent": "test/foreman@v2",
-          "agents": ["test/subagent@v2"],
-          "channels": [["foreman", "subagent"]],
+          "agents": [
+            "test/subagent@v2"
+          ],
+          "channels": [
+            [
+              "foreman",
+              "subagent"
+            ]
+          ],
           "max_turns": 8,
           "timeout": "5m",
-          "position": { "x": 0, "y": 40 }
+          "position": {
+            "x": 0,
+            "y": 40
+          }
         }
       ]
     },
@@ -127,20 +231,33 @@
           "repository": "{event.repository}",
           "source_branch": "{event.source_branch}",
           "work_branch": "agent/{trace_id}",
-          "position": { "x": 0, "y": 40 }
+          "position": {
+            "x": 0,
+            "y": 40
+          }
         },
         {
           "id": "implement",
           "service": "agent",
           "agent": "test/echo@v1",
-          "depends_on": ["pod"],
-          "position": { "x": 0, "y": 176 }
+          "depends_on": [
+            "pod"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
         },
         {
           "id": "stop",
           "service": "devpod-stop",
-          "depends_on": ["implement"],
-          "position": { "x": 0, "y": 312 }
+          "depends_on": [
+            "implement"
+          ],
+          "position": {
+            "x": 0,
+            "y": 312
+          }
         }
       ]
     },
@@ -156,20 +273,33 @@
           "source_branch": "{event.head_branch}",
           "source_commit": "{event.head_sha}",
           "read_only": true,
-          "position": { "x": 0, "y": 40 }
+          "position": {
+            "x": 0,
+            "y": 40
+          }
         },
         {
           "id": "review",
           "service": "agent",
           "agent": "test/echo@v1",
-          "depends_on": ["pod"],
-          "position": { "x": 0, "y": 176 }
+          "depends_on": [
+            "pod"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
         },
         {
           "id": "stop",
           "service": "devpod-stop",
-          "depends_on": ["review"],
-          "position": { "x": 0, "y": 312 }
+          "depends_on": [
+            "review"
+          ],
+          "position": {
+            "x": 0,
+            "y": 312
+          }
         }
       ]
     },
@@ -183,14 +313,22 @@
           "service": "devpod",
           "timeout_seconds": 15,
           "timeout_mode": "after_start",
-          "position": { "x": 0, "y": 40 }
+          "position": {
+            "x": 0,
+            "y": 40
+          }
         },
         {
           "id": "work",
           "service": "agent",
           "agent": "test/echo@v1",
-          "depends_on": ["pod"],
-          "position": { "x": 0, "y": 176 }
+          "depends_on": [
+            "pod"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
         }
       ]
     },
@@ -202,14 +340,22 @@
           "id": "watch",
           "service": "agent",
           "agent": "test/watcher@v1",
-          "position": { "x": 200, "y": 40 }
+          "position": {
+            "x": 200,
+            "y": 40
+          }
         },
         {
           "id": "cleanup",
           "service": "agent",
           "agent": "test/echo@v1",
-          "depends_on": ["watch"],
-          "position": { "x": 200, "y": 140 }
+          "depends_on": [
+            "watch"
+          ],
+          "position": {
+            "x": 200,
+            "y": 140
+          }
         }
       ]
     },
@@ -218,7 +364,21 @@
       "version": 2,
       "description": "Exercise failure attribution when the lead agent times out during its team turn.",
       "steps": [
-        {"id": "review", "service": "team", "agent": "test/echo@v2", "agents": ["test/chat@v2"], "channels": [["echo", "chat"]], "timeout": "1ms"}
+        {
+          "id": "review",
+          "service": "team",
+          "agent": "test/echo@v2",
+          "agents": [
+            "test/chat@v2"
+          ],
+          "channels": [
+            [
+              "echo",
+              "chat"
+            ]
+          ],
+          "timeout": "1ms"
+        }
       ]
     },
     {
@@ -226,7 +386,15 @@
       "version": 2,
       "description": "Test workflow: one agent step. Used by the factory's own tests; runs of it are removed by the test that starts them.",
       "steps": [
-        {"id": "answer", "service": "agent", "agent": "test/echo@v2", "position": {"x": 0, "y": 40}}
+        {
+          "id": "answer",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        }
       ]
     },
     {
@@ -234,9 +402,39 @@
       "version": 2,
       "description": "Test workflow: an agent step, an interactive step that waits for a person, and an agent step after it. Used by the factory's own tests; runs of it are removed by the test that starts them.",
       "steps": [
-        {"id": "answer", "service": "agent", "agent": "test/echo@v2", "position": {"x": 0, "y": 40}},
-        {"id": "talk", "service": "interactive", "agent": "test/chat@v2", "depends_on": ["answer"], "position": {"x": 0, "y": 176}},
-        {"id": "after", "service": "agent", "agent": "test/echo@v2", "depends_on": ["talk"], "position": {"x": 0, "y": 312}}
+        {
+          "id": "answer",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        },
+        {
+          "id": "talk",
+          "service": "interactive",
+          "agent": "test/chat@v2",
+          "depends_on": [
+            "answer"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
+        },
+        {
+          "id": "after",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "depends_on": [
+            "talk"
+          ],
+          "position": {
+            "x": 0,
+            "y": 312
+          }
+        }
       ]
     },
     {
@@ -244,9 +442,40 @@
       "version": 2,
       "description": "Test workflow: clone the triggering GitHub repository on a trace work branch, run an agent step, and inspect changes.",
       "steps": [
-        {"id": "pod", "service": "devpod", "repository": "{event.repository}", "source_branch": "{event.source_branch}", "work_branch": "agent/{trace_id}", "position": {"x": 0, "y": 40}},
-        {"id": "implement", "service": "agent", "agent": "test/echo@v2", "depends_on": ["pod"], "position": {"x": 0, "y": 176}},
-        {"id": "stop", "service": "devpod-stop", "depends_on": ["implement"], "position": {"x": 0, "y": 312}}
+        {
+          "id": "pod",
+          "service": "devpod",
+          "repository": "{event.repository}",
+          "source_branch": "{event.source_branch}",
+          "work_branch": "agent/{trace_id}",
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        },
+        {
+          "id": "implement",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "depends_on": [
+            "pod"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "depends_on": [
+            "implement"
+          ],
+          "position": {
+            "x": 0,
+            "y": 312
+          }
+        }
       ]
     },
     {
@@ -254,9 +483,41 @@
       "version": 2,
       "description": "Test workflow: check out a pull request head read-only without creating a work branch and run a review step.",
       "steps": [
-        {"id": "pod", "service": "devpod", "repository": "{event.repository}", "source_branch": "{event.head_branch}", "source_commit": "{event.head_sha}", "read_only": true, "position": {"x": 0, "y": 40}},
-        {"id": "review", "service": "agent", "agent": "test/echo@v2", "depends_on": ["pod"], "position": {"x": 0, "y": 176}},
-        {"id": "stop", "service": "devpod-stop", "depends_on": ["review"], "position": {"x": 0, "y": 312}}
+        {
+          "id": "pod",
+          "service": "devpod",
+          "repository": "{event.repository}",
+          "source_branch": "{event.head_branch}",
+          "source_commit": "{event.head_sha}",
+          "read_only": true,
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        },
+        {
+          "id": "review",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "depends_on": [
+            "pod"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "depends_on": [
+            "review"
+          ],
+          "position": {
+            "x": 0,
+            "y": 312
+          }
+        }
       ]
     },
     {
@@ -264,8 +525,28 @@
       "version": 2,
       "description": "Test workflow: start a repository-less dev pod with an after_start timeout and verify it auto-shuts down after expiry.",
       "steps": [
-        {"id": "pod", "service": "devpod", "timeout_seconds": 15, "timeout_mode": "after_start", "position": {"x": 0, "y": 40}},
-        {"id": "work", "service": "agent", "agent": "test/echo@v2", "depends_on": ["pod"], "position": {"x": 0, "y": 176}}
+        {
+          "id": "pod",
+          "service": "devpod",
+          "timeout_seconds": 15,
+          "timeout_mode": "after_start",
+          "position": {
+            "x": 0,
+            "y": 40
+          }
+        },
+        {
+          "id": "work",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "depends_on": [
+            "pod"
+          ],
+          "position": {
+            "x": 0,
+            "y": 176
+          }
+        }
       ]
     },
     {
@@ -273,8 +554,27 @@
       "version": 2,
       "description": "Test workflow with a persistent watcher agent followed by a cleanup agent for shutdown e2e checks.",
       "steps": [
-        {"id": "watch", "service": "agent", "agent": "test/watcher@v2", "position": {"x": 200, "y": 40}},
-        {"id": "cleanup", "service": "agent", "agent": "test/echo@v2", "depends_on": ["watch"], "position": {"x": 200, "y": 140}}
+        {
+          "id": "watch",
+          "service": "agent",
+          "agent": "test/watcher@v2",
+          "position": {
+            "x": 200,
+            "y": 40
+          }
+        },
+        {
+          "id": "cleanup",
+          "service": "agent",
+          "agent": "test/echo@v2",
+          "depends_on": [
+            "watch"
+          ],
+          "position": {
+            "x": 200,
+            "y": 140
+          }
+        }
       ]
     },
     {
@@ -282,8 +582,19 @@
       "version": 1,
       "description": "A read-only Factory agent inspects a pinned version, then waits for a person.",
       "steps": [
-        {"id": "inspect", "service": "agent", "agent": "test/catalog-reader@v1"},
-        {"id": "review", "service": "gate", "question": "Accept the catalog result?", "depends_on": ["inspect"]}
+        {
+          "id": "inspect",
+          "service": "agent",
+          "agent": "test/catalog-reader@v1"
+        },
+        {
+          "id": "review",
+          "service": "gate",
+          "question": "Accept the catalog result?",
+          "depends_on": [
+            "inspect"
+          ]
+        }
       ]
     },
     {
@@ -291,7 +602,11 @@
       "version": 4,
       "description": "Review a finished workflow event using its pinned graph and original trace ID.",
       "steps": [
-        {"id": "rate", "service": "agent", "agent": "test/event-reviewer@v4"}
+        {
+          "id": "rate",
+          "service": "agent",
+          "agent": "test/event-reviewer@v4"
+        }
       ]
     },
     {
@@ -299,7 +614,6854 @@
       "version": 1,
       "description": "Read entities and memories from Mem0 via MCP.",
       "steps": [
-        { "id": "read", "service": "agent", "agent": "test/mem0-reader@v1" }
+        {
+          "id": "read",
+          "service": "agent",
+          "agent": "test/mem0-reader@v1"
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "independent",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "web"
+          ],
+          "pods": [
+            "web"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-two-agents",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v1",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-two-agents",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "review",
+          "service": "gate",
+          "question": "Accept both receipts?",
+          "depends_on": [
+            "writer"
+          ],
+          "on_reject": "writer",
+          "max_rejections": 1
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v1",
+          "depends_on": [
+            "review"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/parallel-pod-readers",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v1",
+          "agents": [
+            "test/pod-peer-a@v1",
+            "test/pod-peer-b@v1"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web",
+              "api"
+            ],
+            "pod-peer-b": [
+              "web",
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v1",
+          "agents": [
+            "test/pod-peer-a@v1",
+            "test/pod-peer-b@v1"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-subsets",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "lib",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-lib",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "read_only": true
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v1",
+          "agents": [
+            "test/pod-peer-a@v1",
+            "test/pod-peer-b@v1"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "pods": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api",
+              "lib"
+            ],
+            "pod-peer-a": [
+              "web",
+              "lib"
+            ],
+            "pod-peer-b": [
+              "api",
+              "lib"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-isolation",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "probe",
+          "service": "agent",
+          "agent": "test/pod-probe@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "unrelated",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [],
+          "pods": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-checkouts",
+      "version": 1,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "build"
+          ],
+          "pods": [
+            "build"
+          ]
+        },
+        {
+          "id": "check",
+          "service": "command",
+          "command": "sh check.sh",
+          "pod_alias": "build",
+          "checkout": "web",
+          "depends_on": [
+            "reader"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-mixed",
+      "version": 1,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "build",
+            "api"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v1",
+          "depends_on": [
+            "reader"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-publish",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "publisher",
+          "service": "agent",
+          "agent": "test/pod-publisher@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "inspector",
+          "service": "agent",
+          "agent": "test/pod-inspector@v1",
+          "depends_on": [
+            "publisher"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-publish",
+      "version": 2,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "api",
+              "repository": "test-api",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/api-{trace_id}"
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "publisher",
+          "service": "agent",
+          "agent": "test/pod-publisher@v1",
+          "depends_on": [
+            "build"
+          ],
+          "pods": [
+            "build"
+          ]
+        },
+        {
+          "id": "inspector",
+          "service": "agent",
+          "agent": "test/pod-inspector@v1",
+          "depends_on": [
+            "publisher"
+          ],
+          "pods": [
+            "build"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/provider-intake",
+      "version": 1,
+      "steps": [
+        {
+          "id": "event",
+          "service": "devpod",
+          "repository": "{event.repository}",
+          "source_branch": "{event.source_branch}",
+          "source_commit": "{event.head_sha}",
+          "read_only": true,
+          "stop_on_exit": true
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "event"
+          ],
+          "pods": [
+            "event"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-child",
+      "version": 1,
+      "steps": [
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-parent",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-child@v1",
+          "pods": [
+            "api"
+          ],
+          "depends_on": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-lifecycle",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "pod_alias": "api",
+          "depends_on": [
+            "command"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "stop"
+          ],
+          "pods": [
+            "web"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-targets",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v1",
+          "depends_on": [
+            "command"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "script"
+          ],
+          "pods": [
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-targets",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v1",
+          "depends_on": [
+            "command"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "script"
+          ],
+          "pods": [
+            "web"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-replay",
+      "version": 1,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-pair",
+      "version": 1,
+      "description": "Read two independent empty devpods with distinct unknown markers and independently verify both files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v1",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-pair",
+      "version": 2,
+      "description": "Read two independent empty devpods with distinct unknown markers and independently verify both files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-sequential",
+      "version": 1,
+      "description": "Sequential writer and reviewer share two independent repository-free devpods and commands verify both markers and receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v1",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v1",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-team",
+      "version": 1,
+      "description": "A team uses disjoint repository-free devpods and commands independently verify its random markers and member receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v2",
+          "agents": [
+            "test/pod-peer-a@v2",
+            "test/pod-peer-b@v2"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-child",
+      "version": 1,
+      "description": "A borrowed repository-free devpod is read and receives the child receipt.",
+      "steps": [
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v1",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parent",
+      "version": 1,
+      "description": "A child borrows only api while its parent retains both repository-free devpods and verifies marker and receipt files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-empty-child@v1",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-sequential",
+      "version": 2,
+      "description": "Sequential writer and reviewer share two independent repository-free devpods and commands verify both markers and receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v2",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-child",
+      "version": 2,
+      "description": "A borrowed repository-free devpod is read and receives the child receipt.",
+      "steps": [
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v2",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parent",
+      "version": 2,
+      "description": "A child borrows only api while its parent retains both repository-free devpods and verifies marker and receipt files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-empty-child@v2",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-team",
+      "version": 2,
+      "description": "A team uses disjoint repository-free devpods and commands independently verify its random markers and member receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v3",
+          "agents": [
+            "test/pod-peer-a@v2",
+            "test/pod-peer-b@v2"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parallel",
+      "version": 1,
+      "description": "Two independent readers overlap on both repository-free workspaces.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "peer",
+          "service": "agent",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader",
+            "peer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader",
+            "peer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 1,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v2",
+          "depends_on": [
+            "command"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "script"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-lifecycle",
+      "version": 1,
+      "description": "Explicitly stop api after its last command while web remains held and usable.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "use-api",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "stop-api",
+          "service": "devpod-stop",
+          "depends_on": [
+            "use-api"
+          ],
+          "pod_alias": "api"
+        },
+        {
+          "id": "read-web",
+          "service": "agent",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "stop-api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "read-web"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-cancel",
+      "version": 1,
+      "description": "Wait in an interactive session with two repository-free devpods so forced shutdown must revoke and clean both.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "wait",
+          "service": "interactive",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-rejection",
+      "version": 1,
+      "description": "A rejection reopens the same two held workspaces and only corrected receipts reach the reviewer.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "review",
+          "service": "gate",
+          "question": "Are the test receipts correct?",
+          "depends_on": [
+            "writer"
+          ],
+          "on_reject": "writer",
+          "max_rejections": 1
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v2",
+          "depends_on": [
+            "writer",
+            "review"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 2,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v3",
+          "depends_on": [
+            "prepare-web"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "script",
+            "command"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 3,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v3",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v2",
+          "depends_on": [
+            "script",
+            "command"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-isolation",
+      "version": 1,
+      "description": "A scoped writer receives web only. Independent commands check web and verify that api was never written.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "probe",
+          "service": "agent",
+          "agent": "test/pod-probe@v2",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-marker",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "probe"
+          ]
+        },
+        {
+          "id": "verify-receipt",
+          "service": "command",
+          "command": "cat evidence/receipt.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "verify-marker"
+          ]
+        },
+        {
+          "id": "verify-absent",
+          "service": "command",
+          "command": "test ! -e evidence/receipt.txt && cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "probe"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v3",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v4",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 5,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v5",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-pair",
+      "version": 3,
+      "description": "Read two independent empty devpods with distinct unknown markers and independently verify both files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parallel",
+      "version": 2,
+      "description": "Two independent readers overlap on both repository-free workspaces.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "peer",
+          "service": "agent",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader",
+            "peer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader",
+            "peer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-isolation",
+      "version": 2,
+      "description": "A scoped writer receives web only. Independent commands check web and verify that api was never written.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "probe",
+          "service": "agent",
+          "agent": "test/pod-probe@v3",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-marker",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "probe"
+          ]
+        },
+        {
+          "id": "verify-receipt",
+          "service": "command",
+          "command": "cat evidence/receipt.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "verify-marker"
+          ]
+        },
+        {
+          "id": "verify-absent",
+          "service": "command",
+          "command": "test ! -e evidence/receipt.txt && cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "probe"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-sequential",
+      "version": 3,
+      "description": "Sequential writer and reviewer share two independent repository-free devpods and commands verify both markers and receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v3",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v3",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-team",
+      "version": 3,
+      "description": "A team uses disjoint repository-free devpods and commands independently verify its random markers and member receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v4",
+          "agents": [
+            "test/pod-peer-a@v3",
+            "test/pod-peer-b@v3"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-child",
+      "version": 3,
+      "description": "A borrowed repository-free devpod is read and receives the child receipt.",
+      "steps": [
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v3",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parent",
+      "version": 3,
+      "description": "A child borrows only api while its parent retains both repository-free devpods and verifies marker and receipt files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-empty-child@v3",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "prepare-web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-rejection",
+      "version": 2,
+      "description": "A rejection reopens the same two held workspaces and only corrected receipts reach the reviewer.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v3",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "review",
+          "service": "gate",
+          "question": "Are the test receipts correct?",
+          "depends_on": [
+            "writer"
+          ],
+          "on_reject": "writer",
+          "max_rejections": 1
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v3",
+          "depends_on": [
+            "writer",
+            "review"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 6,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-two-agents",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v4",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v4",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/parallel-pod-readers",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v4",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v5",
+          "agents": [
+            "test/pod-peer-a@v4",
+            "test/pod-peer-b@v4"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web",
+              "api"
+            ],
+            "pod-peer-b": [
+              "web",
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v5",
+          "agents": [
+            "test/pod-peer-a@v4",
+            "test/pod-peer-b@v4"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-subsets",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "lib",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-lib",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "read_only": true
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v5",
+          "agents": [
+            "test/pod-peer-a@v4",
+            "test/pod-peer-b@v4"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "pods": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api",
+              "lib"
+            ],
+            "pod-peer-a": [
+              "web",
+              "lib"
+            ],
+            "pod-peer-b": [
+              "api",
+              "lib"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-isolation",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "probe",
+          "service": "agent",
+          "agent": "test/pod-probe@v4",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "unrelated",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [],
+          "pods": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-child",
+      "version": 2,
+      "steps": [
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-parent",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-child@v2",
+          "pods": [
+            "api"
+          ],
+          "depends_on": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [
+            "web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-checkouts",
+      "version": 2,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [
+            "build"
+          ],
+          "pods": [
+            "build"
+          ]
+        },
+        {
+          "id": "check",
+          "service": "command",
+          "command": "sh check.sh",
+          "pod_alias": "build",
+          "checkout": "web",
+          "depends_on": [
+            "reader"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-mixed",
+      "version": 2,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [
+            "build",
+            "api"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v4",
+          "depends_on": [
+            "reader"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-lifecycle",
+      "version": 2,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "pod_alias": "api",
+          "depends_on": [
+            "command"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v7",
+          "depends_on": [
+            "stop"
+          ],
+          "pods": [
+            "web"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 4,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v4",
+          "depends_on": [
+            "prepare-web"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "script",
+            "command"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 5,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v4",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "script",
+            "command"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-lifecycle",
+      "version": 2,
+      "description": "Explicitly stop api after its last command while web remains held and usable.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "use-api",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "stop-api",
+          "service": "devpod-stop",
+          "depends_on": [
+            "use-api"
+          ],
+          "pod_alias": "api"
+        },
+        {
+          "id": "read-web",
+          "service": "agent",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "prepare-web",
+            "stop-api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "read-web"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-cancel",
+      "version": 2,
+      "description": "Wait in an interactive session with two repository-free devpods so forced shutdown must revoke and clean both.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "wait",
+          "service": "interactive",
+          "agent": "test/pod-reader@v6",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-pair",
+      "version": 4,
+      "description": "Read two independent empty devpods with distinct unknown markers and independently verify both files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parallel",
+      "version": 3,
+      "description": "Two independent readers overlap on both repository-free workspaces.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "peer",
+          "service": "agent",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader",
+            "peer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "reader",
+            "peer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-isolation",
+      "version": 3,
+      "description": "A scoped writer receives web only. Independent commands check web and verify that api was never written.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "probe",
+          "service": "agent",
+          "agent": "test/pod-probe@v5",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-marker",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "probe"
+          ]
+        },
+        {
+          "id": "verify-receipt",
+          "service": "command",
+          "command": "cat evidence/receipt.txt",
+          "pod_alias": "web",
+          "depends_on": [
+            "verify-marker"
+          ]
+        },
+        {
+          "id": "verify-absent",
+          "service": "command",
+          "command": "test ! -e evidence/receipt.txt && cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "probe"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-sequential",
+      "version": 4,
+      "description": "Sequential writer and reviewer share two independent repository-free devpods and commands verify both markers and receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v5",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v5",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-team",
+      "version": 4,
+      "description": "A team uses disjoint repository-free devpods and commands independently verify its random markers and member receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v6",
+          "agents": [
+            "test/pod-peer-a@v5",
+            "test/pod-peer-b@v5"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "team"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-child",
+      "version": 4,
+      "description": "A borrowed repository-free devpod is read and receives the child receipt.",
+      "steps": [
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v5",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parent",
+      "version": 4,
+      "description": "A child borrows only api while its parent retains both repository-free devpods and verifies marker and receipt files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-empty-child@v4",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "prepare-web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-rejection",
+      "version": 3,
+      "description": "A rejection reopens the same two held workspaces and only corrected receipts reach the reviewer.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v5",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "review",
+          "service": "gate",
+          "question": "Are the test receipts correct?",
+          "depends_on": [
+            "writer"
+          ],
+          "on_reject": "writer",
+          "max_rejections": 1
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v5",
+          "depends_on": [
+            "writer",
+            "review"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 7,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-two-agents",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v6",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v6",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/parallel-pod-readers",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v6",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 5,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v7",
+          "agents": [
+            "test/pod-peer-a@v6",
+            "test/pod-peer-b@v6"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web",
+              "api"
+            ],
+            "pod-peer-b": [
+              "web",
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 6,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v7",
+          "agents": [
+            "test/pod-peer-a@v6",
+            "test/pod-peer-b@v6"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-subsets",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "lib",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-lib",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "read_only": true
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v7",
+          "agents": [
+            "test/pod-peer-a@v6",
+            "test/pod-peer-b@v6"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "pods": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api",
+              "lib"
+            ],
+            "pod-peer-a": [
+              "web",
+              "lib"
+            ],
+            "pod-peer-b": [
+              "api",
+              "lib"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-isolation",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "probe",
+          "service": "agent",
+          "agent": "test/pod-probe@v6",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "unrelated",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [],
+          "pods": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-child",
+      "version": 3,
+      "steps": [
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-parent",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-child@v3",
+          "pods": [
+            "api"
+          ],
+          "depends_on": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [
+            "web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-checkouts",
+      "version": 3,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [
+            "build"
+          ],
+          "pods": [
+            "build"
+          ]
+        },
+        {
+          "id": "check",
+          "service": "command",
+          "command": "sh check.sh",
+          "pod_alias": "build",
+          "checkout": "web",
+          "depends_on": [
+            "reader"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-mixed",
+      "version": 3,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [
+            "build",
+            "api"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v6",
+          "depends_on": [
+            "reader"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-lifecycle",
+      "version": 3,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "pod_alias": "api",
+          "depends_on": [
+            "command"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v9",
+          "depends_on": [
+            "stop"
+          ],
+          "pods": [
+            "web"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 6,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v5",
+          "depends_on": [
+            "prepare-web"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "script",
+            "command"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-targets",
+      "version": 7,
+      "description": "Command, skill script and interactive chat target explicit independent repository-free devpods.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "script",
+          "service": "agent",
+          "agent": "test/pod-script@v5",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "interactive",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "script",
+            "command"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api",
+          "service": "command",
+          "depends_on": [
+            "verify-web"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-lifecycle",
+      "version": 3,
+      "description": "Explicitly stop api after its last command while web remains held and usable.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "use-api",
+          "service": "command",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "stop-api",
+          "service": "devpod-stop",
+          "depends_on": [
+            "use-api"
+          ],
+          "pod_alias": "api"
+        },
+        {
+          "id": "read-web",
+          "service": "agent",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "prepare-web",
+            "stop-api"
+          ],
+          "pods": [
+            "web"
+          ]
+        },
+        {
+          "id": "verify-web",
+          "service": "command",
+          "depends_on": [
+            "read-web"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-cancel",
+      "version": 3,
+      "description": "Wait in an interactive session with two repository-free devpods so forced shutdown must revoke and clean both.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "wait",
+          "service": "interactive",
+          "agent": "test/pod-reader@v8",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-sequential",
+      "version": 5,
+      "description": "Sequential writer and reviewer share two independent repository-free devpods and commands verify both markers and receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v7",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-rejection",
+      "version": 4,
+      "description": "A rejection reopens the same two held workspaces and only corrected receipts reach the reviewer.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v7",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "review",
+          "service": "gate",
+          "question": "Are the test receipts correct?",
+          "depends_on": [
+            "writer"
+          ],
+          "on_reject": "writer",
+          "max_rejections": 1
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "writer",
+            "review"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-one-agent",
+      "version": 8,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v10",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-two-agents",
+      "version": 5,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v7",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/parallel-pod-readers",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v10",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 7,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v8",
+          "agents": [
+            "test/pod-peer-a@v7",
+            "test/pod-peer-b@v7"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web",
+              "api"
+            ],
+            "pod-peer-b": [
+              "web",
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-team",
+      "version": 8,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v8",
+          "agents": [
+            "test/pod-peer-a@v7",
+            "test/pod-peer-b@v7"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api"
+            ],
+            "pod-peer-a": [
+              "web"
+            ],
+            "pod-peer-b": [
+              "api"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-subsets",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "lib",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-lib",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "read_only": true
+        },
+        {
+          "id": "team",
+          "service": "team",
+          "agent": "test/pod-lead@v8",
+          "agents": [
+            "test/pod-peer-a@v7",
+            "test/pod-peer-b@v7"
+          ],
+          "channels": [
+            [
+              "pod-lead",
+              "pod-peer-a"
+            ],
+            [
+              "pod-lead",
+              "pod-peer-b"
+            ]
+          ],
+          "max_turns": 20,
+          "depends_on": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "pods": [
+            "web",
+            "api",
+            "lib"
+          ],
+          "member_pods": {
+            "pod-lead": [
+              "web",
+              "api",
+              "lib"
+            ],
+            "pod-peer-a": [
+              "web",
+              "lib"
+            ],
+            "pod-peer-b": [
+              "api",
+              "lib"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "test/pod-child",
+      "version": 4,
+      "steps": [
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v10",
+          "depends_on": []
+        }
+      ]
+    },
+    {
+      "name": "test/pod-parent",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-child@v4",
+          "pods": [
+            "api"
+          ],
+          "depends_on": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v10",
+          "depends_on": [
+            "web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-checkouts",
+      "version": 4,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v10",
+          "depends_on": [
+            "build"
+          ],
+          "pods": [
+            "build"
+          ]
+        },
+        {
+          "id": "check",
+          "service": "command",
+          "command": "sh check.sh",
+          "pod_alias": "build",
+          "checkout": "web",
+          "depends_on": [
+            "reader"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-mixed",
+      "version": 4,
+      "steps": [
+        {
+          "id": "build",
+          "service": "devpod",
+          "checkouts": [
+            {
+              "alias": "web",
+              "repository": "test-web",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "work_branch": "test/web-{trace_id}"
+            },
+            {
+              "alias": "lib",
+              "repository": "test-lib",
+              "source_branch": "main",
+              "protected": [
+                "evidence/protected.txt"
+              ],
+              "read_only": true
+            }
+          ],
+          "stop_on_exit": true
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v10",
+          "depends_on": [
+            "build",
+            "api"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "reader"
+          ],
+          "pods": [
+            "build",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-sequential",
+      "version": 6,
+      "description": "Sequential writer and reviewer share two independent repository-free devpods and commands verify both markers and receipts.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v8",
+          "depends_on": [
+            "prepare-web",
+            "prepare-api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reviewer"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-web-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-web-marker"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/receipt.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/two-pods-two-agents",
+      "version": 6,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "writer",
+          "service": "agent",
+          "agent": "test/pod-writer@v8",
+          "depends_on": [
+            "web",
+            "api"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "reviewer",
+          "service": "agent",
+          "agent": "test/pod-reviewer@v7",
+          "depends_on": [
+            "writer"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-empty-parent",
+      "version": 5,
+      "description": "A child borrows only api while its parent retains both repository-free devpods and verifies marker and receipt files.",
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-web",
+          "service": "command",
+          "depends_on": [
+            "web"
+          ],
+          "pod_alias": "web",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true
+        },
+        {
+          "id": "prepare-api",
+          "service": "command",
+          "depends_on": [
+            "api"
+          ],
+          "pod_alias": "api",
+          "command": "mkdir -p evidence && cat /proc/sys/kernel/random/uuid > evidence/id.txt"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-empty-child@v4",
+          "depends_on": [
+            "prepare-api"
+          ],
+          "pods": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v11",
+          "depends_on": [
+            "prepare-web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "verify-web-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "web",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-marker",
+          "service": "command",
+          "depends_on": [
+            "reader"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/id.txt"
+        },
+        {
+          "id": "verify-api-receipt",
+          "service": "command",
+          "depends_on": [
+            "verify-api-marker"
+          ],
+          "pod_alias": "api",
+          "command": "cat evidence/receipt.txt"
+        }
+      ]
+    },
+    {
+      "name": "test/pod-parent",
+      "version": 5,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "child",
+          "service": "workflow",
+          "workflow": "test/pod-child@v4",
+          "pods": [
+            "api"
+          ],
+          "depends_on": [
+            "api"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v11",
+          "depends_on": [
+            "web",
+            "child"
+          ],
+          "pods": [
+            "web",
+            "api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "test/pod-lifecycle",
+      "version": 4,
+      "steps": [
+        {
+          "id": "web",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-web",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/web-{trace_id}"
+        },
+        {
+          "id": "api",
+          "service": "devpod",
+          "stop_on_exit": true,
+          "repository": "test-api",
+          "source_branch": "main",
+          "protected": [
+            "evidence/protected.txt"
+          ],
+          "work_branch": "test/api-{trace_id}"
+        },
+        {
+          "id": "command",
+          "service": "command",
+          "command": "cat evidence/id.txt",
+          "pod_alias": "api",
+          "depends_on": [
+            "web",
+            "api"
+          ]
+        },
+        {
+          "id": "stop",
+          "service": "devpod-stop",
+          "pod_alias": "api",
+          "depends_on": [
+            "command"
+          ]
+        },
+        {
+          "id": "reader",
+          "service": "agent",
+          "agent": "test/pod-reader@v11",
+          "depends_on": [
+            "stop"
+          ],
+          "pods": [
+            "web"
+          ]
+        }
       ]
     }
   ]

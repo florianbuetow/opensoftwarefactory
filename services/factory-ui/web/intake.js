@@ -15,6 +15,11 @@ const IntakeLogic = (() => {
     ["check_run.completed", "Check run completed"],
   ];
   const INTEGRATION_EVENTS = {
+    gitlab: ["push", "change_request.opened", "change_request.updated", "comment.created"],
+    forgejo: ["push", "change_request.opened", "change_request.updated", "comment.created"],
+    gitea: ["push", "change_request.opened", "change_request.updated", "comment.created"],
+    bitbucket: ["push", "change_request.opened", "change_request.updated", "comment.created"],
+    azure: ["push", "change_request.opened", "change_request.updated", "comment.created"],
     linear: ["issue.created", "issue.updated", "comment.created", "mention"],
     jira: ["issue.created", "issue.updated", "comment.created", "mention"],
     confluence: ["page.created", "page.updated", "comment.created", "mention"],
@@ -26,6 +31,11 @@ const IntakeLogic = (() => {
   const SOURCES = [
     { id: "factory", name: "Factory events", tip: "Runs of the factory's workflows, as they end", available: true },
     { id: "github", name: "GitHub events", tip: "Issues, pull requests, mentions, pushes, and checks from connected repositories", available: true },
+    { id: "gitlab", name: "GitLab events", tip: "Pushes, merge requests, and comments from connected GitLab repositories", available: true },
+    { id: "forgejo", name: "Forgejo / Codeberg events", tip: "Pushes, pull requests, and comments from connected Forgejo repositories", available: true },
+    { id: "gitea", name: "Gitea events", tip: "Pushes, pull requests, and comments from connected Gitea repositories", available: true },
+    { id: "bitbucket", name: "Bitbucket Cloud events", tip: "Pushes, pull requests, and comments from connected Bitbucket repositories", available: true },
+    { id: "azure", name: "Azure DevOps events", tip: "Pushes, pull requests, and comments from connected Azure repositories", available: true },
     { id: "linear", name: "Linear", tip: "Issues, comments, and @mentions from connected Linear instances", available: true },
     { id: "jira", name: "Jira", tip: "Issues, comments, and @mentions from connected Jira instances", available: true },
     { id: "confluence", name: "Confluence", tip: "Pages, comments, and @mentions from connected Confluence instances", available: true },
@@ -481,9 +491,11 @@ const IntakeLogic = (() => {
         api("GET", "/api/integrations/instances").catch(() => []),
       ]);
       if (!state.active || request !== state.request) return;
-      const ghRepos = (Array.isArray(repos) ? repos : repos?.repositories || []).filter((r) => r?.kind === "github" && r.name).map((r) => r.name).sort();
+      const repositoryRows = Array.isArray(repos) ? repos : repos?.repositories || [];
+      const ghRepos = repositoryRows.filter((r) => r?.kind === "github" && r.name).map((r) => r.name).sort();
       state.items = L.triggers(bindings); state.flows = L.workflows(flows); state.repos = ghRepos;
-      state.instances = (Array.isArray(extInstances) ? extInstances : []).filter((x) => x && x.id && x.kind).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+      const providerInstances = repositoryRows.filter((r) => L.isIntegrationSource(r?.kind) && r.name).map((r) => ({ id: r.name, name: r.name, kind: r.kind }));
+      state.instances = [...providerInstances, ...(Array.isArray(extInstances) ? extInstances : [])].filter((x) => x && x.id && x.kind).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
       state.error = ""; state.loaded = true;
     } catch (error) {
       if (!state.active || request !== state.request) return;

@@ -29,6 +29,7 @@ func TestRepositoriesAreStoredAndTheTokenIsNeverReturned(t *testing.T) {
 	}
 	want := map[string]any{
 		"name": "claims", "kind": "github", "url": "https://github.com/acme/claims.git", "default_branch": "main",
+		"instance": "https://github.com", "namespace": "acme", "remote_id": hashedRemoteID("github", "acme/claims"),
 		"setup_command": "", "timeout_seconds": 1800.0, "timeout_mode": "since_last_usage", "approve_publish": true, "credential": "read-write",
 	}
 	if !reflect.DeepEqual(out, want) {
@@ -80,11 +81,78 @@ func TestRepositoriesAreStoredAndTheTokenIsNeverReturned(t *testing.T) {
 	}
 }
 
+func TestProviderRepositoriesHaveStableRemoteIdentity(t *testing.T) {
+	w := newWorld(t)
+	cases := []struct {
+		name, kind, cloneURL, instance, namespace, remoteID string
+	}{
+		{"gitlab", "gitlab", "https://gitlab.example/acme/platform/app.git", "https://gitlab.example", "acme/platform", "project-314"},
+		{"forgejo", "forgejo", "https://codeberg.org/acme/app.git", "https://codeberg.org", "acme", "acme/app"},
+		{"gitea", "gitea", "https://git.example/acme/app.git", "https://git.example", "acme", "42"},
+		{"bitbucket", "bitbucket", "https://bitbucket.org/acme/app.git", "https://bitbucket.org", "acme", "{repository-uuid}"},
+		{"azure", "azure", "https://dev.azure.com/acme/platform/_git/app", "https://dev.azure.com/acme", "platform", "repository-uuid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, out := w.call("PUT", "/api/git/repositories/"+tc.name, map[string]any{
+				"kind": tc.kind, "url": tc.cloneURL, "instance": tc.instance,
+				"namespace": tc.namespace, "remote_id": tc.remoteID,
+			})
+			if status != http.StatusOK {
+				t.Fatalf("status %d: %v", status, out)
+			}
+			if out["instance"] != tc.instance || out["namespace"] != tc.namespace || out["remote_id"] != tc.remoteID {
+				t.Fatalf("identity = %v", out)
+			}
+		})
+	}
+	for name, body := range map[string]map[string]any{
+		"wrong-host":  {"kind": "gitlab", "url": "https://gitlab.example/acme/app.git", "instance": "https://other.example"},
+		"wrong-path":  {"kind": "forgejo", "url": "https://codeberg.org/group/subgroup/app.git"},
+		"wrong-azure": {"kind": "azure", "url": "https://dev.azure.com/acme/platform/app"},
+		"credentials": {"kind": "gitea", "url": "https://token@git.example/acme/app.git"},
+	} {
+		if status, out := w.call("PUT", "/api/git/repositories/"+name, body); status != http.StatusBadRequest || out["error"] == "" {
+			t.Fatalf("%s: status %d: %v", name, status, out)
+		}
+	}
+}
+
+func TestLegacyRepositoryIdentityIsNormalizedOnReadWithoutRewriting(t *testing.T) {
+	w := newWorld(t)
+	legacy := repository{Name: "legacy", Kind: kindPlain, URL: "http://git-host:8080/legacy.git", DefaultBranch: "main", Credential: credentialNone, TimeoutSeconds: 1800, TimeoutMode: timeoutModeSinceLastUsage}
+	if err := w.s.blobs.putJSON(t.Context(), repositoryObject(legacy.Name), legacy, "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	before := w.blobs.get(repositoryObject(legacy.Name))
+	status, got := w.call(http.MethodGet, "/api/git/repositories/legacy", nil)
+	if status != http.StatusOK || got["instance"] != "http://git-host:8080" || got["remote_id"] != "legacy" {
+		t.Fatalf("status %d: %v", status, got)
+	}
+	if after := w.blobs.get(repositoryObject(legacy.Name)); after != before {
+		t.Fatalf("legacy record was rewritten: %s", after)
+	}
+
+	status, got = w.call(http.MethodPut, "/api/git/repositories/verified", map[string]any{
+		"kind": kindGitHub, "url": "https://github.com/acme/verified.git", "github_repository_id": 9001,
+	})
+	if status != http.StatusOK || got["remote_id"] != "9001" {
+		t.Fatalf("verified GitHub identity: status %d: %v", status, got)
+	}
+	status, got = w.call(http.MethodPut, "/api/git/repositories/unverified", map[string]any{
+		"kind": kindGitHub, "url": "https://github.com/acme/unverified.git", "remote_id": "user-supplied",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("user-supplied GitHub identity accepted: %d %v", status, got)
+	}
+}
+
 func TestRepositoryDefaultsAndValidation(t *testing.T) {
 	w := newWorld(t)
 	status, out := w.call("PUT", "/api/git/repositories/claims-build", map[string]any{"url": "http://git-host:8080/claims-build.git"})
 	want := map[string]any{
 		"name": "claims-build", "kind": "plain", "url": "http://git-host:8080/claims-build.git", "default_branch": "main",
+		"instance": "http://git-host:8080", "remote_id": "claims-build",
 		"setup_command": "", "timeout_seconds": 1800.0, "timeout_mode": "since_last_usage", "approve_publish": false, "credential": "none",
 	}
 	if status != 200 || !reflect.DeepEqual(out, want) {
@@ -121,7 +189,7 @@ func TestCreatingADevPodClonesSetsUpProtectsAndLimitsTheNetwork(t *testing.T) {
 		t.Fatalf("calls into the pod = %v, want %v", got, want)
 	}
 	clone := w.pod.bodies["/clone"]
-	if clone["url"] != "http://git-host:8080/claims-build.git" || clone["source_branch"] != "main" || clone["work_branch"] != "agent/payment-date-1234abcd" || clone["author_email"] != authorEmail {
+	if clone["url"] != "http://git-host:8080/claims-build.git" || clone["source_branch"] != defaultBranch || clone["work_branch"] != "agent/payment-date-1234abcd" || clone["author_email"] != authorEmail {
 		t.Fatalf("clone = %v", clone)
 	}
 	if got := fmt.Sprint(w.pod.bodies["/protect"]["paths"]); got != "[tests/** verify.sh]" {
@@ -305,6 +373,78 @@ func TestAFailedCreationLeavesNothingBehind(t *testing.T) {
 	w.pod.exitCodes["make deps"] = 2
 	status, out = w.call("POST", "/api/devpods", map[string]any{"repository": "claims-build", "work_branch": "agent/x", "run": "r1"})
 	if status != 502 || !strings.Contains(as[string](t, out["error"]), "exit code 2") || len(w.kube.names(w.kube.pods)) != 0 {
+		t.Fatalf("status %d: %v", status, out)
+	}
+}
+
+func TestEveryReadinessPhaseCleansUpBeforeFailure(t *testing.T) {
+	cases := []struct {
+		name      string
+		configure func(*world)
+		body      map[string]any
+		message   string
+	}{
+		{"health", func(w *world) {
+			w.pod.failHealth = true
+			w.s.cfg.startTimeout = 20 * time.Millisecond
+			w.s.cfg.poll = time.Millisecond
+		}, map[string]any{"run": "run-health"}, "did not answer"},
+		{"clone", func(w *world) { w.pod.failClone = true }, map[string]any{"run": "run-clone", "repository": "claims-build", "work_branch": "agent/clone"}, "repository not found"},
+		{"protection", func(w *world) { w.pod.failProtect = true }, map[string]any{"run": "run-protect", "protected": []string{"locked/**"}}, "protection failure"},
+		{"network-policy", func(w *world) { w.kube.failCreateKind = "networkpolicies" }, map[string]any{"run": "run-policy"}, "networkpolicies"},
+		{"record-persistence", func(w *world) { w.blobs.failPodPutAt = 2 }, map[string]any{"run": "run-persist"}, "500 Internal Server Error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.repository("claims-build", nil)
+			tc.configure(w)
+			status, out := w.call("POST", "/api/devpods", tc.body)
+			if status != 502 || !strings.Contains(as[string](t, out["error"]), tc.message) {
+				t.Fatalf("status %d: %v", status, out)
+			}
+			if len(w.kube.names(w.kube.pods))+len(w.kube.names(w.kube.secrets))+len(w.kube.names(w.kube.policies)) != 0 || len(w.list("/api/devpods")) != 0 {
+				t.Fatalf("residual resources: pods %v secrets %v policies %v", w.kube.names(w.kube.pods), w.kube.names(w.kube.secrets), w.kube.names(w.kube.policies))
+			}
+		})
+	}
+}
+
+func TestCanceledCloneAndLateResultLeaveNoResource(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", nil)
+	repo, err := w.s.loadRepository(context.Background(), "claims-build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	w.pod.cloneStarted, w.pod.cloneRelease = started, release
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, createErr := w.s.create(ctx, &repo, nil, &createInput{Repository: repo.Name, SourceBranch: "main", WorkBranch: "agent/cancel", Run: "run-cancel", ResourceKey: "run-cancel:root:pod:1"})
+		done <- createErr
+	}()
+	<-started
+	cancel()
+	createErr := <-done
+	close(release)
+	if !strings.Contains(createErr.Error(), "context canceled") {
+		t.Fatalf("create error = %v", createErr)
+	}
+	if len(w.kube.names(w.kube.pods))+len(w.kube.names(w.kube.secrets))+len(w.kube.names(w.kube.policies)) != 0 || len(w.list("/api/devpods")) != 0 {
+		t.Fatalf("late result left resources: pods %v secrets %v policies %v", w.kube.names(w.kube.pods), w.kube.names(w.kube.secrets), w.kube.names(w.kube.policies))
+	}
+}
+
+func TestCreationReportsPrimaryAndCleanupFailures(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", nil)
+	w.pod.failClone = true
+	w.kube.failDeleteKind = "pods"
+	status, out := w.call("POST", "/api/devpods", map[string]any{"run": "run-errors", "repository": "claims-build", "work_branch": "agent/errors"})
+	message := as[string](t, out["error"])
+	if status != 502 || !strings.Contains(message, "repository not found") || !strings.Contains(message, "cleaning up") || !strings.Contains(message, "delete failure") {
 		t.Fatalf("status %d: %v", status, out)
 	}
 }
@@ -788,6 +928,38 @@ func TestExecRunsACommandWithoutRulesOrActivity(t *testing.T) {
 	}
 }
 
+func TestExecSelectsCheckoutAndReconcilesOperation(t *testing.T) {
+	w := newWorld(t)
+	w.repository("web", map[string]any{"url": "http://git-host:8080/web.git", "setup_command": ""})
+	w.repository("api", map[string]any{"url": "http://git-host:8080/api.git", "setup_command": ""})
+	status, created := w.call("POST", "/api/devpods", map[string]any{"run": "run-exec", "checkouts": []map[string]any{
+		{"alias": "web", "repository": "web", "source_branch": "main", "work_branch": "agent/web"},
+		{"alias": "api", "repository": "api", "source_branch": "main", "work_branch": "agent/api"},
+	}})
+	if status != 200 {
+		t.Fatalf("create: %d %v", status, created)
+	}
+	id := as[string](t, created["id"])
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/exec", map[string]any{"command": "./verify.sh"}); status != 409 {
+		t.Fatalf("ambiguous exec status = %d", status)
+	}
+	payload := map[string]any{"command": "./verify.sh", "checkout": "web", "operation_id": "exec-web-1"}
+	for range 2 {
+		if status, _ = w.call("POST", "/api/devpods/"+id+"/exec", payload); status != 200 {
+			t.Fatalf("exec status = %d", status)
+		}
+	}
+	if w.pod.count("run:cd /workspace/web && ./verify.sh") != 1 {
+		t.Fatalf("calls = %v", w.pod.called())
+	}
+	_, escaped := w.call("POST", "/api/devpods/"+id+"/tool", map[string]any{
+		"tool": "read_file", "args": map[string]any{"path": "../api/secret"}, "agent": builder, "run": "run-exec", "checkout": "web",
+	})
+	if escaped["ok"] != false || !strings.Contains(as[string](t, escaped["error"]), "selected checkout") {
+		t.Fatalf("escaped path = %v", escaped)
+	}
+}
+
 func TestReadOnlyViews(t *testing.T) {
 	w := newWorld(t)
 	w.repository("claims-build", nil)
@@ -928,11 +1100,16 @@ func TestPublishingWaitsForApproval(t *testing.T) {
 			t.Fatalf("ok %v: %v %s", ok, result, msg)
 		}
 	}
-	git("create_pull_request", map[string]any{"title": "First title", "body": "B"})
-	if ok, result, _ := git("create_pull_request", map[string]any{"title": "Payment date", "body": "Shows the payment date."}); !ok || result != "Recorded. A person must approve before this is published." {
-		t.Fatalf("ok %v: %v", ok, result)
+	if ok, result, message := git("create_pull_request", map[string]any{"title": "Payment date", "body": "Shows the payment date."}); !ok || result != awaitingApproval {
+		t.Fatalf("ok %v: %v %s", ok, result, message)
 	}
-	if w.pod.count("push")+w.pod.count("patch") != 0 || strings.Contains(w.blobs.all(), "pull-request") {
+	if ok, _, message := git("create_pull_request", map[string]any{"title": "Changed after review", "body": "Different"}); ok || !strings.Contains(message, "frozen") {
+		t.Fatalf("changed frozen request: ok %v: %s", ok, message)
+	}
+	if ok, result, message := git("create_pull_request", map[string]any{"title": "Payment date", "body": "Shows the payment date."}); !ok || result != awaitingApproval {
+		t.Fatalf("idempotent request: ok %v: %v %s", ok, result, message)
+	}
+	if w.pod.count("push") != 0 || strings.Contains(w.blobs.all(), "pull-request") {
 		t.Fatalf("something was published before the approval: %v", w.pod.called())
 	}
 	requests := w.list("/api/devpods/" + id + "/publish-requests?run=run-1")
@@ -949,7 +1126,7 @@ func TestPublishingWaitsForApproval(t *testing.T) {
 	if status != 200 || out["state"] != requestDone || !strings.Contains(as[string](t, out["result"]), "Pushed the branch agent/a") || out["decided_by"] != "flo" || w.pod.count("push:agent/a") != 1 {
 		t.Fatalf("status %d: %v, calls %v", status, out, w.pod.called())
 	}
-	if status, out = w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{"decision": "approve"}); status != 409 || w.pod.count("push") != 1 {
+	if status, out = w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{"decision": "approve"}); status != 200 || w.pod.count("push") != 1 {
 		t.Fatalf("deciding twice: status %d: %v", status, out)
 	}
 	// Approving the pull request stores the record, for the run and agent that asked.
@@ -989,12 +1166,449 @@ func TestPublishingWaitsForApproval(t *testing.T) {
 	}
 }
 
+func TestMultipleCheckoutsArePreparedBeforeReady(t *testing.T) {
+	const webAlias = "web"
+	w := newWorld(t)
+	w.repository(webAlias, map[string]any{"url": "http://git-host:8080/web.git", "setup_command": ""})
+	w.repository("lib", map[string]any{"url": "http://git-host:8080/lib.git", "setup_command": ""})
+	request := map[string]any{
+		"run": "run-multi", "resource_key": "run-multi:root:pod:1",
+		"checkouts": []map[string]any{
+			{"alias": webAlias, "repository": webAlias, "source_branch": "main", "work_branch": "agent/web"},
+			{"alias": "lib", "repository": "lib", "source_branch": "main", "work_branch": "main", "read_only": true},
+		},
+	}
+	status, out := w.call("POST", "/api/devpods", request)
+	if status != 200 {
+		t.Fatalf("create multi-checkout pod: status %d: %v", status, out)
+	}
+	checkouts := as[[]any](t, out["checkouts"])
+	if len(checkouts) != 2 || w.pod.count("clone") != 2 || out["resource_key"] != "run-multi:root:pod:1" {
+		t.Fatalf("result %v, calls %v", out, w.pod.called())
+	}
+	web := as[map[string]any](t, checkouts[0])
+	lib := as[map[string]any](t, checkouts[1])
+	if web["alias"] != webAlias || web["path"] != "/workspace/web" || web["start_commit"] != fakeStartCommit ||
+		lib["alias"] != "lib" || lib["path"] != "/workspace/lib" || lib["read_only"] != true {
+		t.Fatalf("checkouts = %v", checkouts)
+	}
+	status, again := w.call("POST", "/api/devpods", request)
+	if status != 200 || again["id"] != out["id"] || again["reused"] != false || w.pod.count("clone") != 2 {
+		t.Fatalf("idempotent create: status %d: %v, calls %v", status, again, w.pod.called())
+	}
+	changed := map[string]any{
+		"run": "run-multi", "resource_key": "run-multi:root:pod:1",
+		"checkouts": []map[string]any{
+			{"alias": webAlias, "repository": webAlias, "source_branch": "main", "work_branch": "agent/changed"},
+			{"alias": "lib", "repository": "lib", "source_branch": "main", "work_branch": "main", "read_only": true},
+		},
+	}
+	if status, _ = w.call("POST", "/api/devpods", changed); status != 409 || w.pod.count("clone") != 2 {
+		t.Fatalf("changed resource-key configuration: status %d calls %v", status, w.pod.called())
+	}
+	request["repository"] = webAlias
+	if status, _ = w.call("POST", "/api/devpods", request); status != 400 {
+		t.Fatalf("mixed scalar and checkouts status = %d", status)
+	}
+}
+
+func TestSharedCheckoutClonesPrecedeIsolatedSetupAndProtection(t *testing.T) {
+	w := newWorld(t)
+	w.repository("web", map[string]any{"url": "http://git-host:8080/web.git", "setup_command": "./setup-web"})
+	w.repository("lib", map[string]any{"url": "http://git-host:8080/lib.git", "setup_command": "./setup-lib"})
+	status, out := w.call("POST", "/api/devpods", map[string]any{
+		"run": "run-setup", "checkouts": []map[string]any{
+			{"alias": "web", "repository": "web", "source_branch": "main", "work_branch": "agent/web", "protected": []string{"locked.txt"}},
+			{"alias": "lib", "repository": "lib", "source_branch": "main", "work_branch": "main", "read_only": true},
+		},
+	})
+	if status != 200 {
+		t.Fatalf("status %d: %v", status, out)
+	}
+	want := []string{
+		"clone:web", "clone:lib", "run:cd /workspace/web && ./setup-web", "protect:web",
+		"run:cd /workspace/lib && ./setup-lib", "protect:lib",
+	}
+	if got := w.pod.called(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+	protect := w.pod.bodies["/protect"]
+	if protect["checkout"] != "lib" || fmt.Sprint(protect["paths"]) != "[**]" {
+		t.Fatalf("read-only checkout protection = %v", protect)
+	}
+}
+
+func TestMultipleCheckoutToolsRequireAndRouteLogicalSelection(t *testing.T) {
+	w := newWorld(t)
+	w.repository("web", map[string]any{"url": "http://git-host:8080/web.git", "setup_command": ""})
+	w.repository("lib", map[string]any{"url": "http://git-host:8080/lib.git", "setup_command": ""})
+	status, created := w.call("POST", "/api/devpods", map[string]any{
+		"run": "run-tools", "checkouts": []map[string]any{
+			{"alias": "web", "repository": "web", "source_branch": "main", "work_branch": "agent/web"},
+			{"alias": "lib", "repository": "lib", "source_branch": "main", "work_branch": "main", "read_only": true},
+		},
+	})
+	if status != 200 {
+		t.Fatalf("create: %d %v", status, created)
+	}
+	id := as[string](t, created["id"])
+	call := func(checkout string) map[string]any {
+		_, out := w.call("POST", "/api/devpods/"+id+"/tool", map[string]any{
+			"tool": "read_file", "args": map[string]any{"path": "evidence/id.txt"}, "agent": builder, "run": "run-tools", "checkout": checkout,
+		})
+		return out
+	}
+	if out := call(""); out["ok"] != false || !strings.Contains(as[string](t, out["error"]), "checkout is required") {
+		t.Fatalf("missing checkout = %v", out)
+	}
+	if out := call("other"); out["ok"] != false || !strings.Contains(as[string](t, out["error"]), "not authorized") {
+		t.Fatalf("unknown checkout = %v", out)
+	}
+	if out := call("web"); out["ok"] != true || w.pod.count("read_file:evidence/id.txt") != 1 {
+		t.Fatalf("web checkout = %v, calls %v", out, w.pod.called())
+	}
+}
+
+func TestMutationAdmissionIsPerPhysicalPod(t *testing.T) {
+	s := &service{}
+	if err := s.beginMutation(context.Background(), "pod-a", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.beginMutation(context.Background(), "pod-a", "second"); err == nil || !strings.Contains(err.Error(), "first") {
+		t.Fatalf("conflict = %v", err)
+	}
+	if err := s.beginMutation(context.Background(), "pod-b", "other"); err != nil {
+		t.Fatalf("independent pod: %v", err)
+	}
+	s.endMutation(context.Background(), "pod-a", "first")
+	if err := s.beginMutation(context.Background(), "pod-a", "second"); err != nil {
+		t.Fatalf("subsequent writer: %v", err)
+	}
+}
+
+func TestApprovalRefusesChangedRevision(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", map[string]any{"approve_publish": true})
+	id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/revision", "run": "run-revision"})
+	if ok, _, message := w.tool(id, "run-revision", builder, "push_branch", nil); !ok {
+		t.Fatal(message)
+	}
+	w.pod.mu.Lock()
+	w.pod.commits = append(w.pod.commits, commit{Hash: "decaf22", Subject: "Changed after review", Author: builder})
+	w.pod.mu.Unlock()
+	status, out := w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{"decision": "approve"})
+	if status != 409 || !strings.Contains(as[string](t, out["error"]), "revision changed") || w.pod.count("push:agent/revision") != 0 {
+		t.Fatalf("status %d: %v, calls %v", status, out, w.pod.called())
+	}
+}
+
+func TestPushVerifiesExactCommitAndDoesNotBlindlyRetryUnknownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		configure func(*fakePod)
+		name      string
+	}{
+		{func(p *fakePod) { p.pushCommit = "deadbeef" }, "mismatched-commit"},
+		{func(p *fakePod) { p.losePushResponse = true }, "lost-response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.repository("claims-build", map[string]any{"approve_publish": false})
+			id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/unknown", "run": "run-unknown-push"})
+			tc.configure(w.pod)
+			payload := map[string]any{"tool": "push_branch", "args": map[string]any{}, "agent": builder, "run": "run-unknown-push", "operation_id": "push-unknown-1"}
+			_, first := w.call("POST", "/api/devpods/"+id+"/tool", payload)
+			if first["ok"] != false || !strings.Contains(as[string](t, first["error"]), "unresolved") || w.pod.count("push:agent/unknown") != 1 {
+				t.Fatalf("first = %v calls %v", first, w.pod.called())
+			}
+			p, _ := w.s.pod(id)
+			if p.Pushed || p.MutationOperation != "push-unknown-1" {
+				t.Fatalf("pod = %+v", p)
+			}
+			registry := w.s.registry
+			w.s = w.start(registry)
+			w.handler = w.s.routes()
+			_, retry := w.call("POST", "/api/devpods/"+id+"/tool", payload)
+			if retry["ok"] != false || !strings.Contains(as[string](t, retry["error"]), "unknown or in-flight") || w.pod.count("push:agent/unknown") != 1 {
+				t.Fatalf("retry = %v calls %v", retry, w.pod.called())
+			}
+		})
+	}
+	w := newWorld(t)
+	w.repository("claims-build", map[string]any{"approve_publish": false})
+	id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/exact", "run": "run-exact"})
+	ok, result, message := w.tool(id, "run-exact", builder, "push_branch", nil)
+	if !ok || as[map[string]any](t, result)["commit"] != "c0ffee1" {
+		t.Fatalf("ok %v result %v: %s", ok, result, message)
+	}
+}
+
+func TestLostPullRequestResponseStaysUnresolvedAcrossRestart(t *testing.T) {
+	w := newWorld(t)
+	hub := newFakeGitHub(t)
+	hub.mu.Lock()
+	hub.abortOpen = true
+	hub.mu.Unlock()
+	w.s.githubAPI = hub.srv.URL
+	w.repository("claims", map[string]any{"kind": "github", "url": "https://github.com/acme/claims", "credential": "read-write", "token": secret})
+	id := w.devpod(map[string]any{"repository": "claims", "work_branch": "agent/lost-pr", "run": "run-lost-pr"})
+	if ok, _, message := w.tool(id, "run-lost-pr", builder, "create_pull_request", map[string]any{"title": "Lost", "body": "response"}); !ok {
+		t.Fatal(message)
+	}
+	request := w.list("/api/devpods/" + id + "/publish-requests")[0]
+	decision := map[string]any{"decision": "approve", "revision": request["revision"], "checkout": request["checkout"]}
+	status, out := w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", decision)
+	hub.mu.Lock()
+	remoteCreated := hub.pull != nil
+	hub.mu.Unlock()
+	if calls := hub.callsSnapshot(); status != 502 || !strings.Contains(as[string](t, out["error"]), "unresolved") || len(calls) != 1 || !remoteCreated {
+		t.Fatalf("status %d: %v calls %v", status, out, calls)
+	}
+	stored := w.list("/api/devpods/" + id + "/publish-requests")[0]
+	if stored["state"] != requestApproved || !strings.HasPrefix(as[string](t, stored["result"]), "Unresolved:") {
+		t.Fatalf("request = %v", stored)
+	}
+	registry := w.s.registry
+	w.s = w.start(registry)
+	w.handler = w.s.routes()
+	status, _ = w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", decision)
+	if calls := hub.callsSnapshot(); status != 409 || len(calls) != 1 {
+		t.Fatalf("retry status %d calls %v", status, calls)
+	}
+}
+
+func TestCompletedDecisionReplaysAfterRestartWithoutSideEffect(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", map[string]any{"approve_publish": true})
+	id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/decision", "run": "run-decision"})
+	if ok, _, message := w.tool(id, "run-decision", builder, "push_branch", nil); !ok {
+		t.Fatal(message)
+	}
+	request := w.list("/api/devpods/" + id + "/publish-requests")[0]
+	decision := map[string]any{"decision": "approve", "revision": request["revision"], "checkout": request["checkout"]}
+	if status, _ := w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", decision); status != 200 {
+		t.Fatalf("decision status = %d", status)
+	}
+	registry := w.s.registry
+	w.s = w.start(registry)
+	w.handler = w.s.routes()
+	status, replay := w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", decision)
+	if status != 200 || replay["state"] != requestDone || w.pod.count("push:agent/decision") != 1 {
+		t.Fatalf("replay status %d: %v calls %v", status, replay, w.pod.called())
+	}
+}
+
+func TestLostCommentResponseDoesNotDuplicateAfterRestart(t *testing.T) {
+	w := newWorld(t)
+	hub := newFakeGitHub(t)
+	w.s.githubAPI = hub.srv.URL
+	w.repository("claims", map[string]any{"kind": "github", "url": "https://github.com/acme/claims", "credential": "read-write", "token": secret, "approve_publish": false})
+	id := w.devpod(map[string]any{"repository": "claims", "work_branch": "agent/comment", "run": "run-comment"})
+	if ok, _, message := w.tool(id, "run-comment", builder, "push_branch", nil); !ok {
+		t.Fatal(message)
+	}
+	if ok, _, message := w.tool(id, "run-comment", builder, "create_pull_request", map[string]any{"title": "Comment", "body": "test"}); !ok {
+		t.Fatal(message)
+	}
+	hub.mu.Lock()
+	hub.abortComment = true
+	hub.mu.Unlock()
+	payload := map[string]any{
+		"tool": "comment_on_pull_request", "args": map[string]any{"body": "once"}, "agent": builder,
+		"run": "run-comment", "operation_id": "comment-unknown-1",
+	}
+	before := len(hub.callsSnapshot())
+	_, first := w.call("POST", "/api/devpods/"+id+"/tool", payload)
+	if calls, comments := hub.callsSnapshot(), hub.commentCount(); first["ok"] != false || !strings.Contains(as[string](t, first["error"]), "unresolved") || len(calls) != before+1 || comments != 1 {
+		t.Fatalf("first = %v calls %v", first, calls)
+	}
+	registry := w.s.registry
+	w.s = w.start(registry)
+	w.handler = w.s.routes()
+	_, retry := w.call("POST", "/api/devpods/"+id+"/tool", payload)
+	if calls, comments := hub.callsSnapshot(), hub.commentCount(); retry["ok"] != false || !strings.Contains(as[string](t, retry["error"]), "unknown or in-flight") || len(calls) != before+1 || comments != 1 {
+		t.Fatalf("retry = %v calls %v", retry, calls)
+	}
+}
+
+func TestPublishRequestsAreScopedByCheckoutAndDecisionIdentity(t *testing.T) {
+	w := newWorld(t)
+	w.repository("web", map[string]any{"url": "http://git-host:8080/web.git", "setup_command": "", "approve_publish": true})
+	w.repository("api", map[string]any{"url": "http://git-host:8080/api.git", "setup_command": "", "approve_publish": true})
+	status, created := w.call("POST", "/api/devpods", map[string]any{
+		"run": "run-publish", "checkouts": []map[string]any{
+			{"alias": "web", "repository": "web", "source_branch": "main", "work_branch": "agent/web"},
+			{"alias": "api", "repository": "api", "source_branch": "main", "work_branch": "agent/api"},
+		},
+	})
+	if status != 200 {
+		t.Fatalf("create: %d %v", status, created)
+	}
+	id := as[string](t, created["id"])
+	request := func(checkout, title string) map[string]any {
+		_, out := w.call("POST", "/api/devpods/"+id+"/tool", map[string]any{
+			"tool": "create_pull_request", "args": map[string]any{"title": title, "body": checkout},
+			"agent": builder, "run": "run-publish", "checkout": checkout,
+		})
+		return out
+	}
+	if out := request("web", "Web"); out["ok"] != true {
+		t.Fatalf("web request = %v", out)
+	}
+	if out := request("api", "API"); out["ok"] != true {
+		t.Fatalf("api request = %v", out)
+	}
+	requests := w.list("/api/devpods/" + id + "/publish-requests?run=run-publish")
+	if len(requests) != 2 || requests[0]["checkout"] != "web" || requests[1]["checkout"] != "api" {
+		t.Fatalf("requests = %v", requests)
+	}
+	webRevision := as[string](t, requests[0]["revision"])
+	apiRevision := as[string](t, requests[1]["revision"])
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/publish-requests/2/decision", map[string]any{
+		"decision": "approve", "revision": webRevision, "checkout": "api",
+	}); status != 409 {
+		t.Fatalf("mismatched revision status = %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{
+		"decision": "reject", "revision": webRevision, "checkout": "web",
+	}); status != 200 {
+		t.Fatalf("reject web status = %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{
+		"decision": "reject", "revision": webRevision, "checkout": "web",
+	}); status != 200 {
+		t.Fatalf("idempotent reject status = %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/publish-requests/2/decision", map[string]any{
+		"decision": "approve", "revision": apiRevision, "checkout": "api",
+	}); status != 200 {
+		t.Fatalf("approve api status = %d", status)
+	}
+	p, _ := w.s.pod(id)
+	web, _ := selectPodCheckout(&p, "web")
+	api, _ := selectPodCheckout(&p, "api")
+	if web.PullRequest != nil || api.PullRequest == nil || api.PullRequest.Object != "runs/run-publish/pull-requests/"+id+"-api.json" {
+		t.Fatalf("web PR %#v, api PR %#v", web.PullRequest, api.PullRequest)
+	}
+	if w.blobs.get("runs/run-publish/pull-requests/"+id+"-web.json") != "" || w.blobs.get(api.PullRequest.Object) == "" {
+		t.Fatal("checkout pull-request artifacts collided")
+	}
+}
+
+func TestRejectedPushCannotBeBypassedByPullRequest(t *testing.T) {
+	w := newWorld(t)
+	w.repository("claims-build", map[string]any{"approve_publish": true})
+	id := w.devpod(map[string]any{"repository": "claims-build", "work_branch": "agent/rejected", "run": "run-rejected"})
+	if ok, _, message := w.tool(id, "run-rejected", builder, "push_branch", nil); !ok {
+		t.Fatal(message)
+	}
+	request := w.list("/api/devpods/" + id + "/publish-requests")[0]
+	status, _ := w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{
+		"decision": "reject", "revision": request["revision"], "checkout": request["checkout"],
+	})
+	if status != 200 {
+		t.Fatalf("reject status = %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/hold", map[string]any{"run": "run-other"}); status != 200 {
+		t.Fatalf("hold status = %d", status)
+	}
+	if ok, _, message := w.tool(id, "run-other", builder, "create_pull_request", map[string]any{"title": "Bypass", "body": "same revision"}); ok || !strings.Contains(message, "rejected") {
+		t.Fatalf("bypass ok %v: %s", ok, message)
+	}
+}
+
+func TestMutationWithUnknownRestartOutcomeFailsClosed(t *testing.T) {
+	w := newWorld(t)
+	id := w.devpod(map[string]any{"run": "run-unknown"})
+	if _, err := w.s.change(context.Background(), id, func(p *devPod) error { p.MutationOperation = "lost-operation"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ok, _, message := w.tool(id, "run-unknown", builder, "write_file", map[string]any{"path": "receipt.txt", "content": "x"})
+	if ok || !strings.Contains(message, "unknown or in-flight outcome") || w.pod.count("write_file:receipt.txt") != 0 {
+		t.Fatalf("ok %v message %q calls %v", ok, message, w.pod.called())
+	}
+}
+
+func TestCompletedMutationReconcilesAcrossRetryAndRestart(t *testing.T) {
+	w := newWorld(t)
+	id := w.devpod(map[string]any{"run": "run-receipt"})
+	payload := map[string]any{
+		"tool": "write_file", "args": map[string]any{"path": "receipt.txt", "content": "one"},
+		"agent": builder, "run": "run-receipt", "operation_id": "operation-receipt-1",
+	}
+	for range 2 {
+		status, out := w.call("POST", "/api/devpods/"+id+"/tool", payload)
+		if status != 200 || out["ok"] != true {
+			t.Fatalf("status %d: %v", status, out)
+		}
+	}
+	if w.pod.count("write_file:receipt.txt") != 1 {
+		t.Fatalf("calls = %v", w.pod.called())
+	}
+	registry := w.s.registry
+	w.s = w.start(registry)
+	w.handler = w.s.routes()
+	status, out := w.call("POST", "/api/devpods/"+id+"/tool", payload)
+	if status != 200 || out["ok"] != true || w.pod.count("write_file:receipt.txt") != 1 {
+		t.Fatalf("restart retry status %d: %v calls %v", status, out, w.pod.called())
+	}
+}
+
+func TestResourceKeyCleanupRespectsHoldsAndMutation(t *testing.T) {
+	w := newWorld(t)
+	status, created := w.call("POST", "/api/devpods", map[string]any{"run": "run-owner", "resource_key": "run-owner:root:pod:1"})
+	if status != 200 {
+		t.Fatalf("create: %d %v", status, created)
+	}
+	id := as[string](t, created["id"])
+	if status, _ = w.call("DELETE", "/api/devpods/"+id, nil); status != 409 {
+		t.Fatalf("direct delete of held resource: %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/"+id+"/hold", map[string]any{"run": "run-borrower"}); status != 200 {
+		t.Fatalf("hold: %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/stop", map[string]any{"resource_key": "run-owner:root:pod:1", "run": "run-owner"}); status != 409 {
+		t.Fatalf("stop borrowed pod: %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/release", map[string]any{"resource_key": "run-owner:root:pod:1", "run": "run-borrower"}); status != 200 {
+		t.Fatalf("release: %d", status)
+	}
+	if _, err := w.s.change(context.Background(), id, func(p *devPod) error { p.MutationOperation = "active"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ = w.call("POST", "/api/devpods/stop", map[string]any{"resource_key": "run-owner:root:pod:1", "run": "run-owner"}); status != 409 {
+		t.Fatalf("stop mutating pod: %d", status)
+	}
+	if _, err := w.s.change(context.Background(), id, func(p *devPod) error { p.MutationOperation = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ = w.call("POST", "/api/devpods/stop", map[string]any{"resource_key": "run-owner:root:pod:1", "run": "run-owner"}); status != 204 {
+		t.Fatalf("stop owner pod: %d", status)
+	}
+	if status, _ = w.call("POST", "/api/devpods/stop", map[string]any{"resource_key": "", "run": "run-owner"}); status != 400 {
+		t.Fatalf("empty resource key: %d", status)
+	}
+	status, created = w.call("POST", "/api/devpods", map[string]any{"run": "run-direct", "resource_key": "run-direct:root:pod:1"})
+	if status != 200 {
+		t.Fatalf("direct create: %d %v", status, created)
+	}
+	directID := as[string](t, created["id"])
+	if status, _ = w.call("POST", "/api/devpods/release", map[string]any{"resource_key": "run-direct:root:pod:1", "run": "run-direct"}); status != 200 {
+		t.Fatalf("direct release: %d", status)
+	}
+	if status, _ = w.call("DELETE", "/api/devpods/"+directID, nil); status != 204 {
+		t.Fatalf("direct delete after release: %d", status)
+	}
+}
+
 // fakeGitHub is the part of the GitHub REST API the connector service calls.
 type fakeGitHub struct {
-	pull  map[string]any
-	srv   *httptest.Server
-	calls []string
-	mu    sync.Mutex
+	pull         map[string]any
+	srv          *httptest.Server
+	calls        []string
+	mu           sync.Mutex
+	abortOpen    bool
+	abortComment bool
+	comments     int
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -1019,6 +1633,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 				return
 			}
 			g.pull = map[string]any{"number": 7, "html_url": "https://github.com/acme/claims/pull/7", "state": "open", "title": body["title"], "body": body["body"], "merged": false}
+			if g.abortOpen {
+				panic(http.ErrAbortHandler)
+			}
 			w.WriteHeader(201)
 			_ = json.NewEncoder(w).Encode(g.pull)
 		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/claims/pulls/7":
@@ -1027,6 +1644,10 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/claims/pulls/7":
 			_ = json.NewEncoder(w).Encode(g.pull)
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/claims/issues/7/comments":
+			g.comments++
+			if g.abortComment {
+				panic(http.ErrAbortHandler)
+			}
 			w.WriteHeader(201)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1})
 		default:
@@ -1036,6 +1657,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	}))
 	t.Cleanup(g.srv.Close)
 	return g
+}
+
+func (g *fakeGitHub) callsSnapshot() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.calls...)
+}
+
+func (g *fakeGitHub) commentCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.comments
 }
 
 func TestGitHubPullRequests(t *testing.T) {
@@ -1111,7 +1744,8 @@ func TestGitHubWithApprovalPushesAndOpensThePullRequest(t *testing.T) {
 		t.Fatal("GitHub was called before the approval")
 	}
 	status, out := w.call("POST", "/api/devpods/"+id+"/publish-requests/1/decision", map[string]any{"decision": "approved", "decided_by": "flo"})
-	if status != 200 || out["state"] != requestDone || out["result"] != "Pull request created: https://github.com/acme/claims/pull/7" || w.pod.count("push:agent/payment-date") != 1 {
+	if status != 200 || out["state"] != requestDone || out["result"] != "Pull request created: https://github.com/acme/claims/pull/7" ||
+		out["number"] != 7.0 || out["url"] != "https://github.com/acme/claims/pull/7" || w.pod.count("push:agent/payment-date") != 1 {
 		t.Fatalf("status %d: %v", status, out)
 	}
 
@@ -1443,5 +2077,60 @@ func TestDevPodTimeoutModesAndStepOverrides(t *testing.T) {
 	w.s.sweep(context.Background())
 	if len(w.kube.names(w.kube.pods)) != 0 {
 		t.Fatalf("after_start pod survived past expiration: %v", w.kube.names(w.kube.pods))
+	}
+}
+
+func TestProviderCannotRebindCredentialOrSelectAnotherHost(t *testing.T) {
+	w := newWorld(t)
+	const path = "/api/git/repositories/test-identity"
+	first := map[string]any{"kind": "gitlab", "url": "https://git.example/group/app.git", "credential": "read", "token": secret}
+	if code, out := w.call(http.MethodPut, path, first); code != http.StatusOK {
+		t.Fatalf("register: %d %v", code, out)
+	}
+	for _, bad := range []map[string]any{
+		{"kind": "gitlab", "url": "https://elsewhere.example/group/app.git", "credential": "read"},
+		{"kind": "gitlab", "url": "https://git.example/group/other.git", "credential": "read", "token": "replacement"},
+		{"kind": "github", "url": "https://wrong.example/group/app.git"},
+		{"kind": "gitlab", "url": "https://git.example/group%2Fother/app.git"},
+		{"kind": "plain", "url": "https://token@git.example/app.git"},
+	} {
+		code, _ := w.call(http.MethodPut, path, bad)
+		if code != http.StatusBadRequest && code != http.StatusConflict {
+			t.Errorf("accepted changed identity: %d", code)
+		}
+		if w.kube.secret(credentialSecret("test-identity"), "token") != secret {
+			t.Fatal("failed edit changed credential")
+		}
+	}
+}
+
+func TestReleasedHoldCannotUsePodOrReconciledReceipt(t *testing.T) {
+	w := newWorld(t)
+	const run = "test-lease"
+	id := w.devpod(map[string]any{"run": run, "resource_key": "test-lease/root/web/1"})
+	endpoint := "/api/devpods/" + id
+	payload := map[string]any{"tool": "write_file", "args": map[string]any{"path": "receipt", "content": "one"}, "agent": builder, "run": run, "operation_id": "test-mutation"}
+	if code, out := w.call(http.MethodPost, endpoint+"/tool", payload); code != 200 || out["ok"] != true {
+		t.Fatalf("first operation %d %v", code, out)
+	}
+	for i := range 66 {
+		if err := w.s.recordMutationReceipt(t.Context(), id, fmt.Sprintf("later-%d", i), i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, out := w.call(http.MethodPost, endpoint+"/tool", payload); code != 200 || out["ok"] != true || w.pod.count("write_file:receipt") != 1 {
+		t.Fatalf("old retry repeated: %d %v", code, out)
+	}
+	if code, _ := w.call(http.MethodPost, endpoint+"/release", map[string]string{"run": run}); code != 200 {
+		t.Fatalf("release %d", code)
+	}
+	for _, op := range []string{"test-mutation", "new-mutation"} {
+		payload["operation_id"] = op
+		if _, out := w.call(http.MethodPost, endpoint+"/tool", payload); out["ok"] != false {
+			t.Fatalf("released hold accepted: %v", out)
+		}
+	}
+	if w.pod.count("write_file:receipt") != 1 {
+		t.Fatalf("released call reached pod: %v", w.pod.called())
 	}
 }

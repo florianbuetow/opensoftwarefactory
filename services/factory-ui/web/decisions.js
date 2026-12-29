@@ -71,7 +71,8 @@ const DecisionsLogic = {
     const word = (value) => (typeof value === "string" ? value : "");
     const kind = p.kind === "pull_request" ? "pull_request" : "push";
     return {
-      step: word(p.step) || String(d.step || "").replace(/\.publish-[0-9]+$/, ""), kind, word: kind === "push" ? "Push" : "Pull request",
+      step: word(p.step) || String(d.step || "").replace(/\.publish-[0-9a-f]+$/, ""), kind, word: kind === "push" ? "Push" : "Pull request",
+      ...(p.pod_alias ? { podAlias: word(p.pod_alias), checkout: word(p.checkout), revision: word(p.revision) } : {}),
       title: word(p.title), body: word(p.body), repository: word(p.repository), branch: word(p.branch),
     };
   },
@@ -422,7 +423,7 @@ const DecisionsLogic = {
       text?.setText(publish.body);
       publishing = h("div", { className: "section decision-publish" },
         h("div", { className: "file-head" }, h("h3", { className: "section-title" }, publish.word), text?.toggle),
-        h("p", { className: "decision-where" }, [publish.repository, publish.branch].filter(Boolean).join(" · ")),
+        h("p", { className: "decision-where" }, [publish.podAlias, publish.checkout, publish.repository, publish.branch, publish.revision].filter(Boolean).join(" · ")),
         publish.title ? h("p", { className: "pull-request-title" }, publish.title) : null,
         text?.body);
     }

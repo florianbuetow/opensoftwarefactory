@@ -4,13 +4,14 @@ import { startToolGateway } from "./integration-tools.js";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, rm, access } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, access, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import net from "node:net";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const gitProviders = process.argv[2] === "git-providers";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dir = await mkdtemp(path.join(tmpdir(), "factory-integrations-"));
 const children = [];
@@ -88,7 +89,7 @@ try {
   }
   await access(temporal);
 
-  for (const service of ["blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "mcp-gateway", "integrations"]) {
+  for (const service of ["blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "mcp-gateway", "integrations", "connectors"]) {
     execFileSync("go", ["build", "-o", path.join(dir, service), "."], {
       cwd: service === "integrations" ? path.join(root, "services", service, "cmd", "integrations") : path.join(root, "services", service),
       stdio: "inherit",
@@ -96,19 +97,39 @@ try {
   }
 
   const ports = {};
-  for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "tools", "blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "mcp-gateway", "integrations", "provider", "fakeKube", "mockSaaS"]) {
+  for (const name of ["nats", "monitor", "temporal", "temporalHTTP", "tools", "blobstore", "sqldb", "evaluation", "registry", "llm-gateway", "orchestrator", "agent", "mcp-gateway", "integrations", "connectors", "provider", "fakeKube", "mockSaaS"]) {
     ports[name] = await freePort();
   }
   const url = (name) => `http://127.0.0.1:${ports[name]}`;
 
   // 1. In-memory Kubernetes Secret API supporting GET/POST/PUT/DELETE with base64 Secret data
   const secrets = new Map();
+  const podRequests = [], toolRequests = [], released = [], modelInputs = [];
+  const commit = "0123456789abcdef0123456789abcdef01234567";
   const fakeKube = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     res.setHeader("Content-Type", "application/json");
     const prefix = "/api/v1/namespaces/opensoftwarefactory/secrets";
     const name = req.url.startsWith(prefix + "/") ? decodeURIComponent(req.url.slice(prefix.length + 1)) : "";
+    if (gitProviders && req.url.startsWith("/api/devpods")) {
+      const body = raw && JSON.parse(raw);
+      if (req.url === "/api/devpods") {
+        podRequests.push(body);
+        res.end(JSON.stringify({ id: "provider-pod", start_commit: body.source_commit, checkouts: [{
+          alias: "default", provider: "gitlab", instance: url("mockSaaS"), remote_id: "42",
+          path: "/workspace", repository: body.repository, source_branch: body.source_branch,
+          work_branch: body.work_branch, start_commit: body.source_commit, read_only: body.read_only,
+        }] }));
+      } else if (req.url === "/api/devpods/provider-pod/hold") res.end("{}");
+      else if (req.url === "/api/devpods/provider-pod/tool") {
+        toolRequests.push(body);
+        res.end(JSON.stringify({ ok: true, result: { content: "provider-marker" } }));
+      } else if (req.url.startsWith("/api/devpods/provider-pod/publish-requests?")) res.end("[]");
+      else if (req.url === "/api/devpods/stop") { released.push(body); res.end("{}"); }
+      else { res.statusCode = 404; res.end("{}"); }
+      return;
+    }
     if (req.method === "GET" && name) {
       if (!secrets.has(name)) { res.statusCode = 404; res.end(JSON.stringify({ message: "Not Found" })); return; }
       const strData = secrets.get(name);
@@ -121,7 +142,9 @@ try {
       const body = JSON.parse(raw || "{}");
       const target = name || body.metadata?.name;
       if (req.method === "PUT" && !secrets.has(target)) { res.statusCode = 404; res.end("{}"); return; }
-      secrets.set(target, body.stringData || {});
+      const decoded = {};
+      for (const [key, value] of Object.entries(body.data || {})) decoded[key] = Buffer.from(value, "base64").toString("utf8");
+      secrets.set(target, body.stringData || decoded);
       res.statusCode = req.method === "POST" ? 201 : 200;
       res.end(JSON.stringify({ metadata: { name: target } }));
       return;
@@ -142,10 +165,19 @@ try {
   const upstreamAuth = [];
   let trelloChallenge;
   const slackAuthHeaders = [];
+  const providerPollTime = new Date().toISOString();
   const mockSaaS = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/api/v4/projects/42/events")) {
+      assert.equal(req.headers["private-token"], "gitlab-read-token");
+      res.end(JSON.stringify([{
+        id: 7001, project_id: 42, action_name: "pushed to", created_at: providerPollTime,
+        author: { username: "fixture-user" }, push_data: { ref: "main", commit_to: commit },
+      }]));
+      return;
+    }
     if (req.url === "/api/namespaces") {
       res.end('{"namespaces":[]}');
       return;
@@ -214,6 +246,15 @@ try {
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/v1/models") { res.end(JSON.stringify({ data: [{ id: "fixture" }] })); return; }
     const body = JSON.parse(raw || "{}");
+    if (gitProviders) {
+      modelInputs.push(body);
+      const message = modelInputs.length === 1
+        ? { role: "assistant", content: "", tool_calls: [{ id: "read-marker", type: "function", function: { name: "devpod__read_file", arguments: JSON.stringify({ pod_alias: "event", path: "evidence/id.txt" }) } }] }
+        : { role: "assistant", content: JSON.stringify({ nonce: "7001", evidence: "provider-marker" }) };
+      res.end(JSON.stringify({ id: "provider-" + modelInputs.length, model: "fixture",
+        choices: [{ index: 0, message }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+      return;
+    }
     const lastRole = body.messages?.[body.messages.length - 1]?.role;
     if (lastRole !== "tool" && llmCalls === 0) {
       llmCalls++;
@@ -241,7 +282,7 @@ try {
     `jetstream { store_dir: "${path.join(dir, "nats")}", max_mem: 64MB, max_file: 256MB }`,
     "authorization { users: [",
     '  { user: "fixture-publisher", password: "fixture-publisher", permissions: { publish: { allow: ["factory.workflow.>", "integrations.>", "$JS.API.STREAM.CREATE.*", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.INFO.*", "$JS.API.CONSUMER.>"] }, subscribe: { allow: ["_INBOX.>"] } } }',
-    '  { user: "fixture-consumer", password: "fixture-consumer", permissions: { publish: { allow: ["integrations.>", "$JS.API.STREAM.CREATE.INTEGRATION_EVENTS", "$JS.API.STREAM.UPDATE.INTEGRATION_EVENTS", "$JS.API.STREAM.INFO.*", "$JS.API.CONSUMER.>", "$JS.ACK.>"] }, subscribe: { allow: ["_INBOX.>", "factory.workflow.>", "github.>", "integrations.>"] } } }',
+    '  { user: "fixture-consumer", password: "fixture-consumer", permissions: { publish: { allow: ["integrations.>", "factory.github.>", "$JS.API.STREAM.CREATE.INTEGRATION_EVENTS", "$JS.API.STREAM.UPDATE.INTEGRATION_EVENTS", "$JS.API.STREAM.CREATE.GITHUB_EVENTS", "$JS.API.STREAM.UPDATE.GITHUB_EVENTS", "$JS.API.STREAM.INFO.*", "$JS.API.CONSUMER.>", "$JS.ACK.>"] }, subscribe: { allow: ["_INBOX.>", "factory.workflow.>", "github.>", "integrations.>"] } } }',
     "] }",
   ].join("\n"));
   await ready(launch("nats", nats, ["-c", path.join(dir, "nats.conf")]), url("monitor") + "/varz");
@@ -304,7 +345,7 @@ try {
     BLOBSTORE_URL: url("blobstore"), BLOB_URL: url("blobstore") + "/blobs", EVALUATION_URL: url("evaluation"),
     ORCHESTRATOR_URL: url("orchestrator"), FACTORY_REGISTRY_KEY: "fixture-registry", FACTORY_WORKER_KEY: "fixture-worker", FACTORY_GATEWAY_KEY: "fixture-gateway", AGENT_REGISTRY_URL: url("registry"), POLICY_REGISTRY_URL: "http://127.0.0.1:1",
     SKILL_REGISTRY_URL: "http://127.0.0.1:1", TOOL_GATEWAY_URL: url("tools"),
-    CONNECTORS_URL: "http://127.0.0.1:1", INTEGRATIONS_URL: url("integrations"), AGENT_URL: url("agent"),
+    CONNECTORS_URL: url(gitProviders ? "fakeKube" : "connectors"), INTEGRATIONS_URL: url("integrations"), AGENT_URL: url("agent"),
     MCP_GATEWAY_URL: url("mcp-gateway"), TEMPORAL_ADDRESS: `127.0.0.1:${ports.temporal}`, TEMPORAL_NAMESPACE: "default",
     NATS_URL: `nats://127.0.0.1:${ports.nats}`, NATS_STREAM: "FACTORY_WORKFLOW_EVENTS",
     GITHUB_NATS_STREAM: "GITHUB_EVENTS", INTEGRATION_NATS_STREAM: "INTEGRATION_EVENTS",
@@ -335,7 +376,76 @@ try {
   const workerEnv = await startToolGateway({ root, dir, launch, ready, shared, ports, url });
   await ready(launch("agent", path.join(dir, "agent"), ["-config", path.join(root, "infra/kubernetes/base/agent/config.yaml")], { ...workerEnv, LLM_URL: url("llm-gateway") + "/v1", CHAT_ADDR: `127.0.0.1:${ports.agent}` }), url("agent") + "/healthz");
   await ready(launch("integrations", path.join(dir, "integrations"), [], { ...shared, INTEGRATIONS_CONFIG: integrationsConfig }), url("integrations") + "/readyz");
+  if (gitProviders) {
+  await ready(launch("connectors", path.join(dir, "connectors"), ["-config", path.join(root, "infra/kubernetes/base/connectors/config.yaml")], {
+    ...shared, NATS_USER: "fixture-consumer", NATS_PASSWORD: "fixture-consumer",
+    CONNECTORS_ADDR: `127.0.0.1:${ports.connectors}`, CONNECTOR_SEED_FILE: path.join(dir, "no-seeds"),
+    KUBERNETES_API_URL: url("fakeKube"), KUBERNETES_TOKEN_FILE: kubeTokenFile,
+    GITHUB_API_URL: url("mockSaaS"), GITHUB_WEB_URL: "https://github.com", GITHUB_MCP_URL: "http://127.0.0.1:1",
+    GIT_HOST_URL: "http://127.0.0.1:1", FACTORY_NAMESPACE: "opensoftwarefactory", DEVPOD_NAMESPACE: "opensoftwarefactory",
+    DEVPOD_IMAGE: "fixture-devpod", DEVPOD_IMAGE_PULL_POLICY: "Never",
+  }), url("connectors") + "/healthz");
 
+  // Real-process outbound provider poll -> JetStream -> Intake -> pinned Temporal run.
+  const fixtures = path.join(root, "fixtures/factory");
+  const reader = path.join(fixtures, "registry/agents/test/pod-reader/v1");
+  const agent = JSON.parse(await readFile(path.join(reader, "agent.json"), "utf8"));
+  agent.models = ["fixture"];
+  await api(url("registry"), "POST", "/agents/test/pod-reader", {
+    files: { "agent.json": agent, "systemprompt.md": await readFile(path.join(reader, "systemprompt.md"), "utf8") },
+  }, 201);
+  const graph = JSON.parse(await readFile(path.join(fixtures, "orchestrator/test.json"), "utf8")).workflows.find(w => w.name === "test/provider-intake" && w.version === 1);
+  await api(url("orchestrator"), "POST", `/api/workflows/${encodeURIComponent(graph.name)}/versions`, { steps: graph.steps }, 201);
+  await api(url("connectors"), "PUT", "/api/git/repositories/gitlab-fixture", {
+    kind: "gitlab", url: `${url("mockSaaS")}/acme/app.git`, instance: url("mockSaaS"), namespace: "acme", remote_id: "42",
+    default_branch: "main", credential: "read", token: "gitlab-read-token",
+  });
+  await api(url("orchestrator"), "PUT", "/api/intake/bindings/provider-push", {
+    id: "provider-push", name: "Provider Push", enabled: true, source: "gitlab",
+    workflow: "test/provider-intake", workflow_version: 1,
+    integration: { instances: ["gitlab-fixture"], event_types: ["push"], scopes: ["42"] },
+  }, 200, { "If-None-Match": "*" });
+  const providerRuns = async () => {
+    const answer = await api(url("orchestrator"), "GET", "/api/runs");
+    const rows = Array.isArray(answer) ? answer : answer.runs || answer.items || [];
+    return rows.filter((run) => run.workflow === "test/provider-intake");
+  };
+  const firstSync = await api(url("connectors"), "POST", "/api/git/repositories/gitlab-fixture/sync", { lookback_seconds: 600 });
+  assert.equal(firstSync.events_published, 1);
+  await until(async () => {
+    const runs = await providerRuns();
+    if (runs.length === 1 && podRequests.length >= 1) return true;
+    throw new Error(`waiting runs=${runs.length} podCreates=${podRequests.length}`);
+  }, "provider poll started pinned provider-intake run and reached pod boundary");
+  const trace = podRequests[0].run;
+  const outcome = await until(async () => {
+    const run = await api(url("orchestrator"), "GET", "/api/runs/" + trace);
+    return run.status !== "Running" && run;
+  }, "provider intake run completed");
+  assert.equal(outcome.status, "Completed", JSON.stringify(outcome));
+  assert.equal(podRequests[0].repository, "gitlab-fixture");
+  assert.equal(podRequests[0].source_branch, "main");
+  assert.equal(podRequests[0].source_commit, commit);
+  assert.equal(podRequests[0].read_only, true);
+  assert.equal(toolRequests.length, 1);
+  assert.equal(toolRequests[0].tool, "read_file");
+  assert.equal(toolRequests[0].args.path, "evidence/id.txt");
+  assert.equal(toolRequests[0].run, trace);
+  assert.equal(toolRequests[0].agent, "test/pod-reader@v1");
+  assert.deepEqual(released, [{ resource_key: podRequests[0].resource_key, run: trace }]);
+  assert.ok(JSON.stringify(modelInputs[0].messages).includes(commit));
+  assert.ok(JSON.stringify(modelInputs[1].messages).includes("provider-marker"));
+  assert.ok(!JSON.stringify(modelInputs).includes("gitlab-read-token"));
+  const manifest = await api(url("blobstore"), "GET", "/blobs/runs/" + trace + "/workspaces.json");
+  assert.equal(manifest.pods[0].checkouts[0].source_commit, commit);
+  console.log(JSON.stringify({ trace, provider: "simulated GitLab", alias: "event", commit, remote_id: "42", reads: toolRequests.length, cleaned: released.length }));
+  const repeatedSync = await api(url("connectors"), "POST", "/api/git/repositories/gitlab-fixture/sync", {});
+  assert.equal(repeatedSync.events_published, 1);
+  assert.equal((await providerRuns()).length, 1, "repeat poll must not start another pinned run");
+  assert.equal(podRequests.length, 1, "repeat poll must not cross the pod boundary again");
+
+  console.log("git-providers: outbound GitLab poll produced one pinned run, repeat sync did not replay the event");
+  } else {
   // 5. Verify all 8 providers and multi-instance creation + secret preservation
   const providers = await api(url("integrations"), "GET", "/api/providers");
   assert.deepEqual(providers.map((p) => p.kind).sort(), ["confluence", "discord", "jira", "linear", "slack", "telegram", "trello", "twitch"]);
@@ -455,6 +565,7 @@ try {
   await until(async () => llmCalls === 3, "re-enabled binding catches up");
 
   console.log("integrations: OK");
+  }
 } catch (err) {
   for (const c of children) console.error(`=== ${c.label} ===\n${c.output}`);
   throw err;

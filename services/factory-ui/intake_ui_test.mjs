@@ -104,9 +104,10 @@ test("the status line counts waiting events and ignores a zero time", () => {
   assert.deepEqual(plain(L.statusParts({ pending: 3, last_accepted: "2026-11-21T10:00:00Z", last_error: "boom" })), { pending: "3 events waiting", accepted: "2026-11-21T10:00:00Z", error: "boom" });
 });
 
-test("a new trigger chooses its input connector; all 9 sources including all 7 external connectors are available", () => {
+test("a new trigger chooses its input connector, including each Git provider", () => {
   assert.deepEqual(plain(L.SOURCES.map((s) => [s.name, s.available])), [
-    ["Factory events", true], ["GitHub events", true], ["Linear", true], ["Jira", true],
+    ["Factory events", true], ["GitHub events", true], ["GitLab events", true], ["Forgejo / Codeberg events", true],
+    ["Gitea events", true], ["Bitbucket Cloud events", true], ["Azure DevOps events", true], ["Linear", true], ["Jira", true],
     ["Confluence", true], ["Slack", true], ["Telegram", true], ["Discord", true], ["Twitch Chat", true],
   ]);
   assert.equal(L.sourceName("factory"), "Factory events");

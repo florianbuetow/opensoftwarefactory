@@ -37,7 +37,7 @@ pipeline:
   activity_timeout: 60
   activity_max_attempts: 3
   activity_timeout_buffer: 60
-  heartbeat_timeout: 30
+  heartbeat_timeout: 120
   team_turn_max_attempts: 1
 scheduler:
   tick_interval: 10

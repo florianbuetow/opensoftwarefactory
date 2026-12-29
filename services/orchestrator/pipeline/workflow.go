@@ -3,7 +3,9 @@
 package pipeline
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -73,12 +75,17 @@ const PendingQuery = "pending"
 
 // Step is one node of a configured workflow graph.
 type Step struct {
-	ID       string   `yaml:"id" json:"id"`
-	Service  string   `yaml:"service" json:"service"`
-	Activity string   `yaml:"activity,omitempty" json:"activity,omitempty"`
-	Agent    string   `yaml:"agent,omitempty" json:"agent,omitempty"`
-	Agents   []string `yaml:"agents,omitempty" json:"agents,omitempty"`
-	Question string   `yaml:"question,omitempty" json:"question,omitempty"`
+	Pods       Aliases        `yaml:"pods,omitempty" json:"pods,omitzero"`
+	MemberPods MemberBindings `yaml:"member_pods,omitempty" json:"member_pods,omitzero"`
+	PodAlias   Selector       `yaml:"pod_alias,omitempty" json:"pod_alias,omitempty"`
+	Checkout   Selector       `yaml:"checkout,omitempty" json:"checkout,omitempty"`
+	Checkouts  CheckoutList   `yaml:"checkouts,omitempty" json:"checkouts,omitzero"`
+	ID         string         `yaml:"id" json:"id"`
+	Service    string         `yaml:"service" json:"service"`
+	Activity   string         `yaml:"activity,omitempty" json:"activity,omitempty"`
+	Agent      string         `yaml:"agent,omitempty" json:"agent,omitempty"`
+	Agents     []string       `yaml:"agents,omitempty" json:"agents,omitempty"`
+	Question   string         `yaml:"question,omitempty" json:"question,omitempty"`
 	// Workflow names the workflow version a workflow step runs as a child run, such as build@v2.
 	Workflow string `yaml:"workflow,omitempty" json:"workflow,omitempty"`
 	// Workflows, Channels, Human, EntryChannel, and MaxTurns configure a team step; Agent is its
@@ -165,6 +172,10 @@ type Group struct {
 // run input, with InputSource as its source. Prefix is the artifact prefix
 // of this run's steps; it defaults to RunPrefix(TraceID).
 type Input struct {
+	Sources   []RecordedSource `json:"sources,omitempty"`
+	Inherited []WorkspacePod   `json:"inherited,omitempty"`
+	TaskRef   string           `json:"task_ref,omitempty"`
+
 	TraceID string `json:"trace_id"`
 	// ExecutionID and ParentExecutionID distinguish this Temporal execution from the
 	// business run and its nested executions. Temporal fills ExecutionID for intake runs.
@@ -189,6 +200,7 @@ type Input struct {
 	Depth int `json:"depth,omitempty"`
 	// ResolveAgentSettings is set by new parent workflows for nested team workflows. An
 	// absent field preserves histories recorded before skills were supported.
+	Scoped               bool              `json:"scoped,omitempty"`
 	ResolveAgentSettings bool              `json:"resolve_agent_settings,omitempty"`
 	Limits               OperationalLimits `json:"limits,omitempty"`
 }
@@ -212,17 +224,21 @@ type IntakeInput struct {
 // steps after it did not run. Rounds counts the runs of every step that ran again
 // after a rejection; the earlier runs are kept as <step>.round-<n>.
 type Result struct {
-	TraceID     string            `json:"trace_id"`
-	Artifacts   map[string]string `json:"artifacts"`
-	Blocked     string            `json:"blocked,omitempty"`
-	BlockedStep string            `json:"blocked_step,omitempty"`
-	Rounds      map[string]int    `json:"rounds,omitempty"`
-	Final       []Item            `json:"final,omitempty"`
+	WorkspaceRef string            `json:"workspace_ref,omitempty"`
+	TraceID      string            `json:"trace_id"`
+	Artifacts    map[string]string `json:"artifacts"`
+	Blocked      string            `json:"blocked,omitempty"`
+	BlockedStep  string            `json:"blocked_step,omitempty"`
+	Rounds       map[string]int    `json:"rounds,omitempty"`
+	Final        []Item            `json:"final,omitempty"`
 }
 
 // StepRequest is the activity input every service receives. DevPod is the ID of the run's
 // dev pod, empty when the step works without one.
 type StepRequest struct {
+	Pods        []WorkspacePod `json:"pods,omitempty"`
+	ManifestRef string         `json:"manifest_ref,omitempty"`
+
 	Skills                    map[string]string `json:"skills,omitempty"`
 	TraceID                   string            `json:"trace_id"`
 	ExecutionID               string            `json:"execution_id,omitempty"`
@@ -251,8 +267,9 @@ type StepRequest struct {
 // pipeline turns it into the step's item. Blocked holds the reason when the agent ended its
 // work with report_blocked; the run then ends as blocked.
 type StepResult struct {
-	Artifact string `json:"artifact"`
-	Blocked  string `json:"blocked,omitempty"`
+	Artifact      string   `json:"artifact"`
+	Blocked       string   `json:"blocked,omitempty"`
+	WorkspaceRefs []string `json:"workspace_refs,omitempty"`
 }
 
 // items returns the result as a list: one item, or none when the step named no artifact.
@@ -301,6 +318,10 @@ type PendingGate struct {
 // Agents lists the main agent first, then the step's other agents. Session is the blob
 // prefix of the session's files and chats.
 type PendingSession struct {
+	Pods        []WorkspacePod `json:"pods,omitempty"`
+	ManifestRef string         `json:"manifest_ref,omitempty"`
+	ExecutionID string         `json:"execution_id,omitempty"`
+
 	Step     string   `json:"step"`
 	Agent    string   `json:"agent"`
 	Agents   []string `json:"agents"`
@@ -443,13 +464,26 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 			return Result{TraceID: in.TraceID, Artifacts: map[string]string{}}, nil
 		}
 	}
-	var held *DevPod
-	res, err := runPipeline(ctx, in, &limits, &held)
-	if held != nil {
-		if hasStopOnExitPod(&in.Definition) {
-			stopPod(ctx, in, &limits, held)
-		} else {
-			releasePod(ctx, in, &limits, held)
+	held := map[string]*DevPod{}
+	if workflow.GetVersion(ctx, "factory-workspaces-v1", workflow.DefaultVersion, 1) == 1 {
+		in.Scoped = in.Scoped || len(in.Sources) > 0 || UsesWorkspaces(&in.Definition)
+	}
+	if in.TaskRef == "" && len(in.Inputs) > 0 {
+		in.TaskRef = in.Inputs[0].Artifact
+	}
+	res, err := runPipeline(ctx, in, &limits, held)
+	for i := range in.Definition.Steps {
+		s := &in.Definition.Steps[i]
+		if pod := held[s.ID]; pod != nil {
+			var cleanup error
+			if s.StopOnExit && !pod.Reused {
+				cleanup = stopPod(ctx, in, &limits, pod)
+			} else {
+				cleanup = releasePod(ctx, in, &limits, pod)
+			}
+			if cleanup != nil {
+				err = errors.Join(err, fmt.Errorf("cleanup pod %q: %w", s.ID, cleanup))
+			}
 		}
 	}
 	if in.Depth == 0 {
@@ -458,16 +492,7 @@ func Pipeline(ctx workflow.Context, in *Input) (Result, error) {
 	return res, err
 }
 
-func hasStopOnExitPod(def *Definition) bool {
-	for i := range def.Steps {
-		if def.Steps[i].Service == DevPodService && def.Steps[i].StopOnExit {
-			return true
-		}
-	}
-	return false
-}
-
-func stopPod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *DevPod) {
+func stopPod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *DevPod) error {
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
@@ -475,16 +500,13 @@ func stopPod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *De
 		StartToCloseTimeout: limits.ActivityTimeout,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
-	stop := StopDevPodRequest{TraceID: in.TraceID, Pod: pod.ID}
-	if err := workflow.ExecuteActivity(dctx, StopDevPodActivity, stop).Get(dctx, nil); err != nil {
-		workflow.GetLogger(ctx).Warn("stopping the dev pod on exit failed", "trace_id", in.TraceID, "pod", pod.ID, "error", err)
-	}
+	stop := StopDevPodRequest{TraceID: in.TraceID, Pod: pod.ID, ResourceKey: pod.ResourceKey}
+	return workflow.ExecuteActivity(dctx, StopDevPodActivity, stop).Get(dctx, nil)
 }
 
 // releasePod tells the connector service that the run which created the dev pod is over. It
-// uses a disconnected context, so it also runs when the run failed or was cancelled. A
-// failure to release does not change the result of the run.
-func releasePod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *DevPod) {
+// uses a disconnected context, so it also runs when the run failed or was cancelled.
+func releasePod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod *DevPod) error {
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
@@ -492,10 +514,8 @@ func releasePod(ctx workflow.Context, in *Input, limits *OperationalLimits, pod 
 		StartToCloseTimeout: limits.ActivityTimeout,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: limits.ActivityMaxAttempts},
 	})
-	release := ReleaseDevPodRequest{Pod: pod.ID, Run: in.TraceID}
-	if err := workflow.ExecuteActivity(dctx, ReleaseDevPodActivity, release).Get(dctx, nil); err != nil {
-		workflow.GetLogger(ctx).Warn("releasing the dev pod failed", "trace_id", in.TraceID, "pod", pod.ID, "error", err)
-	}
+	release := ReleaseDevPodRequest{Pod: pod.ID, Run: in.TraceID, ResourceKey: pod.ResourceKey}
+	return workflow.ExecuteActivity(dctx, ReleaseDevPodActivity, release).Get(dctx, nil)
 }
 
 // finishRun records the end of a top-level run in its metadata. It uses a disconnected
@@ -506,7 +526,7 @@ func finishRun(ctx workflow.Context, in *Input, limits *OperationalLimits, res *
 	if prefix == "" {
 		prefix = RunPrefix(in.TraceID)
 	}
-	req := FinishRunRequest{TraceID: in.TraceID, Metadata: ArtifactID(prefix, MetadataFile), Status: RunCompleted}
+	req := FinishRunRequest{TraceID: in.TraceID, Workspaces: res.WorkspaceRef, Metadata: ArtifactID(prefix, MetadataFile), Status: RunCompleted}
 	if runErr != nil {
 		req.Status, req.Error = RunFailed, runErr.Error()
 		if temporal.IsCanceledError(runErr) || ctx.Err() != nil {
@@ -573,8 +593,8 @@ func failureDetails(def *Definition, failure string) (stepPath, agent, member st
 
 // runPipeline executes the steps of the definition. It sets held to the dev pod a devpod
 // step of this run created, which the caller releases when the run ends.
-func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, held **DevPod) (Result, error) {
-	if err := ValidateWithLimits(&in.Definition, limits); err != nil {
+func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, held map[string]*DevPod) (Result, error) {
+	if err := validate(&in.Definition, limits, in.Inherited); err != nil {
 		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDefinition", nil)
 	}
 	if in.Depth > limits.MaxDepth {
@@ -634,29 +654,50 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 	holds := map[string]int{}
 	// publishNext continues a step after a person decided one of its publish requests.
 	publishNext := map[string]func(){}
-	// pod is the dev pod the devpod step of this run created; the steps in podSteps, which
-	// depend on that step, work in it. Every other step works in the pod of the run that
-	// started this one, if there is one.
-	var pod *DevPod
-	podSteps := map[string]bool{}
+	type receipt struct{ alias, artifact string }
+	receipts := map[string][]receipt{}
+	bindings, bindErr := workspaceBindings(&in.Definition, in.Inherited, nil)
+	if bindErr != nil {
+		return res, bindErr
+	}
+	children := map[string][]string{}
+	readyPods := map[string]*DevPod{}
+	for _, p := range in.Inherited {
+		readyPods[p.Alias] = &DevPod{ID: p.PodID, Alias: p.Alias, Checkouts: p.Checkouts, ReadOnly: p.Access == readAccess}
+	}
 	kinds := map[string]string{}
 	sessionSteps := map[string]*Step{}
+	var owned Aliases
 	for i := range in.Definition.Steps {
 		s := &in.Definition.Steps[i]
 		kinds[s.ID] = s.Service
 		sessionSteps[s.ID] = s
 		if s.Service == DevPodService {
-			podSteps = dependents(&in.Definition, s.ID)
-			delete(podSteps, s.ID)
+			owned = append(owned, s.ID)
 		}
 	}
+	podsFor := func(ids Aliases) []WorkspacePod {
+		out := make([]WorkspacePod, 0, len(ids))
+		for _, id := range ids {
+			if p := readyPods[id]; p != nil {
+				out = append(out, p.workspace())
+			}
+		}
+		return out
+	}
 	podOf := func(id string) *DevPod {
-		if podSteps[id] && pod != nil {
-			return pod
+		if in.Scoped {
+			return nil
+		}
+		if len(bindings[id]) == 1 {
+			return readyPods[bindings[id][0]]
 		}
 		return in.DevPod
 	}
 	podID := func(id string) string {
+		if len(bindings[id]) == 1 {
+			return readyPods[bindings[id][0]].ID
+		}
 		if p := podOf(id); p != nil {
 			return p.ID
 		}
@@ -788,16 +829,23 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 		}
 		r := requests[0]
 		key := fmt.Sprintf("%s.publish-%d", s.ID, r.N)
+		artifact := ArtifactID(in.Prefix, fmt.Sprintf("%s.publish-%d", nameOf(s.ID), r.N))
+		if r.Target != nil {
+			p = r.Target
+			digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%s/%d/%s/%s/%d/%s/%s/%s/%s", in.TraceID, in.ExecutionID, nameOf(s.ID), g, p.Alias, r.Checkout, r.N, r.Kind, r.Revision, r.Repository, r.WorkBranch)))
+			key = fmt.Sprintf("%s.publish-%x", s.ID, digest[:16])
+			artifact = ArtifactID(in.Prefix, key)
+		}
 		shown := make([]Item, 0, len(produced))
 		for _, item := range produced {
 			shown = append(shown, Item{Source: s.ID, Artifact: item.Artifact, Round: max(item.Round, kept[s.ID]+1)})
 		}
 		pending++
 		gates[key] = PendingGate{
-			Step: key, Question: PublishQuestion(r, p), Inputs: shown, Round: 1, Pass: passes[s.ID],
-			Artifact: ArtifactID(in.Prefix, fmt.Sprintf("%s.publish-%d", nameOf(s.ID), r.N)),
+			Step: key, Question: PublishQuestion(&r, p), Inputs: shown, Round: 1, Pass: passes[s.ID],
+			Artifact: artifact,
 			Publish: &PublishInfo{
-				Step: s.ID, Pod: p.ID, N: r.N, Kind: r.Kind, Title: r.Title, Body: r.Body,
+				Step: s.ID, Pod: p.ID, PodAlias: p.Alias, Revision: r.Revision, Checkout: r.Checkout, N: r.N, Kind: r.Kind, Title: r.Title, Body: r.Body,
 				Repository: p.Repository, Branch: p.WorkBranch,
 			},
 		}
@@ -817,12 +865,17 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 			return
 		}
 		p := podOf(s.ID)
-		if p == nil || (s.Service != AgentService && s.Service != TeamService && s.Service != InteractiveService) {
+		if (p == nil && len(bindings[s.ID]) == 0) || (s.Service != AgentService && s.Service != TeamService && s.Service != InteractiveService) {
 			deliver(s.ID, produced)
 			return
 		}
 		pending++
-		request := PublishRequestsRequest{Pod: p.ID, Run: in.TraceID}
+		request := PublishRequestsRequest{Run: in.TraceID}
+		if in.Scoped {
+			request.Pods = podsFor(bindings[s.ID])
+		} else {
+			request.Pod = p.ID
+		}
 		selector.AddFuture(workflow.ExecuteActivity(ownCtx, PublishRequestsActivity, request), func(f workflow.Future) {
 			pending--
 			if gen[s.ID] != g {
@@ -967,6 +1020,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 			next := publishNext[d.Step]
 			delete(publishNext, d.Step)
 			record.Publish = gate.Publish
+			if gate.Publish.PodAlias != "" {
+				record.DecidedAt = workflow.Now(ctx).UTC()
+			}
 			owner := gate.Publish.Step
 			g := gen[owner]
 			selector.AddFuture(workflow.ExecuteActivity(ownCtx, DecidePublishActivity, record), func(f workflow.Future) {
@@ -983,6 +1039,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 					return
 				}
 				res.Artifacts[d.Step] = out.Artifact
+				if gate.Publish.PodAlias != "" {
+					receipts[owner] = append(receipts[owner], receipt{gate.Publish.PodAlias, out.Artifact + ".receipt"})
+				}
 				next()
 			})
 			return
@@ -1229,6 +1288,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				continue
 			}
 			started[s.ID] = true
+			delete(receipts, s.ID)
 			pending++
 			if passStep[s.ID] && !inPass[s.ID] {
 				passes[s.ID]++
@@ -1241,6 +1301,34 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 			// name is the step ID, or <step>.pass-<n> for a step after a merge or batch.
 			name := nameOf(s.ID)
 			output := ArtifactID(in.Prefix, name)
+			var selected []WorkspacePod
+			if in.Scoped {
+				selected = podsFor(bindings[s.ID])
+				if len(selected) != len(bindings[s.ID]) {
+					return res, fmt.Errorf("step %q lost an assigned pod", s.ID)
+				}
+				switch s.Service {
+				case AgentService, InteractiveService, TeamService, WorkflowService:
+					stepInputs = workspaceInputs(in.TaskRef, stepInputs, kinds)
+					if s.Service == AgentService {
+						for _, dep := range s.DependsOn {
+							for _, r := range receipts[dep] {
+								if contains(bindings[s.ID], r.alias) {
+									stepInputs = append(stepInputs, Item{Source: dep, Artifact: r.artifact, Round: 1})
+								}
+							}
+						}
+					}
+				}
+			}
+			scope := func(settings AgentExecutionSettings) ([]WorkspacePod, string, error) {
+				if !in.Scoped {
+					return nil, "", nil
+				}
+				pods := scopedPods(selected, bindings[s.ID], CanMutate(settings.Tools, settings.Skills))
+				ref := fmt.Sprintf("%s.workspace-%d", output, g+1)
+				return pods, ref, recordScope(ownCtx, ref, in.manifest(s.ID, g, pods), in.TaskRef, stepInputs)
+			}
 			switch s.Service {
 			case GateService:
 				gate := PendingGate{
@@ -1256,7 +1344,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				gates[s.ID] = gate
 				continue
 			case DevPodService:
-				resolved, resolveErr := resolveDevPodStep(s, in)
+				resolved, resolveErr := resolveDevPodStep(s, in.sourceInput(s.ID, "default"))
 				if resolveErr != nil {
 					pending--
 					if failure == nil {
@@ -1271,6 +1359,33 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 					TimeoutSeconds: s.TimeoutSeconds, TimeoutMode: s.TimeoutMode,
 					PRNumber: resolved.PRNumber, ReadOnly: s.ReadOnly,
 					Artifact: output, Metadata: ArtifactID(RunPrefix(in.TraceID), MetadataFile),
+				}
+				if in.Scoped {
+					create.Metadata = ""
+					if in.Intake != nil && s.Repository == "{event.repository}" {
+						var event intakeEventTemplateData
+						if err := json.Unmarshal(in.Intake.Event, &event); err != nil {
+							return res, fmt.Errorf("step %q: reading event source: %w", s.ID, err)
+						}
+						if event.ProviderInstance != "" {
+							create.Expected = append(create.Expected, RecordedSource{Provider: event.Kind, Instance: event.ProviderInstance, RemoteID: event.RemoteID, SourceOverride: SourceOverride{SourceKey: SourceKey{Execution: in.executionPath(), PodAlias: s.ID, Checkout: "default"}, SourceCommit: resolved.SourceCommit}})
+						}
+					}
+					if len(in.Sources) > 0 {
+						create.Name = ""
+					}
+					for index := range in.Sources {
+						src := &in.Sources[index]
+						if src.Execution == in.executionPath() && src.PodAlias == s.ID {
+							create.Expected = append(create.Expected, *src)
+						}
+					}
+					create.ResourceKey = fmt.Sprintf("%s/%s/%s/%d", in.TraceID, in.executionPath(), s.ID, g+1)
+					held[s.ID] = &DevPod{ResourceKey: create.ResourceKey}
+					create.Checkouts, resolveErr = in.resolveCheckouts(s)
+					if resolveErr != nil {
+						return res, resolveErr
+					}
 				}
 				// The answer comes once the clone and the setup command are done.
 				timeout, timeoutErr := s.StartToCloseWithLimits(limits)
@@ -1299,15 +1414,24 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 						}
 						return
 					}
-					pod = &out.Pod
-					*held = pod
+					if in.Scoped {
+						out.Pod.Alias = s.ID
+					}
+					held[s.ID] = &out.Pod
+					for _, alias := range owned {
+						if other := readyPods[alias]; other != nil && other.ID == out.Pod.ID {
+							failure = fmt.Errorf("pods %q and %q resolved to the same physical pod", alias, s.ID)
+							return
+						}
+					}
+					readyPods[s.ID] = &out.Pod
 					deliver(s.ID, []Item{{Artifact: out.Artifact}})
 				})
 				continue
 			case CommandService:
 				timeout := s.CommandTimeoutWithLimits(limits)
 				command := CommandRequest{
-					TraceID: in.TraceID, Step: s.ID, Pod: podID(s.ID), Command: s.Command,
+					TraceID: in.TraceID, Step: s.ID, Pod: podID(s.ID), Command: s.Command, Checkout: string(s.Checkout), OperationID: fmt.Sprintf("%s/%d", output, g+1),
 					TimeoutSeconds: int(timeout / time.Second), AllowFailure: s.AllowFailure, Artifact: output,
 				}
 				commandCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -1333,6 +1457,13 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				continue
 			case DevPodStopService:
 				stop := StopDevPodRequest{TraceID: in.TraceID, Pod: podID(s.ID), Artifact: output}
+				if in.Scoped {
+					target := held[bindings[s.ID][0]]
+					if target == nil || target.Reused {
+						return res, fmt.Errorf("step %q cannot stop a borrowed pod", s.ID)
+					}
+					stop.ResourceKey = target.ResourceKey
+				}
 				selector.AddFuture(workflow.ExecuteActivity(ownCtx, StopDevPodActivity, stop), func(f workflow.Future) {
 					pending--
 					if gen[s.ID] != g {
@@ -1345,6 +1476,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 							failure = fmt.Errorf("step %q failed: %w", s.ID, err)
 						}
 						return
+					}
+					if in.Scoped {
+						delete(held, bindings[s.ID][0])
 					}
 					deliver(s.ID, out.items())
 				})
@@ -1370,6 +1504,15 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				}
 				primary := agentSettings[s.Agent]
 				session.Skills = primary.Skills
+				if in.Scoped {
+					session.ExecutionID = in.ExecutionID
+					session.DevPod = ""
+					var err error
+					session.Pods, session.ManifestRef, err = scope(primary)
+					if err != nil {
+						return res, err
+					}
+				}
 				session.TimeoutSeconds = primary.TimeoutSeconds
 				session.SkillScriptTimeoutSeconds = primary.SkillScriptTimeoutSeconds
 				open := OpenSessionRequest{TraceID: in.TraceID, Session: session.Session, Inputs: stepInputs, DevPod: session.DevPod, Rejection: rejections[s.ID]}
@@ -1393,7 +1536,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 			case RouteService:
 				stepCtx, cancelStep := workflow.WithCancel(ctx)
 				cancels[s.ID] = cancelStep
-				selector.AddFuture(startRoute(stepCtx, ownCtx, in, name, stepInputs, run, podOf(s.ID)), func(f workflow.Future) {
+				selector.AddFuture(startRoute(stepCtx, ownCtx, in, name, stepInputs, run, podOf(s.ID), selected), func(f workflow.Future) {
 					pending--
 					delete(cancels, s.ID)
 					cancelStep()
@@ -1407,6 +1550,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 							failure = fmt.Errorf("step %q failed: %w", s.ID, err)
 						}
 						return
+					}
+					if child.WorkspaceRef != "" {
+						children[s.ID] = []string{child.WorkspaceRef}
 					}
 					for id, artifact := range child.Artifacts {
 						res.Artifacts[s.ID+"/"+id] = artifact
@@ -1426,7 +1572,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				childWorkflowIDs[s.ID] = childID
 				nested := startNested(stepCtx, ownCtx, &nestedRun{
 					TraceID: in.TraceID, Name: s.Workflow, Inputs: stepInputs,
-					Prefix: output, Depth: in.Depth + 1, Run: run, DevPod: podOf(s.ID),
+					Prefix: output, Depth: in.Depth + 1, Run: run, DevPod: podOf(s.ID), Inherited: selected, Scoped: in.Scoped, TaskRef: in.TaskRef, Sources: in.Sources,
 					WorkflowID: childID,
 					Intake:     in.Intake, ResolveAgentSettings: in.ResolveAgentSettings,
 					Limits: in.Limits,
@@ -1447,6 +1593,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 						}
 						return
 					}
+					if child.WorkspaceRef != "" {
+						children[s.ID] = []string{child.WorkspaceRef}
+					}
 					for id, artifact := range child.Artifacts {
 						res.Artifacts[s.ID+"/"+id] = artifact
 					}
@@ -1458,8 +1607,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				team := PendingTeam{Step: s.ID, Team: TeamPath(in.Prefix, name), Pass: passes[s.ID]}
 				teams[s.ID] = team
 				teamIn := TeamInput{
+					ExecutionID: in.ExecutionID, Generation: g + 1,
 					TraceID: in.TraceID, Workflow: WorkflowRef(in.Definition.Name, DefinitionVersion(&in.Definition)), Step: *s, Inputs: stepInputs, Prefix: in.Prefix,
-					Artifact: output, Team: team.Team, Depth: in.Depth, Run: run, Rejection: rejections[s.ID], DevPod: podOf(s.ID),
+					Artifact: output, Team: team.Team, Depth: in.Depth, Run: run, Rejection: rejections[s.ID], DevPod: podOf(s.ID), Inherited: selected, Scoped: in.Scoped, TaskRef: in.TaskRef, Sources: in.Sources,
 					Intake: in.Intake, ResolveAgentSettings: in.ResolveAgentSettings,
 					Limits: in.Limits,
 				}
@@ -1492,6 +1642,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 						}
 						return
 					}
+					children[s.ID] = out.WorkspaceRefs
 					complete(s, g, out.Blocked, out.items())
 				})
 				continue
@@ -1517,6 +1668,13 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				DevPod:                    podID(s.ID),
 				Skills:                    settings.Skills,
 				SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
+			}
+			if in.Scoped && s.Service == AgentService {
+				req.DevPod = ""
+				req.Pods, req.ManifestRef, err = scope(settings)
+				if err != nil {
+					return res, err
+				}
 			}
 			if in.Intake != nil {
 				var target struct {
@@ -1664,6 +1822,24 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 		}
 		// The run is complete when no step is running, no release is waiting, and no timer is pending.
 		if pending == 0 && timers == 0 {
+			var refs []string
+			for i := range in.Definition.Steps {
+				refs = append(refs, children[in.Definition.Steps[i].ID]...)
+			}
+			if (in.Scoped && len(owned) > 0) || len(refs) > 0 {
+				pods := podsFor(owned)
+				if len(pods) != len(owned) {
+					return res, errors.New("cannot finalize an incomplete workspace manifest")
+				}
+				for i := range pods {
+					pods[i].Execution = in.executionPath()
+				}
+				record := WorkspaceRecord{Ref: in.Prefix + "/workspaces.json", Manifest: *in.manifest("", 0, pods), Children: refs}
+				if err := workflow.ExecuteActivity(ownCtx, "RecordWorkspaces", record).Get(ctx, nil); err != nil {
+					return res, err
+				}
+				res.WorkspaceRef = record.Ref
+			}
 			return res, nil
 		}
 		selector.Select(ctx)
@@ -1674,11 +1850,15 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 // and runs it as a child workflow under the same trace. The child's steps
 // store their artifacts under "<prefix>/<name>", where name is the route step
 // or its pass. The routed workflow receives the item that named the route.
-func startRoute(ctx, ownCtx workflow.Context, in *Input, name string, stepInputs []Item, run string, pod *DevPod) workflow.Future {
+func startRoute(ctx, ownCtx workflow.Context, in *Input, name string, stepInputs []Item, run string, pod *DevPod, selected []WorkspacePod) workflow.Future {
 	future, setter := workflow.NewFuture(ctx)
 	workflow.Go(ctx, func(ctx workflow.Context) {
 		var routed RouteResult
 		if err := workflow.ExecuteActivity(ownCtx, ResolveRouteActivity, RouteRequest{Inputs: stepInputs}).Get(ctx, &routed); err != nil {
+			setter.Set(nil, err)
+			return
+		}
+		if _, err := workspaceBindings(&routed.Definition, selected, nil); err != nil {
 			setter.Set(nil, err)
 			return
 		}
@@ -1691,13 +1871,13 @@ func startRoute(ctx, ownCtx workflow.Context, in *Input, name string, stepInputs
 		})
 		var child Result
 		err := workflow.ExecuteChildWorkflow(childCtx, WorkflowName, Input{
-			TraceID:              in.TraceID,
-			Definition:           routed.Definition,
-			Inputs:               routed.Inputs,
-			Prefix:               ArtifactID(in.Prefix, name),
-			Depth:                in.Depth + 1,
-			Run:                  run,
-			DevPod:               pod,
+			TraceID:    in.TraceID,
+			Definition: routed.Definition,
+			Inputs:     routed.Inputs,
+			Prefix:     ArtifactID(in.Prefix, name),
+			Depth:      in.Depth + 1,
+			Run:        run,
+			DevPod:     pod, Inherited: selected, Scoped: in.Scoped, TaskRef: in.TaskRef, Sources: in.Sources,
 			Intake:               in.Intake,
 			ResolveAgentSettings: in.ResolveAgentSettings,
 			Limits:               in.Limits,
@@ -1766,14 +1946,18 @@ type resolvedDevPodStep struct {
 }
 
 type intakeEventTemplateData struct {
-	Repository    string `json:"repository"`
-	SourceBranch  string `json:"source_branch"`
-	HeadBranch    string `json:"head_branch"`
-	BaseBranch    string `json:"base_branch"`
-	HeadSHA       string `json:"head_sha"`
-	DefaultBranch string `json:"default_branch"`
-	PRNumber      int    `json:"pr_number"`
-	Number        int    `json:"number"`
+	Kind             string `json:"kind"`
+	ProviderInstance string `json:"provider_instance"`
+	RemoteID         string `json:"remote_id"`
+	InstanceID       string `json:"instance_id"`
+	Repository       string `json:"repository"`
+	SourceBranch     string `json:"source_branch"`
+	HeadBranch       string `json:"head_branch"`
+	BaseBranch       string `json:"base_branch"`
+	HeadSHA          string `json:"head_sha"`
+	DefaultBranch    string `json:"default_branch"`
+	PRNumber         int    `json:"pr_number"`
+	Number           int    `json:"number"`
 }
 
 func resolveDevPodStep(s *Step, in *Input) (resolvedDevPodStep, error) {
@@ -1855,8 +2039,13 @@ func resolveDevPodStep(s *Step, in *Input) (resolvedDevPodStep, error) {
 		} else {
 			out.SourceCommit = strings.ToLower(c)
 		}
-	} else if out.SourceCommit, err = expand(out.SourceCommit, "source_commit", false); err != nil {
+	} else if out.SourceCommit, err = expand(out.SourceCommit, "source_commit", s.SourceCommit != ""); err != nil {
 		return out, err
+	}
+	if s.SourceCommit == "{event.head_sha}" && hasEvent && vars.ProviderInstance != "" && ov == nil {
+		if vars.Repository != vars.InstanceID || vars.RemoteID == "" || vars.Kind == "" || !commitHashPattern.MatchString(out.SourceCommit) || (len(out.SourceCommit) != 40 && len(out.SourceCommit) != 64) {
+			return out, errors.New("provider event must identify the registered repository and full source commit")
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(out.SourceCommit), "HEAD") {
 		out.SourceCommit = ""

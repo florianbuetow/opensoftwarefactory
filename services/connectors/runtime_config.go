@@ -119,9 +119,7 @@ type rawGitHubSettings struct {
 	APITimeoutSeconds           *int    `yaml:"api_timeout_seconds"`
 	TokenRefreshSkewSeconds     *int    `yaml:"token_refresh_skew_seconds"`
 	SyncLookbackSeconds         *int    `yaml:"sync_lookback_seconds"`
-	IntentTTLSeconds            *int    `yaml:"intent_ttl_seconds"`
 	MentionHandle               *string `yaml:"mention_handle"`
-	MaxActiveIntents            *int    `yaml:"max_active_intents"`
 	MaxUploadPackProbeBytes     *int    `yaml:"max_upload_pack_probe_bytes"`
 	MaxMCPBodyBytes             *int    `yaml:"max_mcp_body_bytes"`
 	JWTClockSkewSeconds         *int    `yaml:"jwt_clock_skew_seconds"`
@@ -132,7 +130,6 @@ type rawGitHubSettings struct {
 	MaxAPIResponseBytes         *int64  `yaml:"max_api_response_bytes"`
 	MaxRepoMetadataBytes        *int64  `yaml:"max_repo_metadata_bytes"`
 	MaxBranchResponseBytes      *int64  `yaml:"max_branch_response_bytes"`
-	MaxWebhookBodyBytes         *int64  `yaml:"max_webhook_body_bytes"`
 	MaxMCPErrorBytes            *int64  `yaml:"max_mcp_error_bytes"`
 }
 
@@ -169,8 +166,6 @@ type connectorRuntimeConfig struct {
 	GitHubAPITimeoutSeconds       int
 	GitHubTokenRefreshSkewSeconds int
 	GitHubSyncLookbackSeconds     int
-	GitHubIntentTTLSeconds        int
-	GitHubMaxActiveIntents        int
 	GitHubMaxUploadPackProbeBytes int
 	GitHubMaxMCPBodyBytes         int
 	GitHubJWTClockSkewSeconds     int
@@ -181,7 +176,6 @@ type connectorRuntimeConfig struct {
 	GitHubMaxAPIResponseBytes     int64
 	GitHubMaxRepoMetadataBytes    int64
 	GitHubMaxBranchResponseBytes  int64
-	GitHubMaxWebhookBodyBytes     int64
 	GitHubMaxMCPErrorBytes        int64
 }
 
@@ -433,8 +427,6 @@ func (c *connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 		{c.GitHub.APITimeoutSeconds, &out.GitHubAPITimeoutSeconds, "github.api_timeout_seconds"},
 		{c.GitHub.TokenRefreshSkewSeconds, &out.GitHubTokenRefreshSkewSeconds, "github.token_refresh_skew_seconds"},
 		{c.GitHub.SyncLookbackSeconds, &out.GitHubSyncLookbackSeconds, "github.sync_lookback_seconds"},
-		{c.GitHub.IntentTTLSeconds, &out.GitHubIntentTTLSeconds, "github.intent_ttl_seconds"},
-		{c.GitHub.MaxActiveIntents, &out.GitHubMaxActiveIntents, "github.max_active_intents"},
 		{c.GitHub.MaxUploadPackProbeBytes, &out.GitHubMaxUploadPackProbeBytes, "github.max_upload_pack_probe_bytes"},
 		{c.GitHub.MaxMCPBodyBytes, &out.GitHubMaxMCPBodyBytes, "github.max_mcp_body_bytes"},
 		{c.GitHub.JWTClockSkewSeconds, &out.GitHubJWTClockSkewSeconds, "github.jwt_clock_skew_seconds"},
@@ -458,7 +450,6 @@ func (c *connectorFileConfig) resolve() (connectorRuntimeConfig, error) {
 		{c.GitHub.MaxAPIResponseBytes, &out.GitHubMaxAPIResponseBytes, "github.max_api_response_bytes"},
 		{c.GitHub.MaxRepoMetadataBytes, &out.GitHubMaxRepoMetadataBytes, "github.max_repo_metadata_bytes"},
 		{c.GitHub.MaxBranchResponseBytes, &out.GitHubMaxBranchResponseBytes, "github.max_branch_response_bytes"},
-		{c.GitHub.MaxWebhookBodyBytes, &out.GitHubMaxWebhookBodyBytes, "github.max_webhook_body_bytes"},
 		{c.GitHub.MaxMCPErrorBytes, &out.GitHubMaxMCPErrorBytes, "github.max_mcp_error_bytes"},
 	} {
 		val, valErr := requiredPositiveInt64(spec.ptr, spec.key)

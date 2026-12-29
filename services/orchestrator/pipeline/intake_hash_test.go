@@ -50,29 +50,30 @@ func fullDefinition() Definition {
 				MemberPositions: map[string]Point{"lead": {X: 12.5, Y: 40}, "coder": {X: 1e-7, Y: 1e21}},
 				OnReject:        "earlier",
 				MaxRejections:   3,
-				Repository:      "claims-build",
-				SourceBranch:    "main",
-				SourceCommit:    "0123456789abcdef0123456789abcdef01234567",
-				WorkBranch:      "agent/change-{run}",
-				Name:            "payment-date",
-				Protected:       []string{"tests/**", "verify.sh"},
-				Rules:           []Rule{{Tool: "write_file", Path: "src/**", Matches: "a ?b", Message: "Blocked: fix it."}, {Tool: "run_command", Message: "no"}},
-				Command:         "./verify.sh && echo done",
-				AllowFailure:    true,
-				DependsOn:       []string{"earlier", "other"},
-				Timeout:         "10m",
-				MaxAttempts:     4,
-				Capacity:        16,
-				Size:            5,
-				InputTimeout:    300,
-				TimeoutSeconds:  1800,
-				TimeoutMode:     "after_start",
-				ReadOnly:        true,
-				StopOnExit:      true,
-				Function:        "demo/fn@v1",
-				Params:          map[string]any{"k": "v"},
-				Files:           []FileBinding{{Name: "in.txt", From: "earlier", Pointer: "/text"}},
-				Position:        &Point{X: 10, Y: 20.25},
+				Pods:            Aliases{"web"}, MemberPods: MemberBindings{"reader": {"web"}}, PodAlias: "web", Checkout: "ui", Checkouts: CheckoutList{{Alias: "ui", Repository: "test-web"}},
+				Repository:     "claims-build",
+				SourceBranch:   "main",
+				SourceCommit:   "0123456789abcdef0123456789abcdef01234567",
+				WorkBranch:     "agent/change-{run}",
+				Name:           "payment-date",
+				Protected:      []string{"tests/**", "verify.sh"},
+				Rules:          []Rule{{Tool: "write_file", Path: "src/**", Matches: "a ?b", Message: "Blocked: fix it."}, {Tool: "run_command", Message: "no"}},
+				Command:        "./verify.sh && echo done",
+				AllowFailure:   true,
+				DependsOn:      []string{"earlier", "other"},
+				Timeout:        "10m",
+				MaxAttempts:    4,
+				Capacity:       16,
+				Size:           5,
+				InputTimeout:   300,
+				TimeoutSeconds: 1800,
+				TimeoutMode:    "after_start",
+				ReadOnly:       true,
+				StopOnExit:     true,
+				Function:       "demo/fn@v1",
+				Params:         map[string]any{"k": "v"},
+				Files:          []FileBinding{{Name: "in.txt", From: "earlier", Pointer: "/text"}},
+				Position:       &Point{X: 10, Y: 20.25},
 			},
 			{ID: "required-only", Service: "svc"},
 		},
@@ -94,6 +95,11 @@ func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 	// hash as it always did, so earlier pinned hashes stay as recorded.
 	withoutNewTeamFields := full
 	withoutNewTeamFields.Steps = append([]Step(nil), full.Steps...)
+	withoutNewTeamFields.Steps[0].Pods = nil
+	withoutNewTeamFields.Steps[0].MemberPods = nil
+	withoutNewTeamFields.Steps[0].PodAlias = ""
+	withoutNewTeamFields.Steps[0].Checkout = ""
+	withoutNewTeamFields.Steps[0].Checkouts = nil
 	withoutNewTeamFields.Steps[0].Human = false
 	withoutNewTeamFields.Steps[0].EntryChannel = ""
 	withoutNewTeamFields.Steps[0].StopOnExit = false

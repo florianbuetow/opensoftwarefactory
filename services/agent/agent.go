@@ -40,11 +40,38 @@ type StepRequest struct {
 	ExecutionID               string            `json:"execution_id,omitempty"`
 	ParentExecutionID         string            `json:"parent_execution_id,omitempty"`
 	DevPod                    string            `json:"dev_pod,omitempty"`
+	Pods                      []WorkspacePod    `json:"pods,omitempty"`
+	ManifestRef               string            `json:"manifest_ref,omitempty"`
 	Ping                      string            `json:"ping,omitempty"`
 	ShutdownMarker            string            `json:"shutdown_marker,omitempty"`
 	Inputs                    []InputItem       `json:"inputs"`
 	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
 	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+}
+
+// WorkspacePod is one logical workspace authorized for this recipient. PodID is
+// transport authority and is never shown to the model. Alias and checkout aliases
+// are the selectors the model uses when more than one target is available.
+type WorkspacePod struct {
+	Alias     string              `json:"alias"`
+	PodID     string              `json:"pod_id"`
+	Access    string              `json:"access"`
+	Checkouts []WorkspaceCheckout `json:"checkouts,omitempty"`
+}
+
+// WorkspaceCheckout is one repository checkout inside an authorized workspace.
+type WorkspaceCheckout struct {
+	Alias        string `json:"alias"`
+	Path         string `json:"path,omitempty"`
+	Repository   string `json:"repository,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	Instance     string `json:"instance,omitempty"`
+	RemoteID     string `json:"remote_id,omitempty"`
+	SourceBranch string `json:"source_branch,omitempty"`
+	SourceCommit string `json:"source_commit,omitempty"`
+	WorkBranch   string `json:"work_branch,omitempty"`
+	RulesRef     string `json:"rules_ref,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
 }
 
 // InputItem is one step input: the artifact that a source produced in one of its rounds.
@@ -115,15 +142,14 @@ const jsonTypeObject = "object"
 
 // chatRequest builds the model request of this agent for the given conversation.
 func (d *Definition) chatRequest(messages, tools []any) chatRequest {
-	// An agent with an output contract answers with one JSON object. It asks for it with a JSON
-	// schema that accepts any object: the OpenAI API and compatible servers take it, while LM
-	// Studio refuses the older format json_object with 400 ("'response_format.type' must be
-	// 'json_schema' or 'text'"). The output contract checks the fields afterwards.
+	// A tool turn may return a function call instead of the final document.
+	// Apply a response schema only for text-only requests. The completed
+	// artifact is always checked against the pinned output contract.
 	var responseFormat map[string]any
-	if d.OutputContract != nil {
+	if d.OutputContract != nil && len(tools) == 0 {
 		responseFormat = map[string]any{
 			"type":        "json_schema",
-			"json_schema": map[string]any{"name": "output", "schema": map[string]any{"type": jsonTypeObject}},
+			"json_schema": map[string]any{"name": "output", "schema": d.OutputContract.schema()},
 		}
 	}
 	return chatRequest{Model: d.Models[0], Messages: messages, Tools: tools, ReasoningEffort: d.Effort, Temperature: d.Temperature, ResponseFormat: responseFormat}
@@ -234,6 +260,7 @@ const (
 
 type correlation struct {
 	workflow, member, workspace, pod           string
+	manifestRef                                string
 	traceID, stepID, agentRef, traceparent     string
 	executionID, parentExecutionID, activityID string
 	activityAttempt                            int32
@@ -301,14 +328,16 @@ func withCorrelation(ctx context.Context, req *StepRequest, ref string, attempt 
 	sum := sha256.Sum256([]byte(req.TraceID + "\x00" + req.OutputArtifact + "\x00" + req.StepID + "\x00" + ref + "\x00" + strconv.Itoa(int(attempt))))
 	trace := sha256.Sum256([]byte(req.TraceID))
 	c := correlation{
-		traceID: req.TraceID, stepID: req.StepID, agentRef: ref, workflow: req.Workflow, pod: req.DevPod,
+		traceID: req.TraceID, stepID: req.StepID, agentRef: ref, workflow: req.Workflow, pod: req.DevPod, manifestRef: req.ManifestRef,
 		traceparent:     fmt.Sprintf("00-%x-%x-01", trace[:16], sum[:8]),
 		activityAttempt: attempt,
 		executionID:     req.ExecutionID, parentExecutionID: req.ParentExecutionID,
 	}
 	if activity.IsActivity(ctx) {
 		info := activity.GetInfo(ctx)
-		c.executionID = info.WorkflowExecution.RunID
+		if c.executionID == "" {
+			c.executionID = info.WorkflowExecution.RunID
+		}
 		c.activityID = info.ActivityID
 	}
 	return context.WithValue(ctx, correlationKey{}, c)
@@ -321,6 +350,11 @@ func withModelTurn(ctx context.Context, turn int) context.Context {
 	}
 	c.turn = turn
 	return context.WithValue(ctx, correlationKey{}, c)
+}
+
+func toolOperation(ctx context.Context, id string) string {
+	c, _ := ctx.Value(correlationKey{}).(correlation)
+	return fmt.Sprintf("%s/%s/%s/%d/%s", c.executionID, c.stepID, c.member, c.turn, id)
 }
 
 func setCorrelationHeaders(req *http.Request) {
@@ -668,7 +702,12 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	}
 	ref := name + "@" + version
 	ctx = withCorrelation(ctx, req, ref, attempt)
-	ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
+	pods := req.Pods
+	if len(pods) == 0 {
+		ctx = withDevPod(ctx, req.DevPod, ref, req.TraceID)
+	} else {
+		ctx = withDevPods(ctx, pods, ref, req.TraceID)
+	}
 	ctx = withSkills(ctx, req.Skills, req.SkillScriptTimeoutSeconds)
 	record.Agent = ref
 	meta.Creator = "agent:" + ref
@@ -759,14 +798,16 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 	// Each tool round needs one model call, and the answer one more.
 	maxCalls := def.turns()
 
-	user, err := s.firstMessage(ctx, req, *def.UnpackInputs)
+	user, err := s.firstMessage(ctx, req, *def.UnpackInputs || req.ManifestRef != "")
 	if err != nil {
 		return StepResult{}, err
 	}
 	if strings.TrimSpace(req.Ping) != "" {
 		user += "\n\n[Scheduled ping]\n" + strings.TrimSpace(req.Ping)
 	}
-	if strings.TrimSpace(req.DevPod) != "" {
+	if len(pods) > 0 {
+		user += devPodsNote(def.Commands, pods)
+	} else if strings.TrimSpace(req.DevPod) != "" {
 		user += devPodNote(def.Commands)
 	}
 
@@ -857,6 +898,19 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 		if err := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log); err != nil {
 			return StepResult{}, err
 		}
+		if len(c.ToolCalls) == 0 && len(tools) > 0 && def.OutputContract != nil && validateOutput(c.Content, *def.OutputContract) != outputValid {
+			// Constrain the final document in a separate, tool-free turn. This turn
+			// uses the same budget, trace and evidence as the action phase.
+			if err := unresolvedPublishError(ctx); err != nil {
+				return StepResult{}, err
+			}
+			tools = nil
+			messages = append(messages, map[string]string{"role": roleUser, "content": "Produce the final JSON document from the recorded results. Preserve exact values and report missing evidence. Return only the document."})
+			continue
+		}
+		if len(c.ToolCalls) > 0 && len(tools) == 0 && def.OutputContract != nil {
+			return StepResult{}, errors.New("output contract requires a document, received a tool call")
+		}
 		if len(c.ToolCalls) == 0 {
 			record.Events[len(record.Events)-1].Output = req.OutputArtifact
 			answer, done = c.Content, true
@@ -870,7 +924,7 @@ func (s *Service) Process(ctx context.Context, req *StepRequest) (result StepRes
 			if err := s.checkpointRunRecord(&record, req.OutputArtifact, meta, log); err != nil {
 				return StepResult{}, err
 			}
-			text, toolFailed, err := s.runTool(eventCtx, routes, tc)
+			text, toolFailed, err := s.runTool(withModelTurn(eventCtx, calls), routes, tc)
 			if err != nil {
 				err = translateAgentTimeout(ctx, err)
 				finished := finishEventSpan(&event, eventTrace, statusFailed, mcpGatewayOrTimeout(ctx, err))
@@ -1368,7 +1422,7 @@ func (s *Service) runTool(ctx context.Context, routes map[string]toolRoute, tc t
 	devPod := route.server == devPodService
 	pod := devPodOf(ctx)
 	if route.server == skillsService {
-		refusal, argErr := setSkillArguments(ctx, route.name, obj)
+		refusal, argErr := setSkillArguments(ctx, route.name, obj, toolOperation(ctx, tc.ID))
 		if refusal != "" || argErr != nil {
 			return refusal, refusal != "", argErr
 		}
@@ -1379,13 +1433,21 @@ func (s *Service) runTool(ctx context.Context, routes map[string]toolRoute, tc t
 	} else if devPod {
 		// The harness, which knows the run, sets the pod and who is calling, whatever the
 		// model passed. The stored tool call stays as the model wrote it.
-		if pod == nil || pod.pod == "" {
-			return fmt.Sprintf("Error: tool %q works in a dev pod, and this run has none. The workflow needs a devpod step before this step.", alias), true, nil
-		}
 		if obj == nil {
 			obj = map[string]any{}
 		}
-		obj["pod"], obj["agent"], obj["run"] = pod.pod, pod.agent, pod.run
+		if pod == nil || len(pod.pods) == 0 {
+			return fmt.Sprintf("Error: tool %q works in a dev pod, and this run has none. The workflow needs a devpod step before this step.", alias), true, nil
+		}
+		targetPod, checkout, refusal := pod.target(obj)
+		if refusal != "" {
+			return "Error: " + refusal, true, nil
+		}
+		obj["pod"], obj["agent"], obj["run"] = targetPod.PodID, pod.agent, pod.run
+		obj["operation"] = toolOperation(ctx, tc.ID)
+		if !pod.legacy {
+			obj["pod_alias"], obj["checkout"] = targetPod.Alias, checkout.Alias
+		}
 		args, err = json.Marshal(obj)
 		if err != nil {
 			return "", false, err
@@ -1396,7 +1458,11 @@ func (s *Service) runTool(ctx context.Context, routes map[string]toolRoute, tc t
 		return "", false, err
 	}
 	if devPod {
-		recordPublishResult(ctx, route.name, failed, text)
+		target := ""
+		if !pod.legacy {
+			target = fmt.Sprintf("%s/%s", obj["pod_alias"], obj["checkout"])
+		}
+		recordPublishResult(ctx, route.name, target, failed, text)
 	}
 	if failed {
 		text = "Error: " + text

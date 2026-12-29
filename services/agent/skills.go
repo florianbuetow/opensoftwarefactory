@@ -23,7 +23,7 @@ const (
 )
 
 var (
-	skillIdentity = []string{"pod", "agent", "run", "version", "timeout_seconds"}
+	skillIdentity = []string{"pod", "agent", "run", "version", "timeout_seconds", "operation"}
 	skillVersion  = regexp.MustCompile(`^v[1-9]\d*$`)
 )
 
@@ -135,7 +135,7 @@ func (s *Service) skillDescription(ctx context.Context, name, version string) (d
 	return strings.Join(strings.Fields(fields.Description), " "), nil
 }
 
-func setSkillArguments(ctx context.Context, tool string, args map[string]any) (string, error) {
+func setSkillArguments(ctx context.Context, tool string, args map[string]any, operation string) (string, error) {
 	calls := skillsOf(ctx)
 	name, _ := args["skill"].(string)
 	version, carries := calls.versions[name]
@@ -145,7 +145,7 @@ func setSkillArguments(ctx context.Context, tool string, args map[string]any) (s
 		return fmt.Sprintf("Error: this agent does not carry skill %q. Choose a skill from the Skills section of the system prompt.", name), nil
 	}
 	pod := devPodOf(ctx)
-	if tool == skillScriptTool && (pod == nil || pod.pod == "") {
+	if tool == skillScriptTool && (pod == nil || len(pod.pods) == 0) {
 		return "", temporal.NewNonRetryableApplicationError(
 			"The workflow needs a devpod step before this step to run a skill script.", "SkillScriptNeedsDevPod", nil,
 		)
@@ -153,7 +153,25 @@ func setSkillArguments(ctx context.Context, tool string, args map[string]any) (s
 	if pod == nil {
 		return "", fmt.Errorf("missing run identity for skill tool %q", tool)
 	}
-	args["pod"], args["agent"], args["run"] = pod.pod, pod.agent, pod.run
+	if !pod.legacy {
+		if requested, present := args["version"]; present && requested != version {
+			return fmt.Sprintf("Error: skill %q is pinned to %s", name, version), nil
+		}
+	}
+	if tool == skillScriptTool {
+		targetPod, checkout, refusal := pod.target(args)
+		if refusal != "" {
+			return "Error: " + refusal, nil
+		}
+		args["pod"] = targetPod.PodID
+		if !pod.legacy {
+			args["pod_alias"], args["checkout"] = targetPod.Alias, checkout.Alias
+		}
+		args["operation"] = operation
+	} else {
+		args["pod"] = ""
+	}
+	args["agent"], args["run"] = pod.agent, pod.run
 	args["version"], args["timeout_seconds"] = version, calls.timeout
 	if tool == skillReadTool {
 		// This argument belongs only to the script tool's input schema.

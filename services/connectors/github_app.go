@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -52,7 +50,6 @@ type githubApp struct {
 	tokens              map[int64]cachedInstallationToken
 	appID               string
 	slug                string
-	webhookSecret       string
 	apiBase             string
 	refreshSkew         time.Duration
 	jwtClockSkew        time.Duration
@@ -67,7 +64,6 @@ func loadGitHubAppFromEnv(apiBase string, httpClient *http.Client, now func() ti
 	slug := strings.TrimSpace(os.Getenv("GITHUB_APP_SLUG"))
 	keyPEM := strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY"))
 	keyFile := strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY_FILE"))
-	webhookSecret := strings.TrimSpace(os.Getenv("GITHUB_WEBHOOK_SECRET"))
 
 	if keyPEM == "" && keyFile != "" {
 		data, err := readInDirectory(keyFile)
@@ -82,10 +78,10 @@ func loadGitHubAppFromEnv(apiBase string, httpClient *http.Client, now func() ti
 	if appID == "" || slug == "" || keyPEM == "" {
 		return nil, errors.New("GITHUB_APP_ID, GITHUB_APP_SLUG, and GITHUB_APP_PRIVATE_KEY (or GITHUB_APP_PRIVATE_KEY_FILE) must all be set together")
 	}
-	return newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase, httpClient, now, cfg)
+	return newGitHubApp(appID, slug, keyPEM, apiBase, httpClient, now, cfg)
 }
 
-func newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase string, httpClient *http.Client, now func() time.Time, cfg githubAppConfig) (*githubApp, error) {
+func newGitHubApp(appID, slug, keyPEM, apiBase string, httpClient *http.Client, now func() time.Time, cfg githubAppConfig) (*githubApp, error) {
 	normalizedPEM := strings.ReplaceAll(strings.TrimSpace(keyPEM), `\n`, "\n")
 	key, err := parseRSAPrivateKey([]byte(normalizedPEM))
 	if err != nil {
@@ -118,7 +114,6 @@ func newGitHubApp(appID, slug, keyPEM, webhookSecret, apiBase string, httpClient
 	return &githubApp{
 		appID:               strings.TrimSpace(appID),
 		slug:                strings.TrimSpace(slug),
-		webhookSecret:       strings.TrimSpace(webhookSecret),
 		key:                 key,
 		apiBase:             strings.TrimRight(apiBase, "/"),
 		http:                noRedirectClient(httpClient),
@@ -302,26 +297,6 @@ func (a *githubApp) verifyInstallation(ctx context.Context, installationID int64
 		return "", err
 	}
 	return inst.Account.Login, nil
-}
-
-func (a *githubApp) verifyWebhookSignature(payload []byte, header string) bool {
-	if a == nil || a.webhookSecret == "" {
-		return false
-	}
-	sigHex, ok := strings.CutPrefix(strings.TrimSpace(header), "sha256=")
-	if !ok || sigHex == "" {
-		return false
-	}
-	got, err := hex.DecodeString(sigHex)
-	if err != nil {
-		return false
-	}
-	mac := hmac.New(sha256.New, []byte(a.webhookSecret))
-	if _, err := mac.Write(payload); err != nil {
-		return false
-	}
-	want := mac.Sum(nil)
-	return hmac.Equal(got, want)
 }
 
 func scrubSecret(text string, secrets ...string) string {

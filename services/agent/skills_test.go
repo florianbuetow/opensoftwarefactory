@@ -85,7 +85,7 @@ func TestSkillPromptToolsAndEvidence(t *testing.T) {
 	}
 	want := map[string]any{
 		"skill": "tools/git", "script": "test.sh", "pod": testPod,
-		"agent": intakeRef, "run": "t1", "version": "v3", "timeout_seconds": float64(75),
+		"agent": intakeRef, "run": "t1", "version": "v3", "timeout_seconds": float64(75), "operation": "/plan//1/cb",
 	}
 	if len(g.calls) != 1 || !reflect.DeepEqual(g.calls[0], want) {
 		t.Fatalf("forwarded calls: %v", g.calls)
@@ -199,5 +199,15 @@ func TestReadSkillWorksWithoutPod(t *testing.T) {
 	}
 	if len(g.calls) != 1 || !reflect.DeepEqual(g.calls[0], want) {
 		t.Fatalf("forwarded calls: %v", g.calls)
+	}
+}
+
+func TestScopedSkillRefusesMismatchedVersionBeforeBindingTarget(t *testing.T) {
+	ctx := withDevPods(t.Context(), scopedTestPods(), intakeRef, "test")
+	ctx = withSkills(ctx, map[string]string{"test/pod-marker": "v1"}, 60)
+	args := map[string]any{"skill": "test/pod-marker", "version": "v2", "pod_alias": "web", "script": "scripts/marker.sh"}
+	refusal, err := setSkillArguments(ctx, skillScriptTool, args, "op")
+	if err != nil || !strings.Contains(refusal, "pinned to v1") || args["pod"] != nil {
+		t.Fatalf("skill version: %s %v %+v", refusal, err, args)
 	}
 }

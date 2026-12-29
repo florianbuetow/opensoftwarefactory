@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,21 +13,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
-	githubStateCookieName = "factory_github_state"
-	schemeHTTP            = "http"
-	schemeHTTPS           = "https"
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
 )
 
 var githubSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-
-type githubInstallIntent struct {
-	expiresAt  time.Time
-	cookieHash [32]byte
-}
 
 type githubRepoMeta struct {
 	Name          string `json:"name"`
@@ -86,112 +77,6 @@ func (s *service) githubStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"configured": true, "slug": s.githubApp.slug})
 }
 
-func (s *service) githubAppStart(w http.ResponseWriter, r *http.Request) {
-	if s.githubApp == nil {
-		s.fail(w, 422, errors.New("GitHub App is not configured on this Factory"))
-		return
-	}
-	state := randomHex(24)
-	cookieSecret := randomHex(24)
-	cookieHash := sha256.Sum256([]byte(cookieSecret))
-	now := s.now()
-	ttl := s.cfg.githubIntentTTL
-	if ttl <= 0 {
-		s.fail(w, 500, errors.New("github.intent_ttl_seconds must be positive"))
-		return
-	}
-
-	s.githubMu.Lock()
-	for key, intent := range s.githubIntents {
-		if !now.Before(intent.expiresAt) {
-			delete(s.githubIntents, key)
-		}
-	}
-	if len(s.githubIntents) >= s.cfg.githubMaxActiveIntents {
-		s.githubMu.Unlock()
-		s.fail(w, 429, errors.New("too many pending GitHub connection flows; try again shortly"))
-		return
-	}
-	s.githubIntents[state] = githubInstallIntent{cookieHash: cookieHash, expiresAt: now.Add(ttl)}
-	s.githubMu.Unlock()
-
-	setGitHubStateCookie(w, r, cookieSecret, int(ttl.Seconds()))
-	webBase := strings.TrimRight(s.githubWebURL, "/")
-	if webBase == "" {
-		webBase = "https://github.com"
-	}
-	installURL := fmt.Sprintf("%s/apps/%s/installations/new?state=%s", webBase, url.PathEscape(s.githubApp.slug), url.QueryEscape(state))
-	writeJSON(w, 200, map[string]string{"url": installURL})
-}
-
-func (s *service) githubAppCallback(w http.ResponseWriter, r *http.Request) {
-	wantsJSON := strings.Contains(r.Header.Get("Accept"), "application/json")
-	respondError := func(status int, msg string) {
-		setGitHubStateCookie(w, r, "", -1)
-		if wantsJSON {
-			s.fail(w, status, errors.New(msg))
-			return
-		}
-		http.Redirect(w, r, "/#connectors?github_error="+url.QueryEscape(msg), http.StatusSeeOther)
-	}
-	if s.githubApp == nil {
-		respondError(422, "GitHub App is not configured on this Factory")
-		return
-	}
-	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	rawInstallID := strings.TrimSpace(r.URL.Query().Get("installation_id"))
-	cookie, err := r.Cookie(githubStateCookieName)
-	if state == "" || err != nil || strings.TrimSpace(cookie.Value) == "" {
-		respondError(400, "GitHub connection state or browser cookie is missing; start the connection from Connectors again")
-		return
-	}
-
-	s.githubMu.Lock()
-	intent, exists := s.githubIntents[state]
-	if exists {
-		delete(s.githubIntents, state)
-	}
-	s.githubMu.Unlock()
-
-	if !exists || !s.now().Before(intent.expiresAt) {
-		respondError(400, "GitHub connection state is unknown or expired; start the connection from Connectors again")
-		return
-	}
-	gotHash := sha256.Sum256([]byte(cookie.Value))
-	if subtle.ConstantTimeCompare(gotHash[:], intent.cookieHash[:]) != 1 {
-		respondError(403, "GitHub connection browser check failed; start the connection from Connectors again")
-		return
-	}
-	installationID, err := strconv.ParseInt(rawInstallID, 10, 64)
-	if err != nil || installationID <= 0 {
-		respondError(400, "GitHub callback did not include a valid installation_id")
-		return
-	}
-	if _, err = s.githubApp.verifyInstallation(r.Context(), installationID); err != nil {
-		respondError(403, fmt.Sprintf("GitHub installation %d could not be verified: %v", installationID, err))
-		return
-	}
-	setGitHubStateCookie(w, r, "", -1)
-	if wantsJSON {
-		writeJSON(w, 200, map[string]any{"installation_id": installationID})
-		return
-	}
-	http.Redirect(w, r, "/#connectors?github_installation_id="+strconv.FormatInt(installationID, 10), http.StatusSeeOther)
-}
-
-func setGitHubStateCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	// Local Factory kind ingress uses http://localhost; Secure tracks TLS or X-Forwarded-Proto.
-	http.SetCookie(w, &http.Cookie{
-		Name:     githubStateCookieName,
-		Value:    value,
-		Path:     "/",
-		MaxAge:   maxAge,
-		HttpOnly: true,
-		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), schemeHTTPS),
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
 func (s *service) listGitHubInstallationRepos(w http.ResponseWriter, r *http.Request) {
 	if s.githubApp == nil {
 		s.fail(w, 422, errors.New("GitHub App is not configured on this Factory"))
@@ -207,17 +92,30 @@ func (s *service) listGitHubInstallationRepos(w http.ResponseWriter, r *http.Req
 		s.fail(w, 403, err)
 		return
 	}
-	var result struct {
-		Repositories []githubRepoMeta `json:"repositories"`
-	}
-	if _, err = s.githubApp.callInstallation(r.Context(), installationID, http.MethodGet, "/installation/repositories?per_page=100", nil, &result); err != nil {
-		s.fail(w, 502, err)
-		return
+	var repos []githubRepoMeta
+	for page := 1; ; page++ {
+		var result struct {
+			Repositories []githubRepoMeta `json:"repositories"`
+			Total        int              `json:"total_count"`
+		}
+		path := fmt.Sprintf("/installation/repositories?per_page=100&page=%d", page)
+		if _, err = s.githubApp.callInstallation(r.Context(), installationID, http.MethodGet, path, nil, &result); err != nil {
+			s.fail(w, 502, err)
+			return
+		}
+		repos = append(repos, result.Repositories...)
+		if len(repos) >= result.Total {
+			break
+		}
+		if len(result.Repositories) == 0 {
+			s.fail(w, 502, errors.New("incomplete GitHub repository listing"))
+			return
+		}
 	}
 	writeJSON(w, 200, map[string]any{
 		"installation_id": installationID,
 		"account":         account,
-		"repositories":    result.Repositories,
+		"repositories":    repos,
 	})
 }
 
@@ -290,7 +188,11 @@ func (s *service) importPublicGitHubRepo(w http.ResponseWriter, r *http.Request)
 		s.fail(w, 502, err)
 		return
 	}
-	if err = s.blobs.putJSON(r.Context(), repositoryObject(name), stored, "connectors", ""); err != nil {
+	if err = normalizeStoredRepositoryIdentity(&stored); err != nil {
+		s.fail(w, 422, err)
+		return
+	}
+	if err = s.saveRepository(r.Context(), &stored); err != nil {
 		s.fail(w, 502, err)
 		return
 	}
@@ -390,7 +292,11 @@ func (s *service) selectGitHubAppRepo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 502, err)
 		return
 	}
-	if err = s.blobs.putJSON(r.Context(), repositoryObject(name), stored, "connectors", ""); err != nil {
+	if err = normalizeStoredRepositoryIdentity(&stored); err != nil {
+		s.fail(w, 422, err)
+		return
+	}
+	if err = s.saveRepository(r.Context(), &stored); err != nil {
 		s.fail(w, 502, err)
 		return
 	}

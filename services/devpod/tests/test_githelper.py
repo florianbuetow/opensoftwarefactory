@@ -115,6 +115,21 @@ class HelperCase(unittest.TestCase):
 
 
 class CloneTest(HelperCase):
+    def test_named_checkouts_are_isolated_and_idempotent(self):
+        web = self.clone(checkout="web")
+        api = self.clone(checkout="api", work_branch="agent/api")
+        self.assertEqual(web["checkout"], "web")
+        self.assertEqual(api["checkout"], "api")
+        self.assertEqual(web["path"], os.path.join(self.workspace, "web"))
+        self.assertEqual(api["path"], os.path.join(self.workspace, "api"))
+        self.assertTrue(os.path.isdir(os.path.join(self.workspace, "web", ".git")))
+        self.assertTrue(os.path.isdir(os.path.join(self.workspace, "api", ".git")))
+        again = self.clone(checkout="web")
+        self.assertEqual(again["start_commit"], web["start_commit"])
+
+    def test_checkout_name_cannot_escape_workspace(self):
+        self.refused(self.clone_with, {"checkout": "../other"}, "safe logical name")
+
     def test_clone_checks_out_a_new_work_branch(self):
         result = self.clone()
         self.assertTrue(result["ok"], result)
@@ -291,17 +306,26 @@ class CloneSourceCommitTest(HelperCase):
         self.refused(self.clone_with, {}, "already holds a clone")
 
 
-class CredentialTest(HelperCase):
+class CredentialUnitTest(unittest.TestCase):
     def test_credential_is_scoped_to_the_host_and_absent_without_a_file(self):
-        self.assertEqual(githelper.auth("https://github.com/acme/claims.git", ""), ([], []))
-        token = self.set_credential()
-        config, secrets = githelper.auth("https://github.com/acme/claims.git", "")
+        self.assertEqual(githelper.auth("https://github.com/acme/claims.git", "", "/missing/credential"), ([], []))
+        token = "fixture-token"
+        config, secrets = githelper.auth("https://github.com/acme/claims.git", token, "/missing/credential")
         expected = base64.b64encode(("x-access-token:" + token).encode()).decode()
         self.assertEqual(config, [("http.https://github.com/.extraHeader", "Authorization: Basic " + expected)])
         self.assertEqual(secrets, [token, expected])
-        self.assertEqual(githelper.auth(self.origin, ""), ([], []))
+        self.assertEqual(githelper.auth("file:///tmp/origin.git", token, "/missing/credential"), ([], []))
         self.assertEqual(githelper.scrub(f"a {token} b {expected}", secrets), "a *** b ***")
 
+    def test_credential_can_carry_a_provider_specific_git_username(self):
+        value = "developer@example.com:bitbucket-api-token"
+        config, secrets = githelper.auth("https://bitbucket.org/acme/app.git", value, "")
+        expected = base64.b64encode(value.encode()).decode()
+        self.assertEqual(config, [("http.https://bitbucket.org/.extraHeader", "Authorization: Basic " + expected)])
+        self.assertEqual(secrets, [value, expected])
+
+
+class CredentialTest(HelperCase):
     def test_credential_is_sent_as_a_header_and_never_stored(self):
         token = self.set_credential()
         seen: list[str | None] = []
@@ -638,7 +662,7 @@ class HttpTest(HelperCase):
 
     def test_operation_scoped_token_is_used_and_scrubbed(self):
         op_token = "ghs_operation_secret_987"
-        config, secrets = githelper.auth("https://github.com/acme/claims.git", op_token)
+        config, secrets = githelper.auth("https://github.com/acme/claims.git", op_token, "")
         self.assertIn(op_token, secrets)
         self.assertEqual(config[0][0], "http.https://github.com/.extraHeader")
         # Passing a token override to /clone works without CREDENTIAL_FILE and never writes it to git config or state.

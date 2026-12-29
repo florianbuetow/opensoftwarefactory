@@ -2,20 +2,17 @@ package main
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,7 +177,7 @@ func TestGitHubAppJWTAndTokenRefresh(t *testing.T) {
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	now := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec", hub.srv.URL, hub.srv.Client(), func() time.Time { return now }, testGitHubAppConfig)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, hub.srv.URL, hub.srv.Client(), func() time.Time { return now }, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,18 +214,6 @@ func TestGitHubAppJWTAndTokenRefresh(t *testing.T) {
 	if err != nil || tok3 != "ghs_test_install_token_2" || hub.mintCount != 2 {
 		t.Fatalf("tok3=%q mintCount=%d err=%v", tok3, hub.mintCount, err)
 	}
-
-	// Webhook HMAC check.
-	payload := []byte(`{"action":"opened"}`)
-	mac := hmac.New(sha256.New, []byte("whsec"))
-	_, _ = mac.Write(payload)
-	sigHex := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	if !app.verifyWebhookSignature(payload, sigHex) {
-		t.Fatal("valid webhook signature rejected")
-	}
-	if app.verifyWebhookSignature(payload, "sha256=deadbeef") || app.verifyWebhookSignature(payload, "") {
-		t.Fatal("invalid webhook signature accepted")
-	}
 }
 
 func TestCanonicalGitHubURLValidation(t *testing.T) {
@@ -248,19 +233,18 @@ func TestCanonicalGitHubURLValidation(t *testing.T) {
 	}
 }
 
-func TestGitHubAppCallbackSelectDevPodAndDelete(t *testing.T) {
+func TestGitHubAppOutboundSelectDevPodAndDelete(t *testing.T) {
 	w := newWorld(t)
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.s.githubApp = app
 	w.s.githubAPI = hub.srv.URL
 	w.s.githubGitBase = hub.srv.URL
-	w.s.githubWebURL = "https://github.com"
 
 	// Status reports configured.
 	st, body := w.call("GET", "/api/git/github/status", nil)
@@ -268,68 +252,13 @@ func TestGitHubAppCallbackSelectDevPodAndDelete(t *testing.T) {
 		t.Fatalf("status=%d body=%v", st, body)
 	}
 
-	// Start flow issues state URL and browser-binding cookie.
-	req := httptest.NewRequest(http.MethodPost, "/api/git/github/app/start", http.NoBody)
-	rec := httptest.NewRecorder()
-	w.handler.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("start code=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var startOut map[string]string
-	_ = json.Unmarshal(rec.Body.Bytes(), &startOut)
-	parsed, _ := url.Parse(startOut["url"])
-	state := parsed.Query().Get("state")
-	cookies := rec.Result().Cookies()
-	if state == "" || len(cookies) != 1 || !cookies[0].HttpOnly {
-		t.Fatalf("url=%q cookies=%+v", startOut["url"], cookies)
-	}
-
-	// Reject missing cookie, wrong state, and mismatched cookie.
-	for _, tc := range []struct {
-		cookie *http.Cookie
-		name   string
-		query  string
-	}{
-		{nil, "missing cookie", "?state=" + state + "&installation_id=42"},
-		{cookies[0], "wrong state", "?state=wrong&installation_id=42"},
-		{&http.Cookie{Name: githubStateCookieName, Value: "other"}, "wrong cookie", "?state=" + state + "&installation_id=42"},
-	} {
-		cbReq := httptest.NewRequest(http.MethodGet, "/api/git/github/app/callback"+tc.query, http.NoBody)
-		cbReq.Header.Set("Accept", "application/json")
-		if tc.cookie != nil {
-			cbReq.AddCookie(tc.cookie)
-		}
-		cbRec := httptest.NewRecorder()
-		w.handler.ServeHTTP(cbRec, cbReq)
-		if cbRec.Code < 400 {
-			t.Fatalf("%s unexpectedly succeeded: %d", tc.name, cbRec.Code)
+	// Git events and installation setup never accept inbound callbacks.
+	for _, route := range []struct{ method, path string }{{"GET", "/api/git/github/app/callback"}, {"POST", "/api/github/webhook"}, {"POST", "/api/git/github/app/start"}} {
+		req := httptest.NewRequest(route.method, route.path, http.NoBody)
+		if _, pattern := w.s.apiMux().Handler(req); pattern != "" {
+			t.Errorf("unexpected Git callback route %s", pattern)
 		}
 	}
-	// Note: wrong-cookie consumed the intent! Start a fresh intent for valid callback + reuse test.
-	rec2 := httptest.NewRecorder()
-	w.handler.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/git/github/app/start", http.NoBody))
-	_ = json.Unmarshal(rec2.Body.Bytes(), &startOut)
-	parsed2, _ := url.Parse(startOut["url"])
-	state2 := parsed2.Query().Get("state")
-	cookie2 := rec2.Result().Cookies()[0]
-
-	// Valid callback redirects to #connectors?github_installation_id=42, and cannot be reused.
-	okReq := httptest.NewRequest(http.MethodGet, "/api/git/github/app/callback?state="+state2+"&installation_id=42", http.NoBody)
-	okReq.AddCookie(cookie2)
-	okRec := httptest.NewRecorder()
-	w.handler.ServeHTTP(okRec, okReq)
-	if okRec.Code != http.StatusSeeOther || okRec.Header().Get("Location") != "/#connectors?github_installation_id=42" {
-		t.Fatalf("callback=%d loc=%q", okRec.Code, okRec.Header().Get("Location"))
-	}
-	reuseReq := httptest.NewRequest(http.MethodGet, "/api/git/github/app/callback?state="+state2+"&installation_id=42", http.NoBody)
-	reuseReq.Header.Set("Accept", "application/json")
-	reuseReq.AddCookie(cookie2)
-	reuseRec := httptest.NewRecorder()
-	w.handler.ServeHTTP(reuseRec, reuseReq)
-	if reuseRec.Code != 400 {
-		t.Fatalf("reused state status=%d", reuseRec.Code)
-	}
-
 	// List granted repos.
 	st, listing := w.call("GET", "/api/git/github/installations/42/repositories", nil)
 	if st != 200 || listing["account"] != "acme" {
@@ -493,7 +422,6 @@ func TestLoadGitHubAppFromEnvAndValidation(t *testing.T) {
 	}
 	t.Setenv("GITHUB_APP_SLUG", "factory-bot")
 	t.Setenv("GITHUB_APP_PRIVATE_KEY_FILE", keyPath)
-	t.Setenv("GITHUB_WEBHOOK_SECRET", "whsec")
 	app, err = loadGitHubAppFromEnv("https://api.github.com", nil, nil, testGitHubAppConfig)
 	if err != nil || app == nil || app.botLogin() != "factory-bot[bot]" {
 		t.Fatalf("key file env failed: app=%v err=%v", app, err)
@@ -501,7 +429,7 @@ func TestLoadGitHubAppFromEnvAndValidation(t *testing.T) {
 
 	badCfg := testGitHubAppConfig
 	badCfg.refreshSkew = 0
-	if _, skewErr := newGitHubApp("1", "s", pemStr, "", "https://api.github.com", nil, nil, badCfg); skewErr == nil {
+	if _, skewErr := newGitHubApp("1", "s", pemStr, "https://api.github.com", nil, nil, badCfg); skewErr == nil {
 		t.Fatal("zero refreshSkew accepted")
 	}
 }
@@ -515,11 +443,9 @@ func TestGitHubUnconfiguredEndpointsReturnCleanStatuses(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{http.MethodPost, "/api/git/github/app/start", 422},
 		{http.MethodGet, "/api/git/github/installations/42/repositories", 422},
 		{http.MethodPost, "/api/git/github/app/select", 422},
 		{http.MethodPost, "/api/github/mcp/claims", 422},
-		{http.MethodPost, "/api/github/webhook", 403},
 	} {
 		if st, _ := w.call(tc.method, tc.path, nil); st != tc.want {
 			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, st, tc.want)

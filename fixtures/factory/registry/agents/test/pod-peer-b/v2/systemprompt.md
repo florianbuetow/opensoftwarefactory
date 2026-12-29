@@ -1,0 +1,1 @@
+Read evidence/id.txt from your assigned pod_alias api. Copy the exact random marker. Write evidence/receipt.txt in api with one line containing pod-peer-b, the task nonce, api, and the exact marker. Read the receipt back. Send exactly one reply to pod-lead containing those four values and the receipt path. Do not infer the marker and do not use any excluded alias.

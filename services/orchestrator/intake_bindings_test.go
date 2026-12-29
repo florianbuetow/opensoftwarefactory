@@ -927,3 +927,27 @@ func TestIntakeBindingHandlersEdgeAndErrorPaths(t *testing.T) {
 	}
 	_ = svc
 }
+
+func TestGitProviderBindingsUseScopedNormalizedEvents(t *testing.T) {
+	for _, source := range []string{"gitlab", "forgejo", "gitea", "bitbucket", "azure"} {
+		binding := IntakeBinding{
+			ID: "provider-" + source, Name: source, Source: source, Workflow: "test/provider-intake", WorkflowVersion: 1,
+			Integration: &IntegrationIntakeFilter{Instances: []string{"provider-1"}, EventTypes: []string{"push", "change_request.opened"}, Scopes: []string{"remote-42"}},
+		}
+		if err := validateBinding(&binding); err != nil {
+			t.Fatalf("%s binding rejected: %v", source, err)
+		}
+		event := integrationIntakeEvent{
+			SchemaVersion: 1, EventID: source + "-delivery-1", Kind: source, InstanceID: "provider-1", EventType: "push",
+			Target: integrationEventTarget{Project: "remote-42"},
+		}
+		id, matched, valid := matchBindingMessage(&binding, mustJSON(event))
+		if !valid || !matched || id != event.EventID {
+			t.Fatalf("%s match = (%q, %v, %v)", source, id, matched, valid)
+		}
+		event.Target.Project = "other-remote"
+		if integrationBindingMatches(&binding, &event) {
+			t.Fatalf("%s accepted event from another remote", source)
+		}
+	}
+}

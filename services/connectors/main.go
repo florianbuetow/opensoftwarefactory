@@ -58,7 +58,6 @@ type config struct {
 	githubAPITimeout              time.Duration
 	githubTokenRefreshSkew        time.Duration
 	githubSyncLookback            time.Duration
-	githubIntentTTL               time.Duration
 	githubJWTClockSkew            time.Duration
 	githubJWTTTL                  time.Duration
 	githubTokenDefaultTTL         time.Duration
@@ -71,7 +70,6 @@ type config struct {
 	githubMaxAPIResponseBytes     int64
 	githubMaxRepoMetadataBytes    int64
 	githubMaxBranchResponseBytes  int64
-	githubMaxWebhookBodyBytes     int64
 	githubMaxMCPErrorBytes        int64
 	skillTimeout                  int // default limit for a skill script
 	skillOutputLines              int // retained lines per skill script stream
@@ -82,7 +80,6 @@ type config struct {
 	workPort                      int
 	helperPort                    int
 	defaultTimeoutSeconds         int
-	githubMaxActiveIntents        int
 	githubMaxUploadPackProbeBytes int
 	githubMaxMCPBodyBytes         int
 }
@@ -91,34 +88,33 @@ type service struct {
 	kube              cluster
 	js                jetstream.JetStream
 	githubApp         *githubApp
-	http              *http.Client // calls to factory services and GitHub
-	podHTTP           *http.Client // calls into dev pods; the time limit comes from the context
+	http              *http.Client
+	podHTTP           *http.Client
 	log               *slog.Logger
 	podURL            func(ip string, port int) string
 	resolve           func(host string) ([]string, error)
 	now               func() time.Time
-	viewers           map[string]*viewerSession      // guarded by viewerMu
-	pods              map[string]*devPod             // guarded by mu
-	conns             map[string]podConn             // guarded by mu
-	commands          map[string]cachedCommands      // guarded by mu
-	githubIntents     map[string]githubInstallIntent // guarded by githubMu
-	registry          string
+	viewers           map[string]*viewerSession
+	pods              map[string]*devPod
+	conns             map[string]podConn
+	commands          map[string]cachedCommands
+	mutations         map[string]string
 	skillRegistry     string
-	githubAPI         string
-	githubWebURL      string
+	registry          string
 	githubGitBase     string
 	githubMCPURL      string
 	gitHostURL        string
 	eventStream       string
 	githubEventStream string
+	githubAPI         string
 	blobs             blobClient
 	cfg               config
-
-	githubMu sync.Mutex
-	viewerMu sync.Mutex
-	mu       sync.Mutex // guards loaded, pods, conns and commands; held while a pod record is saved
-	createMu sync.Mutex // one creation decides at a time whether a named pod exists
-	loaded   bool       // guarded by mu
+	repositoryMu      sync.Mutex
+	viewerMu          sync.Mutex
+	mu                sync.Mutex
+	createMu          sync.Mutex
+	mutationMu        sync.Mutex
+	loaded            bool
 }
 
 func main() {
@@ -154,7 +150,7 @@ func run() error {
 	cfg := configFromEnv(&runtimeConfig)
 	var (
 		kubeAPIURL, kubeTokenFile, blobstoreURL, registryURL, skillRegistryURL string
-		githubAPI, githubWebURL, githubMCPURL, gitHostURL                      string
+		githubAPI, githubMCPURL, gitHostURL                                    string
 		eventStream, githubEventStream, natsURL, seedFile, listenAddr          string
 	)
 	if loadErr := loadRequiredEnv([]envBinding{
@@ -168,7 +164,6 @@ func run() error {
 		{&registryURL, "AGENT_REGISTRY_URL"},
 		{&skillRegistryURL, "SKILL_REGISTRY_URL"},
 		{&githubAPI, "GITHUB_API_URL"},
-		{&githubWebURL, "GITHUB_WEB_URL"},
 		{&githubMCPURL, "GITHUB_MCP_URL"},
 		{&gitHostURL, "GIT_HOST_URL"},
 		{&eventStream, "NATS_STREAM"},
@@ -194,7 +189,6 @@ func run() error {
 	s.registry = strings.TrimRight(registryURL, "/")
 	s.skillRegistry = strings.TrimRight(skillRegistryURL, "/")
 	s.githubAPI = strings.TrimRight(githubAPI, "/")
-	s.githubWebURL = strings.TrimRight(githubWebURL, "/")
 	s.githubGitBase = strings.TrimRight(os.Getenv("GITHUB_GIT_BASE_URL"), "/")
 	s.githubMCPURL = githubMCPURL
 	s.gitHostURL = strings.TrimRight(gitHostURL, "/")
@@ -241,7 +235,7 @@ func run() error {
 
 	go s.loadUntilDone(ctx)
 	go s.sweepLoop(ctx)
-	go s.runGitHubPoller(ctx)
+
 	go s.runViewerCleanup(ctx)
 	if len(seedRepositories) > 0 {
 		go s.seedUntilDone(ctx, seedRepositories)
@@ -305,8 +299,6 @@ func newService(cfg *config, log *slog.Logger, client *http.Client, kube cluster
 		conns:             map[string]podConn{},
 		commands:          map[string]cachedCommands{},
 		viewers:           map[string]*viewerSession{},
-		githubIntents:     map[string]githubInstallIntent{},
-		githubWebURL:      "https://github.com",
 		githubMCPURL:      "http://github-mcp:8082/mcp",
 		eventStream:       "FACTORY_WORKFLOW_EVENTS",
 		githubEventStream: "GITHUB_EVENTS",
@@ -352,20 +344,17 @@ func configFromEnv(runtime *connectorRuntimeConfig) config {
 		githubAPITimeout:              time.Duration(runtime.GitHubAPITimeoutSeconds) * time.Second,
 		githubTokenRefreshSkew:        time.Duration(runtime.GitHubTokenRefreshSkewSeconds) * time.Second,
 		githubSyncLookback:            time.Duration(runtime.GitHubSyncLookbackSeconds) * time.Second,
-		githubIntentTTL:               time.Duration(runtime.GitHubIntentTTLSeconds) * time.Second,
 		githubJWTClockSkew:            time.Duration(runtime.GitHubJWTClockSkewSeconds) * time.Second,
 		githubJWTTTL:                  time.Duration(runtime.GitHubJWTTTLSeconds) * time.Second,
 		githubTokenDefaultTTL:         time.Duration(runtime.GitHubTokenDefaultTTLSeconds) * time.Second,
 		githubEventDedupeWindow:       time.Duration(runtime.GitHubEventDedupeWindowSecs) * time.Second,
 		githubRateLimitDefaultWait:    time.Duration(runtime.GitHubRateLimitDefaultWaitSec) * time.Second,
 		githubMentionHandle:           runtime.GitHubMentionHandle,
-		githubMaxActiveIntents:        runtime.GitHubMaxActiveIntents,
 		githubMaxUploadPackProbeBytes: runtime.GitHubMaxUploadPackProbeBytes,
 		githubMaxMCPBodyBytes:         runtime.GitHubMaxMCPBodyBytes,
 		githubMaxAPIResponseBytes:     runtime.GitHubMaxAPIResponseBytes,
 		githubMaxRepoMetadataBytes:    runtime.GitHubMaxRepoMetadataBytes,
 		githubMaxBranchResponseBytes:  runtime.GitHubMaxBranchResponseBytes,
-		githubMaxWebhookBodyBytes:     runtime.GitHubMaxWebhookBodyBytes,
 		githubMaxMCPErrorBytes:        runtime.GitHubMaxMCPErrorBytes,
 	}
 }
@@ -408,20 +397,20 @@ func seconds(k string, d float64) time.Duration {
 	return time.Duration(d * float64(time.Second))
 }
 
-func (s *service) routes() http.Handler {
+func (s *service) routes() http.Handler { return s.whenLoaded(s.apiMux()) }
+
+func (s *service) apiMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /api/git/repositories", s.listRepositories)
 	mux.HandleFunc("GET /api/git/repositories/{name}", s.getRepository)
 	mux.HandleFunc("PUT /api/git/repositories/{name}", s.putRepository)
 	mux.HandleFunc("DELETE /api/git/repositories/{name}", s.deleteRepository)
-	mux.HandleFunc("GET /api/git/repositories/{name}/sync", s.getGitHubRepoSync)
-	mux.HandleFunc("POST /api/git/repositories/{name}/sync", s.syncGitHubRepoNow)
+	mux.HandleFunc("POST /api/git/providers/{kind}/discover", s.discoverProviderRepositories)
+	mux.HandleFunc("GET /api/git/repositories/{name}/sync", s.getRepositorySync)
+	mux.HandleFunc("POST /api/git/repositories/{name}/sync", s.syncRepositoryNow)
 	mux.HandleFunc("GET /api/git/github/status", s.githubStatus)
-	mux.HandleFunc("POST /api/github/webhook", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /api/git/github/public", s.importPublicGitHubRepo)
-	mux.HandleFunc("POST /api/git/github/app/start", s.githubAppStart)
-	mux.HandleFunc("GET /api/git/github/app/callback", s.githubAppCallback)
 	mux.HandleFunc("GET /api/git/github/installations/{id}/repositories", s.listGitHubInstallationRepos)
 	mux.HandleFunc("POST /api/git/github/app/select", s.selectGitHubAppRepo)
 	mux.HandleFunc("POST /api/github/mcp/{repo}", s.proxyGitHubMCP)
@@ -430,6 +419,8 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("GET /api/devpods", s.listPods)
 	mux.HandleFunc("GET /api/devpods/config", s.getDevPodConfig)
 	mux.HandleFunc("POST /api/devpods", s.createPod)
+	mux.HandleFunc("POST /api/devpods/release", s.releasePodByResource)
+	mux.HandleFunc("POST /api/devpods/stop", s.stopPodByResource)
 	mux.HandleFunc("GET /api/devpods/{id}", s.getPod)
 	mux.HandleFunc("DELETE /api/devpods/{id}", s.deletePod)
 	mux.HandleFunc("POST /api/devpods/{id}/hold", s.holdPod)
@@ -446,7 +437,7 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("POST /api/events/sessions", s.createEventSession)
 	mux.HandleFunc("GET /api/events/sessions/{id}", s.fetchEventSession)
 	mux.HandleFunc("DELETE /api/events/sessions/{id}", s.deleteEventSession)
-	return s.whenLoaded(mux)
+	return mux
 }
 
 func connectorNATSOptions() ([]nats.Option, error) {
@@ -478,8 +469,12 @@ func (s *service) whenLoaded(next http.Handler) http.Handler {
 
 func (s *service) loadUntilDone(ctx context.Context) {
 	for {
-		err := s.load(ctx)
+		err := s.refreshRepositoryIndex(ctx)
 		if err == nil {
+			err = s.load(ctx)
+		}
+		if err == nil {
+			go s.runGitHubPoller(ctx)
 			return
 		}
 		s.log.Warn("reading dev pods failed; trying again", "error", err)

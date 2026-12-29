@@ -581,6 +581,7 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 	runner, store := &fakeRunner{}, newMemStore()
 	runner.sessions = []WaitingSession{{WorkflowID: "workflow-1", TraceID: "trace-1", Workflow: "feature", PendingSession: pipeline.PendingSession{
 		Step: chatStep, Pass: 2, Agent: "triage@v1", Agents: []string{"triage@v1", "plain@v2"}, Session: "user-sessions/trace-1/chat.pass-2", DevPod: "pod-1",
+		ExecutionID: "root", ManifestRef: "runs/trace-1/chat.workspace-1", Pods: []pipeline.WorkspacePod{{Alias: "web", PodID: "physical-web", Access: "read"}},
 		AgentSettings: map[string]pipeline.AgentExecutionSettings{"plain@v2": {Skills: map[string]string{"git": "v3"}, TimeoutSeconds: 420, SkillScriptTimeoutSeconds: 300}},
 	}}}
 	s := &server{workflows: workflows, blobs: store, runner: runner, logger: slog.New(slog.DiscardHandler), agentURL: agent.URL, httpClient: http.DefaultClient, maxBodyBytes: testMaxBodyBytes, metadataSchemaVersion: testMetadataSchemaVersion, limits: testOperationalLimits()}
@@ -600,7 +601,7 @@ func TestSessionChatUsesPinnedServerSettingsAndStopsOnlyForMissingDevPod(t *test
 	}
 	s.maxBodyBytes = testMaxBodyBytes
 	got := received[0]
-	if got.TraceID != "trace-1" || got.StepID != chatStep || got.Session != "user-sessions/trace-1/chat.pass-2" || got.DevPod != "pod-1" || got.Skills["git"] != "v3" || len(got.Skills) != 1 || got.TimeoutSeconds != 420 || got.SkillScriptTimeoutSeconds != 300 {
+	if got.TraceID != "trace-1" || got.StepID != chatStep || got.Session != "user-sessions/trace-1/chat.pass-2" || got.DevPod != "pod-1" || got.ExecutionID != "root" || got.ManifestRef != "runs/trace-1/chat.workspace-1" || len(got.Pods) != 1 || got.Pods[0].PodID != "physical-web" || got.Skills["git"] != "v3" || len(got.Skills) != 1 || got.TimeoutSeconds != 420 || got.SkillScriptTimeoutSeconds != 300 {
 		t.Fatalf("agent request %+v", got)
 	}
 	runner.sessions[0].AgentSettings = nil

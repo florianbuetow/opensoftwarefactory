@@ -28,6 +28,7 @@ IDENTITY = (
     "X-Factory-Member",
     "X-Factory-Workspace",
     "X-Factory-Pod",
+    "X-Factory-Manifest-Ref",
 )
 
 
@@ -128,7 +129,7 @@ def check_arguments(current: dict[str, Any], ref: str, args: dict[str, Any]) -> 
     """Keep identities and resource selection within assignment scope."""
     trace = current["trace"]
     if ref.startswith(("factory/", "devpod/", "skills/")):
-        _check_workspace(current, args)
+        _check_workspace(current, ref, args)
     if ref.startswith(("devpod/", "skills/")):
         if args.get("run") != trace or args.get("agent") != current["agent"]:
             raise PermissionError
@@ -154,13 +155,50 @@ def _check_successor(parent: dict[str, Any], child: dict[str, Any]) -> None:
             raise PermissionError
 
 
-def _check_workspace(caller: dict[str, Any], args: dict[str, Any]) -> None:
+def _check_workspace(caller: dict[str, Any], ref: str, args: dict[str, Any]) -> None:
     for key in ("team", "session"):
         if key in args and (not caller.get("workspace") or args[key] != caller["workspace"]):
             raise PermissionError
-    for key in ("member", "pod"):
-        if key in args and (args[key] or None) != (caller.get(key) or None):
+    if "member" in args and (args["member"] or None) != (caller.get("member") or None):
+        raise PermissionError
+    if not ref.startswith(("devpod/", "skills/run_skill_script")):
+        _check_legacy_pod(caller, args)
+        return
+    _check_devpod_target(caller, ref, args)
+
+
+def _check_legacy_pod(caller: dict[str, Any], args: dict[str, Any]) -> None:
+    if args.get("pod") and args["pod"] != caller.get("pod"):
+        raise PermissionError
+
+
+def _check_devpod_target(caller: dict[str, Any], ref: str, args: dict[str, Any]) -> None:
+    pods: list[dict[str, Any]] | None = caller.get("pods")
+    if not pods:
+        if args.get("pod") != caller.get("pod") or args.get("pod_alias") or args.get("checkout"):
             raise PermissionError
+        return
+    pod = _assigned_pod(pods, args)
+    if pod is None:
+        raise PermissionError
+    checkout = _assigned_checkout(pod, args.get("checkout"))
+    if checkout is None:
+        raise PermissionError
+    read_tools = {"devpod/list_files", "devpod/read_file", "devpod/search", "devpod/get_pull_request"}
+    if ref not in read_tools and (pod.get("access") != "write" or checkout.get("read_only")):
+        raise PermissionError
+
+
+def _assigned_pod(pods: list[dict[str, Any]], args: dict[str, Any]) -> dict[str, Any] | None:
+    alias, pod_id = args.get("pod_alias"), args.get("pod")
+    return next((entry for entry in pods if entry.get("alias") == alias and entry.get("pod_id") == pod_id), None)
+
+
+def _assigned_checkout(pod: dict[str, Any], alias: object) -> dict[str, Any] | None:
+    checkouts: list[dict[str, Any]] | None = pod.get("checkouts")
+    if not checkouts:
+        return {"alias": "default"} if alias == "default" else None
+    return next((entry for entry in checkouts if entry.get("alias") == alias), None)
 
 
 def _object(value: object) -> dict[str, Any]:

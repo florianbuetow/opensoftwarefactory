@@ -37,6 +37,7 @@ type helperResult struct {
 	Output      string   `json:"output"`
 	Error       string   `json:"error"`
 	StartCommit string   `json:"start_commit"`
+	Commit      string   `json:"commit"`
 	Patch       string   `json:"patch"`
 	Commits     []commit `json:"commits"`
 	OK          bool     `json:"ok"`
@@ -233,6 +234,8 @@ func (s *service) ready(w http.ResponseWriter, r *http.Request) (devPod, bool) {
 func (s *service) execPod(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Command        string `json:"command"`
+		Checkout       string `json:"checkout,omitempty"`
+		OperationID    string `json:"operation_id,omitempty"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
 	}
 	if err := s.readJSON(w, r, &in); err != nil {
@@ -247,11 +250,46 @@ func (s *service) execPod(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.runCommand(r.Context(), p.ID, in.Command, in.TimeoutSeconds)
+	selected, err := selectPodCheckout(&p, in.Checkout)
 	if err != nil {
+		s.fail(w, 409, err)
+		return
+	}
+	operation := strings.TrimSpace(in.OperationID)
+	reconcile := operation != ""
+	if operation == "" {
+		operation = "exec:" + in.Command
+	}
+	if reconcile {
+		if receipt, found, receiptErr := s.mutationReceipt(p.ID, operation); receiptErr != nil {
+			s.fail(w, 502, receiptErr)
+			return
+		} else if found {
+			writeJSON(w, 200, receipt)
+			return
+		}
+	}
+	if err = s.beginMutation(r.Context(), p.ID, operation); err != nil {
+		s.fail(w, 409, err)
+		return
+	}
+	command := in.Command
+	if selected.Checkout != "" && selected.Checkout != checkoutDefault {
+		command = "cd /workspace/" + selected.Checkout + " && " + command
+	}
+	out, err := s.runCommand(r.Context(), p.ID, command, in.TimeoutSeconds)
+	if err != nil {
+		s.endMutation(r.Context(), p.ID, operation)
 		s.podFailure(w, err)
 		return
 	}
+	if reconcile {
+		if err = s.recordMutationReceipt(r.Context(), p.ID, operation, out); err != nil {
+			s.fail(w, 502, err)
+			return
+		}
+	}
+	s.endMutation(r.Context(), p.ID, operation)
 	writeJSON(w, 200, out)
 }
 
@@ -296,11 +334,17 @@ func (s *service) viewGit(w http.ResponseWriter, r *http.Request, args func(*dev
 	if !ok {
 		return
 	}
+	selected, err := selectPodCheckout(&p, r.URL.Query().Get("checkout"))
+	if err != nil {
+		s.fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	p = selected
 	if p.Repository == "" {
 		s.fail(w, 422, errors.New("this dev pod has no repository"))
 		return
 	}
-	out, err := s.helper(r.Context(), p.ID, "/git", map[string]any{"args": args(&p)})
+	out, err := s.helper(r.Context(), p.ID, "/git", map[string]any{"args": args(&p), "checkout": p.Checkout})
 	if err != nil {
 		s.podFailure(w, err)
 		return

@@ -98,19 +98,22 @@ type CompleteRequest struct {
 // compatibility and ignored; the orchestrator always derives them from the waiting session's
 // pinned agent.
 type SessionChatRequest struct {
-	Workflow                  string            `json:"workflow,omitempty"`
-	WorkflowID                string            `json:"workflow_id"`
-	TraceID                   string            `json:"trace_id"`
-	StepID                    string            `json:"step_id"`
-	Session                   string            `json:"session"`
-	Tab                       string            `json:"tab"`
-	Agent                     string            `json:"agent"`
-	Message                   string            `json:"message"`
-	CreatedBy                 string            `json:"created_by"`
-	Skills                    map[string]string `json:"skills,omitempty"`
-	DevPod                    string            `json:"dev_pod,omitempty"`
-	TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
-	SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+	ManifestRef               string                  `json:"manifest_ref,omitempty"`
+	ExecutionID               string                  `json:"execution_id,omitempty"`
+	Workflow                  string                  `json:"workflow,omitempty"`
+	WorkflowID                string                  `json:"workflow_id"`
+	TraceID                   string                  `json:"trace_id"`
+	StepID                    string                  `json:"step_id"`
+	Session                   string                  `json:"session"`
+	Tab                       string                  `json:"tab"`
+	Agent                     string                  `json:"agent"`
+	Message                   string                  `json:"message"`
+	CreatedBy                 string                  `json:"created_by"`
+	DevPod                    string                  `json:"dev_pod,omitempty"`
+	Skills                    map[string]string       `json:"skills,omitempty"`
+	Pods                      []pipeline.WorkspacePod `json:"pods,omitempty"`
+	TimeoutSeconds            int                     `json:"timeout_seconds,omitempty"`
+	SkillScriptTimeoutSeconds int                     `json:"skill_script_timeout_seconds,omitempty"`
 }
 
 // RunningTeam is a team step of a running workflow.
@@ -351,7 +354,7 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 	}
 	startedBy := strings.TrimSpace(r.Header.Get("X-Creator"))
 	if startedBy == "" {
-		startedBy = "orchestrator"
+		startedBy = teamCommsCreator
 	}
 	run, err := s.launchWorkflowRun(r.Context(), c, &def, traceID, body, startedBy, r.URL.Query().Get("input"), "", nil, override)
 	if err != nil {
@@ -443,6 +446,9 @@ func (s *server) launchWorkflowRunPinned(ctx context.Context, c Config, def *pip
 		return RunRecord{}, fmt.Errorf("persisting run acceptance obligation: %w", err)
 	}
 	runInput := &pipeline.Input{TraceID: traceID, Definition: *def, Inputs: runInputs, Prefix: prefix, DevPodOverride: devPodOverride, Limits: s.limits}
+	if pinnedPolicies != nil {
+		runInput.Sources = pinnedPolicies.Sources
+	}
 	if starter, ok := s.runner.(executionStarter); ok {
 		run.ExecutionID, err = starter.StartExecution(runCtx, runInput)
 	} else {
@@ -778,21 +784,24 @@ func (s *server) postSessionChat(w http.ResponseWriter, r *http.Request) {
 		settings = pipeline.AgentExecutionSettings{Skills: waiting.Skills, TimeoutSeconds: waiting.TimeoutSeconds, SkillScriptTimeoutSeconds: waiting.SkillScriptTimeoutSeconds}
 	}
 	out := struct {
-		Workflow                  string            `json:"workflow"`
-		TraceID                   string            `json:"trace_id"`
-		StepID                    string            `json:"step_id"`
-		Session                   string            `json:"session"`
-		Tab                       string            `json:"tab"`
-		Agent                     string            `json:"agent"`
-		Message                   string            `json:"message"`
-		CreatedBy                 string            `json:"created_by"`
-		Skills                    map[string]string `json:"skills,omitempty"`
-		DevPod                    string            `json:"dev_pod,omitempty"`
-		TimeoutSeconds            int               `json:"timeout_seconds,omitempty"`
-		SkillScriptTimeoutSeconds int               `json:"skill_script_timeout_seconds,omitempty"`
+		ManifestRef               string                  `json:"manifest_ref,omitempty"`
+		ExecutionID               string                  `json:"execution_id,omitempty"`
+		Workflow                  string                  `json:"workflow"`
+		TraceID                   string                  `json:"trace_id"`
+		StepID                    string                  `json:"step_id"`
+		Session                   string                  `json:"session"`
+		Tab                       string                  `json:"tab"`
+		Agent                     string                  `json:"agent"`
+		Message                   string                  `json:"message"`
+		CreatedBy                 string                  `json:"created_by"`
+		DevPod                    string                  `json:"dev_pod,omitempty"`
+		Skills                    map[string]string       `json:"skills,omitempty"`
+		Pods                      []pipeline.WorkspacePod `json:"pods,omitempty"`
+		TimeoutSeconds            int                     `json:"timeout_seconds,omitempty"`
+		SkillScriptTimeoutSeconds int                     `json:"skill_script_timeout_seconds,omitempty"`
 	}{
 		Workflow: s.recordedWorkflowRef(r.Context(), waiting.TraceID, waiting.Workflow), TraceID: waiting.TraceID, StepID: waiting.Step, Session: waiting.Session, Tab: req.Tab,
-		Agent: req.Agent, Message: req.Message, CreatedBy: req.CreatedBy, DevPod: waiting.DevPod,
+		Agent: req.Agent, Message: req.Message, CreatedBy: req.CreatedBy, DevPod: waiting.DevPod, Pods: waiting.Pods, ManifestRef: waiting.ManifestRef, ExecutionID: waiting.ExecutionID,
 		Skills: settings.Skills, TimeoutSeconds: settings.TimeoutSeconds, SkillScriptTimeoutSeconds: settings.SkillScriptTimeoutSeconds,
 	}
 	body, err := json.Marshal(out)

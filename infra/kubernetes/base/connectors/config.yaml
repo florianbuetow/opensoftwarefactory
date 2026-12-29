@@ -54,9 +54,7 @@ github:
   api_timeout_seconds: 30
   token_refresh_skew_seconds: 300
   sync_lookback_seconds: 300
-  intent_ttl_seconds: 600
   mention_handle: "@factory"
-  max_active_intents: 1000
   max_upload_pack_probe_bytes: 262144
   max_mcp_body_bytes: 8388608
   jwt_clock_skew_seconds: 60
@@ -67,5 +65,4 @@ github:
   max_api_response_bytes: 8388608
   max_repo_metadata_bytes: 4194304
   max_branch_response_bytes: 1048576
-  max_webhook_body_bytes: 4194304
   max_mcp_error_bytes: 1048576

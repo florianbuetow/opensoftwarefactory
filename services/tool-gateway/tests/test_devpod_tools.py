@@ -107,6 +107,20 @@ def test_each_tool_forwards_its_arguments_with_pod_agent_and_run(tools: ModuleTy
     ]
 
 
+def test_checkout_and_stable_operation_id_reach_connectors(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: Calls = []
+    monkeypatch.setattr(tools, "connectors", fake_connectors({"ok": True, "result": {"done": True}}, calls))
+    tools.write_file(*WHO, path="receipt.txt", content="done", pod_alias="web", checkout="ui", operation="call-1")
+    tools.write_file(*WHO, path="receipt.txt", content="done", pod_alias="web", checkout="ui", operation="call-1")
+    tools.write_file(*WHO, path="receipt.txt", content="done", pod_alias="web", checkout="ui", operation="call-2")
+    first, second, third = (body for _, body in calls)
+    assert first["checkout"] == second["checkout"] == third["checkout"] == "ui"
+    assert first["args"] == second["args"] == third["args"] == {"path": "receipt.txt", "content": "done"}
+    assert first["operation_id"] == second["operation_id"]
+    assert third["operation_id"] != first["operation_id"]
+    assert isinstance(first["operation_id"], str) and len(first["operation_id"]) == 64
+
+
 def test_results_are_returned_as_the_connector_service_gave_them(tools: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     results = {
         "list_files": {"path": ".", "entries": [{"name": "src", "type": "dir"}], "truncated": False},

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -84,5 +85,51 @@ func TestValidateOutputMappings(t *testing.T) {
 	}
 	if got := validateOutput(`{"nested":{"/value":"bad"},"text":"ok"}`, c); got == outputValid {
 		t.Fatal("wrong type accepted")
+	}
+}
+
+func TestToolTurnLeavesOutputContractForCompletedArtifact(t *testing.T) {
+	d := Definition{Models: []string{"fixture"}, OutputContract: &OutputContract{Format: "json"}}
+	req := d.chatRequest(nil, []any{"read_file"})
+	if len(req.Tools) != 1 || req.ResponseFormat != nil {
+		t.Fatalf("tool request: %+v", req)
+	}
+	if d.chatRequest(nil, nil).ResponseFormat == nil {
+		t.Fatal("text-only request lost its schema")
+	}
+}
+
+func TestWorkspaceOutputContractUsesOneToolFreeFinalTurn(t *testing.T) {
+	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["devpod/read_file"],"max_turns":3,"output_contract":{"format":"json","mappings":[{"path":"/evidence","name":"evidence","type":"string"}]}}`
+	f := newFakes(t, contract, podCalls([2]string{"devpod__read_file", `{"path":"marker"}`}), respond(finalResponse), respond(`{"choices":[{"message":{"role":"assistant","content":"{\"evidence\":\"marker\"}"}}]}`))
+	gateway := devPodMCP(t, f)
+	req := podRequest()
+	if _, err := f.svc.Process(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.llmReqs) != 3 || len(gateway.names) != 1 {
+		t.Fatalf("calls %d, tools %v", len(f.llmReqs), gateway.names)
+	}
+	if f.llmReqs[2]["tools"] != nil || f.llmReqs[2]["response_format"] == nil || f.llmReqs[0]["response_format"] != nil {
+		t.Fatalf("unexpected request shapes: %+v", f.llmReqs)
+	}
+	if string(f.blobs[req.OutputArtifact]) != `{"evidence":"marker"}` {
+		t.Errorf("final artifact %s", f.blobs[req.OutputArtifact])
+	}
+}
+
+func TestWorkspaceOutputContractAcceptsValidJSONWithoutExtraTurn(t *testing.T) {
+	contract := `{"schema_version":1,"name":"intake","unpack_inputs":true,"timeout_seconds":600,"models":["m1"],"tools":["devpod/read_file"],"max_turns":3,"output_contract":{"format":"json","mappings":[{"path":"/evidence","name":"evidence","type":"string"}]}}`
+	f := newFakes(t, contract, podCalls([2]string{"devpod__read_file", `{"path":"marker"}`}), respond(`{"choices":[{"message":{"role":"assistant","content":"\n\n{\"evidence\":\"marker\"}"}}]}`))
+	gateway := devPodMCP(t, f)
+	req := podRequest()
+	if _, err := f.svc.Process(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.llmReqs) != 2 || len(gateway.names) != 1 {
+		t.Fatalf("calls %d, tools %v", len(f.llmReqs), gateway.names)
+	}
+	if strings.TrimSpace(string(f.blobs[req.OutputArtifact])) != `{"evidence":"marker"}` {
+		t.Errorf("final artifact %q", f.blobs[req.OutputArtifact])
 	}
 }

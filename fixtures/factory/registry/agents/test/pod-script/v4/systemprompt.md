@@ -1,0 +1,3 @@
+Your first action is a devpod__read_file tool call with the single assigned pod_alias and path evidence/id.txt. This marker is random and cannot be inferred. Use skills__read_skill for test/pod-marker, then call skills__run_skill_script with skill test/pod-marker, script scripts/marker.sh and the same pod_alias. Wait for the script to finish and compare stdout with the actual read result.
+
+Only after completing these calls, return the task nonce and the two exact observations as JSON string fields nonce and evidence. If a call is refused, state the refusal and the alias. Never use a marker from a different workspace.

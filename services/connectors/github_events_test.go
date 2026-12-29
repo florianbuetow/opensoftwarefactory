@@ -1,11 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -83,12 +79,6 @@ func (g *githubPublishJS) events() []githubEvent {
 	return out
 }
 
-func signWebhookBody(secret string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
-}
-
 func TestMentionHandleDetectionIgnoresCodeFencesAndSubstrings(t *testing.T) {
 	cases := []struct {
 		text string
@@ -112,7 +102,7 @@ func TestGitHubPollerColdStartETagRateLimitAndDeterministicDedupe(t *testing.T) 
 	pemStr, pub := generateTestRSAPEM(t)
 	hub := newFakeGitHubAppServer(t, pub)
 	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
+	app, err := newGitHubApp("12345", "factory-bot", pemStr, hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,8 +221,7 @@ func TestGitHubPollerColdStartETagRateLimitAndDeterministicDedupe(t *testing.T) 
 	pushEv.Type = "PushEvent"
 	pushEv.Actor = ghUser{Login: "bob", Type: "User"}
 	pushEv.CreatedAt = now.Add(-3 * time.Second)
-	pushEv.Payload.Ref = "refs/heads/" + defaultBranch
-	pushEv.Payload.Head = "cafe2222"
+	pushEv.Payload = json.RawMessage(`{"ref":"refs/heads/main","head":"cafe2222"}`)
 	repoEvents = append(repoEvents, pushEv)
 	mu.Unlock()
 
@@ -282,72 +271,10 @@ func TestGitHubPollerColdStartETagRateLimitAndDeterministicDedupe(t *testing.T) 
 		t.Fatalf("expected poll error cleared after backoff, got %v", syncState)
 	}
 
-	// 5. Same comment arriving via webhook gets exact same deterministic MsgID and deduplicates.
-	whPayload, _ := json.Marshal(map[string]any{
-		"action":     "created",
-		"repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
-		"issue":      map[string]any{"number": 12, "title": "Fix retry bug"},
-		"comment": map[string]any{
-			"id": 5001, "body": "@factory also add tests",
-			"html_url":   "https://github.com/acme/claims/issues/12#issuecomment-5001",
-			"user":       map[string]any{"login": "bob", "type": "User"},
-			"created_at": now.Add(-5 * time.Second).Format(time.RFC3339),
-			"updated_at": now.Add(-5 * time.Second).Format(time.RFC3339),
-		},
-	})
-	badReq := httptest.NewRequest(http.MethodPost, "/api/github/webhook", bytes.NewReader(whPayload))
-	badReq.Header.Set("X-GitHub-Event", "issue_comment")
-	badReq.Header.Set("X-Hub-Signature-256", "sha256=deadbeef")
-	badRec := httptest.NewRecorder()
-	w.handler.ServeHTTP(badRec, badReq)
-	if badRec.Code != 401 {
-		t.Fatalf("invalid webhook signature status=%d", badRec.Code)
-	}
-
-	okReq := httptest.NewRequest(http.MethodPost, "/api/github/webhook", bytes.NewReader(whPayload))
-	okReq.Header.Set("X-GitHub-Event", "issue_comment")
-	okReq.Header.Set("X-GitHub-Delivery", "deliv-5001")
-	okReq.Header.Set("X-Hub-Signature-256", signWebhookBody("whsec-test", whPayload))
-	okRec := httptest.NewRecorder()
-	w.handler.ServeHTTP(okRec, okReq)
-	if okRec.Code != 202 {
-		t.Fatalf("valid webhook status=%d body=%s", okRec.Code, okRec.Body.String())
-	}
+	// A manual refresh overlaps the persisted cursor without a duplicate.
 	if len(js.events()) != beforeCount {
-		t.Fatalf("webhook duplicate created extra message: got %d want %d", len(js.events()), beforeCount)
+		t.Fatalf("overlapping poll produced %d events, wanted %d", len(js.events()), beforeCount)
 	}
-
-	// 6. Webhook PR synchronize and manual sync endpoint.
-	prPayload, _ := json.Marshal(map[string]any{
-		"action":     "opened",
-		"repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
-		"pull_request": map[string]any{
-			"number": 22, "title": "Implement fix", "body": "@factory review",
-			"html_url": "https://github.com/acme/claims/pull/22",
-			"user":     map[string]any{"login": "carol", "type": "User"},
-			"head":     map[string]any{"ref": "feat/fix", "sha": "abc123def"},
-			"base":     map[string]any{"ref": defaultBranch},
-			"labels":   []map[string]string{{"name": "bug"}},
-		},
-	})
-	prReq := httptest.NewRequest(http.MethodPost, "/api/github/webhook", bytes.NewReader(prPayload))
-	prReq.Header.Set("X-GitHub-Event", "pull_request")
-	prReq.Header.Set("X-Hub-Signature-256", signWebhookBody("whsec-test", prPayload))
-	prRec := httptest.NewRecorder()
-	w.handler.ServeHTTP(prRec, prReq)
-	if prRec.Code != 202 {
-		t.Fatalf("pr webhook status=%d body=%s", prRec.Code, prRec.Body.String())
-	}
-	foundPR := false
-	for _, ev := range js.events() {
-		if ev.Type == "pr.opened" && ev.PRNumber == 22 && ev.HeadBranch == "feat/fix" && ev.BaseBranch == defaultBranch {
-			foundPR = true
-		}
-	}
-	if !foundPR {
-		t.Fatalf("pr.opened event missing fields: %+v", js.events())
-	}
-
 	syncNowCode, _ := w.call("POST", "/api/git/repositories/claims/sync", map[string]any{"lookback_seconds": 600})
 	if syncNowCode != 200 {
 		t.Fatalf("manual sync status=%d", syncNowCode)
@@ -365,100 +292,62 @@ func TestGitHubSubjectAndIssueURLHelpers(t *testing.T) {
 	_ = nats.DefaultURL
 }
 
-func TestGitHubWebhookEventVariantsAndBranchMatching(t *testing.T) {
+func TestGitHubPolledEventVariantsAndBranchMatching(t *testing.T) {
 	w := newWorld(t)
-	pemStr, pub := generateTestRSAPEM(t)
+	pemStr, _ := generateTestRSAPEM(t)
 	if _, err := parseRSAPrivateKey([]byte(pemStr + "\nextra trailing bytes")); err == nil {
-		t.Fatal("parseRSAPrivateKey accepted trailing non-whitespace bytes")
+		t.Fatal("trailing bytes accepted")
 	}
-	hub := newFakeGitHubAppServer(t, pub)
-	hub.now = w.s.now
-	app, err := newGitHubApp("12345", "factory-bot", pemStr, "whsec-test", hub.srv.URL, hub.srv.Client(), w.s.now, testGitHubAppConfig)
-	if err != nil {
-		t.Fatal(err)
+	repo := &repository{Name: "claims", DefaultBranch: defaultBranch}
+	check := func(kind, want string, body any) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := w.s.normalizeRepoEvent(repo, "acme/claims", &ghRepoEvent{ID: "event-1", Type: kind, Actor: ghUser{Login: "alice"}, CreatedAt: w.s.now(), Payload: raw}, "@factory")
+		if err != nil || len(events) == 0 || events[0].Type != want || events[0].DeliveryMethod != "poll" || events[0].DeliveryID != "event-1" {
+			t.Fatalf("%s: %+v %v", kind, events, err)
+		}
 	}
-	js := newGitHubPublishJS()
-	w.s.githubApp = app
-	w.s.githubAPI = hub.srv.URL
-	w.s.githubGitBase = hub.srv.URL
-	w.s.js = js
-
-	if st, _ := w.call("POST", "/api/git/github/app/select", map[string]any{
-		"name": "claims", "installation_id": 42, "full_name": "acme/claims",
-	}); st != 200 {
-		t.Fatalf("select=%d", st)
-	}
-
-	sendWH := func(evType string, body any) int {
-		raw, _ := json.Marshal(body)
-		req := httptest.NewRequest(http.MethodPost, "/api/github/webhook", bytes.NewReader(raw))
-		req.Header.Set("X-GitHub-Event", evType)
-		req.Header.Set("X-Hub-Signature-256", signWebhookBody("whsec-test", raw))
-		rec := httptest.NewRecorder()
-		w.handler.ServeHTTP(rec, req)
-		return rec.Code
-	}
-
-	if code := sendWH("ping", map[string]any{"zen": "ok"}); code != 200 {
-		t.Fatalf("ping=%d", code)
-	}
-	if code := sendWH("issues", map[string]any{
+	check("IssuesEvent", "issue.opened", map[string]any{
 		"action":     "opened",
 		"repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"issue":      map[string]any{"number": 7, "title": "Bug", "body": "@factory look", "user": map[string]any{"login": "alice", "type": "User"}},
-	}); code != 202 {
-		t.Fatalf("issues.opened=%d", code)
-	}
-	if code := sendWH("issues", map[string]any{
+	})
+	check("IssuesEvent", "issue.labeled", map[string]any{
 		"action":     "labeled",
 		"repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"label":      map[string]any{"name": "bug"},
 		"issue":      map[string]any{"number": 7, "title": "Bug", "user": map[string]any{"login": "alice", "type": "User"}},
-	}); code != 202 {
-		t.Fatalf("issues.labeled=%d", code)
-	}
-	if code := sendWH("pull_request", map[string]any{
+	})
+	check("PullRequestEvent", "pr.synchronized", map[string]any{
 		"action": "synchronize", "repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"pull_request": map[string]any{"number": 9, "title": "PR", "head": map[string]any{"ref": "f1", "sha": "sha1"}, "base": map[string]any{"ref": defaultBranch}},
-	}); code != 202 {
-		t.Fatalf("pr.synchronize=%d", code)
-	}
-	if code := sendWH("pull_request", map[string]any{
+	})
+	check("PullRequestEvent", "pr.merged", map[string]any{
 		"action": "closed", "repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"pull_request": map[string]any{"number": 9, "merged": true, "title": "PR", "head": map[string]any{"ref": "f1", "sha": "sha1"}, "base": map[string]any{"ref": defaultBranch}},
-	}); code != 202 {
-		t.Fatalf("pr.merged=%d", code)
-	}
-	if code := sendWH("pull_request_review_comment", map[string]any{
+	})
+	check("PullRequestReviewCommentEvent", "comment.created", map[string]any{
 		"action": "created", "repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"pull_request": map[string]any{"number": 9, "title": "PR", "head": map[string]any{"ref": "f1", "sha": "sha1"}, "base": map[string]any{"ref": defaultBranch}},
 		"comment":      map[string]any{"id": 88, "body": "@factory fix nit", "user": map[string]any{"login": "carol", "type": "User"}},
-	}); code != 202 {
-		t.Fatalf("pr_review_comment=%d", code)
-	}
-	if code := sendWH("push", map[string]any{
-		"ref": "refs/heads/" + defaultBranch, "after": "deadbeef1234",
+	})
+	check("PushEvent", "push", map[string]any{
+		"ref": "refs/heads/" + defaultBranch, "head": "deadbeef1234",
 		"repository":  map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"sender":      map[string]any{"login": "alice", "type": "User"},
 		"head_commit": map[string]any{"id": "deadbeef1234", "message": "ship"},
-	}); code != 202 {
-		t.Fatalf("push=%d", code)
-	}
-	if code := sendWH("check_run", map[string]any{
+	})
+	check("CheckRunEvent", "check_run.completed", map[string]any{
 		"action": "completed", "repository": map[string]any{"id": 9001, "full_name": "acme/claims"},
 		"sender": map[string]any{"login": "ci", "type": "User"},
 		"check_run": map[string]any{
 			"id": 999, "name": "unit-tests", "head_sha": "sha1", "conclusion": "failure",
 			"pull_requests": []map[string]any{{"number": 9, "head": map[string]any{"ref": "f1"}, "base": map[string]any{"ref": defaultBranch}}},
 		},
-	}); code != 202 {
-		t.Fatalf("check_run=%d", code)
-	}
-	// Unregistered repo is ignored without failing.
-	if code := sendWH("push", map[string]any{"ref": "refs/heads/" + defaultBranch, "after": "abc", "repository": map[string]any{"id": 1, "full_name": "other/repo"}}); code != 202 {
-		t.Fatalf("unregistered repo=%d", code)
-	}
-
+	})
 	// Canceled poller loop exits immediately.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

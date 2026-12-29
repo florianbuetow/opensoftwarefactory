@@ -29,6 +29,7 @@ func TestRepositorySeedsAreAddedOnceAndNeverOverwritten(t *testing.T) {
 	}
 	want := map[string]any{
 		"name": "alpha", "kind": "plain", "url": "http://git-host:8080/alpha.git", "default_branch": "main",
+		"instance": "http://git-host:8080", "remote_id": "alpha",
 		"setup_command": "", "timeout_seconds": 1800.0, "timeout_mode": "since_last_usage", "approve_publish": false, "credential": "none",
 	}
 	if !reflect.DeepEqual(repos[0], want) {
