@@ -4,6 +4,7 @@
 
 const $ = (id) => document.getElementById(id);
 const CREATOR_KEY = "factory.creator";
+const THEME_KEY = "factory.theme";
 
 // tabs maps a page name to { show(rest), hide() }. Each page file registers itself.
 // rest is the part of the hash after the page name, such as "/runs/x" or "?trace=y".
@@ -88,7 +89,65 @@ const ICONS = {
   eventlog: '<path d="M6 4h7.5M6 8h7.5M6 12h7.5"/><circle cx="3" cy="4" r=".75" fill="currentColor"/><circle cx="3" cy="8" r=".75" fill="currentColor"/><circle cx="3" cy="12" r=".75" fill="currentColor"/>',
   eye: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
   eyeOff: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/><path d="M2.5 2.5l11 11"/>',
+  sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>',
+  moon: '<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/>',
+  themeSystem: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor" stroke="none"/>',
 };
+
+function getThemeMode() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch { /* storage unavailable */ }
+  return "system";
+}
+
+function isDarkTheme() {
+  const mode = getThemeMode();
+  if (mode === "dark") return true;
+  if (mode === "light") return false;
+  return !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+}
+
+function nextThemeMode(current, systemDark) {
+  if (current === "system") return systemDark ? "light" : "dark";
+  if (current === "light") return systemDark ? "dark" : "system";
+  return systemDark ? "system" : "light";
+}
+
+function applyThemeMode(mode) {
+  if (mode === "light" || mode === "dark") {
+    document.documentElement.dataset.theme = mode;
+    try { localStorage.setItem(THEME_KEY, mode); } catch { /* storage unavailable */ }
+  } else {
+    delete document.documentElement.dataset.theme;
+    try { localStorage.removeItem(THEME_KEY); } catch { /* storage unavailable */ }
+  }
+  const btn = $("theme-toggle");
+  if (!btn) return;
+  const systemDark = !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+  const labels = { system: "System", light: "Light", dark: "Dark" };
+  const icons = { system: "themeSystem", light: "sun", dark: "moon" };
+  const next = nextThemeMode(mode, systemDark);
+  const tip = `Theme: ${labels[mode]} — switches to ${labels[next]}`;
+  btn.title = tip;
+  btn.setAttribute("aria-label", tip);
+  btn.replaceChildren(icon(icons[mode], 15), h("span", {}, labels[mode]));
+}
+
+function setupThemeToggle() {
+  applyThemeMode(getThemeMode());
+  const btn = $("theme-toggle");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      const systemDark = !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+      applyThemeMode(nextThemeMode(getThemeMode(), systemDark));
+    });
+  }
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    if (getThemeMode() === "system") applyThemeMode("system");
+  });
+}
 
 // icon returns an inline SVG element for a name in ICONS.
 function icon(name, size = 16) {
@@ -2165,6 +2224,7 @@ function startApp() {
   };
   $("creator").addEventListener("input", onCreatorChange);
   $("creator").addEventListener("change", onCreatorChange);
+  setupThemeToggle();
   setupPanels();
   // A page's menu item returns to where that page was left (within the session); on the page
   // itself it opens the page plainly.

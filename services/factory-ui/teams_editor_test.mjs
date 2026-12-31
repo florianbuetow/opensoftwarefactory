@@ -257,12 +257,10 @@ test("Save sends the definition without the orchestrator's fields, and edits are
   assert.deepEqual(plain(storable(undefined)), {});
   const copy = structuredClone(stored);
   assert.equal(fingerprint(copy), fingerprint(stored));
-  // A new version number or a new name is no edit; a moved node, a changed field, a new step are.
+  // A new version number, name, description, or node position saves in place; a changed field or new step does not.
   assert.equal(fingerprint({ ...copy, version: 4, versions: [1, 2, 3, 4], created: "later", name: "renamed" }), fingerprint(stored));
   copy.steps[0].position.x = 12;
-  assert.notEqual(fingerprint(copy), fingerprint(stored), "a moved node");
-  copy.steps[0].position.x = 0;
-  assert.equal(fingerprint(copy), fingerprint(stored), "moved back");
+  assert.equal(fingerprint(copy), fingerprint(stored), "a moved node saves in place");
   assert.equal(fingerprint({ ...stored, description: "Another" }), fingerprint(stored), "description changes have an in-place save path");
   assert.notEqual(fingerprint({ ...stored, steps: [...stored.steps, { id: "b", service: "gate" }] }), fingerprint(stored));
 });

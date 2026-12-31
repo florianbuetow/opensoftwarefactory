@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open Software Factory</title>
-<link rel="icon" href="data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2028%2028'%20fill='none'%20stroke-width='2.2'%20stroke-linecap='round'%20stroke-linejoin='round'><style>.b{stroke:%23161b24}@media%20(prefers-color-scheme:dark){.b{stroke:%23e7ebf2}}</style><path%20class='b'%20d='M3%2025V12l5.5-4V12l5.5-4V12l5.5-4V25M19%208V4h3.5v5.5M3%2025h22'/><path%20d='M11%2025v-8h6v8'%20fill='rgb(47%20111%20222%20/%20.16)'%20stroke='%232f6fde'/><path%20d='M11%2017l-4-2.5V23l4%202'%20stroke='%232f6fde'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2028%2028'%20fill='none'%20stroke-width='2.2'%20stroke-linecap='round'%20stroke-linejoin='round'><style>.b{stroke:%231c2820}.a{stroke:%23486644}.f{fill:rgb(72%20102%2068%20/%20.16);stroke:%23486644}@media%20(prefers-color-scheme:dark){.b{stroke:%23e6ede7}.a{stroke:%238ab87a}.f{fill:rgb(138%20184%20122%20/%20.18);stroke:%238ab87a}}</style><path%20class='b'%20d='M3%2025V12l5.5-4V12l5.5-4V12l5.5-4V25M19%208V4h3.5v5.5M3%2025h22'/><path%20class='f'%20d='M11%2025v-8h6v8'/><path%20class='a'%20d='M11%2017l-4-2.5V23l4%202'/></svg>">
+<script>try{const t=localStorage.getItem("factory.theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -21,6 +22,7 @@
   </a>
   <nav id="rail" class="menu" aria-label="Pages"></nav>
   <div class="topbar-end">
+    <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Theme: System" title="Theme: System"></button>
     <label id="acting-as" class="acting-as" title="Recorded as creator of runs, versions, decisions, and files">
       <span class="sr-only">Acting as</span>
       <input id="creator" autocomplete="name" placeholder="Acting as…" aria-label="Acting as">

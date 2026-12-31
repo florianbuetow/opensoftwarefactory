@@ -104,9 +104,9 @@ test("the services are read from the cluster's deployments and polled with the g
   assert.match(style, /\.ov-needs \{ display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/);
 });
 
-test("the top bar holds only the logo, the page menu and Acting as", () => {
+test("the top bar holds only the logo, the page menu, Theme toggle, and Acting as", () => {
   const bar = html.slice(html.indexOf('<header class="topbar'), html.indexOf("</header>"));
-  assert.match(bar, /<\/a>\s+<nav id="rail" class="menu" aria-label="Pages"><\/nav>\s+<div class="topbar-end">\s+<label id="acting-as"[\s\S]*?<\/label>\s+<\/div>\s*$/);
+  assert.match(bar, /<\/a>\s+<nav id="rail" class="menu" aria-label="Pages"><\/nav>\s+<div class="topbar-end">\s+<button id="theme-toggle"[\s\S]*?<\/button>\s+<label id="acting-as"[\s\S]*?<\/label>\s+<\/div>\s*$/);
 });
 
 test("the Sidebar and Detail toggles show the focus ring to the keyboard, never after a click", () => {

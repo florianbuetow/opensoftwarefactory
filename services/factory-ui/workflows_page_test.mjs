@@ -112,6 +112,18 @@ function orchestrator() {
       def.description = body.description;
       return withList(name, def);
     }
+    if (method === "PATCH" && kind === "versions" && rest.endsWith("/positions")) {
+      const def = store[name]?.find((d) => d.version === Number(n));
+      if (!def) throw fail(404, "not found");
+      for (const s of def.steps) {
+        if (body.positions?.[s.id]) s.position = body.positions[s.id];
+        if (body.member_positions && s.id in body.member_positions) {
+          if (Object.keys(body.member_positions[s.id]).length) s.member_positions = body.member_positions[s.id];
+          else delete s.member_positions;
+        }
+      }
+      return withList(name, def);
+    }
     if (method === "POST" && kind === "versions") {
       if (!body.steps?.length) throw fail(422, `workflow "${name}" has no steps`);
       const list = (store[name] ||= []);
@@ -226,6 +238,8 @@ function page() {
       return prevented;
     },
     menus,
+    // dragTo moves the pointer of a drag on the canvas (in the window's coordinates).
+    async dragTo(clientX, clientY) { for (const fn of windowListeners.pointermove || []) fn({ clientX, clientY }); await settle(); },
     // release ends a drag at a point of the graph (in the graph's own coordinates).
     async release(x, y) {
       const [, ox, oy, scale] = /translate\(([-\d.]+),([-\d.]+)\) scale\(([-\d.]+)\)/.exec(find(byId("canvas"), (n) => n.attrs.class === "graph").attrs.transform).map(Number);
@@ -1190,17 +1204,20 @@ test("command and stop panels select their exact dev pod target", async () => {
   const ui = page();
   ship(ui);
   await ui.open("/ship/verify");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Dev pod", "Service", "Timeout", "Allow failure", "Command"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Dev pod", "Service", "Timeout", "Allow failure", "Run input", "Command"]);
   assert.equal(panelField(ui, "command").value, "./verify.sh");
   assert.equal(panelField(ui, "timeout").value, "5m");
   assert.equal(panelField(ui, "allow_failure").checked, false);
   for (const gone of ["agent", "attempts", "repository", "question"]) assert.equal(panelField(ui, gone), undefined, gone);
-  const box = panelField(ui, "allow_failure");
-  box.checked = true;
-  await fire(find(ui.byId("inspector"), (n) => n.className === "step-form"), "change", { target: box });
+  for (const name of ["allow_failure", "run_input"]) {
+    const box = panelField(ui, name);
+    assert.equal(box.checked, false);
+    box.checked = true;
+    await fire(find(ui.byId("inspector"), (n) => n.className === "step-form"), "change", { target: box });
+  }
   await change(ui, "command", "python3 -m unittest\n  discover");
   await saveNow(ui);
-  assert.deepEqual(storedStep(ui, "verify"), { id: "verify", service: "command", depends_on: ["build"], command: "python3 -m unittest discover", timeout: "5m", position: { x: 0, y: 312 }, allow_failure: true });
+  assert.deepEqual(storedStep(ui, "verify"), { id: "verify", service: "command", depends_on: ["build"], command: "python3 -m unittest discover", timeout: "5m", position: { x: 0, y: 312 }, allow_failure: true, run_input: true });
   await change(ui, "command", "");
   assert.deepEqual(panelProblems(ui), ["A command step needs a command"]);
   await ui.open("/ship/stop");
@@ -1510,4 +1527,56 @@ test("team workspace edits undo and redo before a new immutable version is saved
   assert.deepEqual(ui.server.store.pair.find(w => w.version === 1), original);
   await ui.open("/pair/team");
   assert.equal(peer().value, "web");
+});
+
+test("moving or auto-arranging nodes saves positions in place without a discard prompt", async () => {
+  const ui = page();
+  await ui.open("/demo");
+  // Auto-arrange changes positions only: saves in place via PATCH and never marks dirty.
+  await fire(ui.byId("canvas"), "contextmenu");
+  const arrange = ui.menus.at(-1).find((item) => Array.isArray(item) && item[0] === "Auto-arrange");
+  arrange[1]();
+  await new Promise((r) => setTimeout(r, 0));
+  const patch = ui.posts().find((r) => r.method === "PATCH" && r.path === "/api/orchestrator/workflows/demo/versions/3/positions");
+  assert.ok(patch, "positions patched in place");
+  assert.equal(ui.save().hidden, true, "Save stays hidden when only positions change");
+  assert.equal(ui.runButton().hidden, false, "Run… stays visible when only positions change");
+  // Switching to another workflow does not prompt to discard.
+  ui.questions.length = 0;
+  await ui.open("/inner");
+  assert.deepEqual(ui.questions, [], "no discard dialog after layout-only change");
+  assert.equal(ui.server.store.demo.length, 3, "no new workflow version created");
+});
+
+test("dragging a node or a team member stores its place without an error, also on an older version", async () => {
+  const ui = page();
+  ui.server.store.crew = [ui.server.crew];
+  const errors = () => ui.notices.filter((n) => n.kind === "error").map((n) => n.text);
+  const place = () => find(ui.byId("canvas"), (n) => n.attrs["data-step"] === "plan").attrs.transform;
+  for (const version of [3, 2]) {
+    await ui.open(`/demo?version=${version}`);
+    const before = place();
+    const body = find(find(ui.byId("canvas"), (n) => n.attrs["data-step"] === "plan"), (n) => typeof n.onpointerdown === "function");
+    await fire(body, "pointerdown", { clientX: 100, clientY: 100 });
+    await ui.dragTo(160, 130);
+    await ui.release(0, 0);
+    assert.deepEqual(errors(), [], `v${version} is moved without an error`);
+    const moved = place();
+    assert.notEqual(moved, before);
+    assert.notDeepEqual(ui.server.store.demo[version - 1].steps[0].position, { x: 0, y: 40 }, "the place is stored");
+    // The place is still there when the version is opened again.
+    await ui.open("/inner");
+    await ui.open(`/demo?version=${version}`);
+    assert.equal(ui.shownVersion().startsWith(`v${version}`), true);
+    assert.equal(place(), moved);
+  }
+  await ui.open("/crew/team");
+  const member = find(ui.byId("inspector"), (n) => n.dataset.member === "inner");
+  await fire(member, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+  await fire(member, "pointermove", { clientX: 400, clientY: 120, pointerId: 1 });
+  await fire(member, "pointerup", { clientX: 400, clientY: 120, pointerId: 1 });
+  assert.deepEqual(errors(), [], "a member is moved without an error");
+  assert.equal(ui.server.store.crew[0].steps[0].member_positions.inner.x, 50);
+  assert.equal(ui.server.store.demo.length, 3, "no version is added");
+  assert.deepEqual(ui.questions, []);
 });

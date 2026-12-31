@@ -125,3 +125,28 @@ func TestNewWorkflowVersionRejectsDescriptionLineBreaks(t *testing.T) {
 		t.Fatalf("invalid description changed stored versions: %v", err)
 	}
 }
+
+func TestPatchWorkflowPositionsUpdatesInPlace(t *testing.T) {
+	srv, _, _, workflows := serverWith(t, describedVersions, nil)
+	code, resp := call(t, http.MethodPatch, srv.URL+"/api/workflows/flow/versions/1/positions",
+		`{"positions":{"first":{"x":120,"y":240}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, resp)
+	}
+	c, err := workflows.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, ok := c.find("flow", 1)
+	if !ok || v1.Steps[0].Position == nil || v1.Steps[0].Position.X != 120 || v1.Steps[0].Position.Y != 240 {
+		t.Fatalf("v1 position = %+v", v1.Steps[0].Position)
+	}
+	if len(c.versions("flow")) != 2 {
+		t.Fatalf("positions patch created a version: %v", c.versions("flow"))
+	}
+	for _, body := range []string{`{}`, `{"positions":{"missing":{"x":1,"y":2}}}`, `{"member_positions":{"first":{"a":{"x":1,"y":2}}}}`} {
+		if badCode, _ := call(t, http.MethodPatch, srv.URL+"/api/workflows/flow/versions/1/positions", body); badCode != http.StatusBadRequest {
+			t.Fatalf("%s returned %d, want 400", body, badCode)
+		}
+	}
+}

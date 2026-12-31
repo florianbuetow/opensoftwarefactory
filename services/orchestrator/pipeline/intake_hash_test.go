@@ -60,6 +60,7 @@ func fullDefinition() Definition {
 				Rules:          []Rule{{Tool: "write_file", Path: "src/**", Matches: "a ?b", Message: "Blocked: fix it."}, {Tool: "run_command", Message: "no"}},
 				Command:        "./verify.sh && echo done",
 				AllowFailure:   true,
+				RunInput:       true,
 				DependsOn:      []string{"earlier", "other"},
 				Timeout:        "10m",
 				MaxAttempts:    4,
@@ -106,6 +107,7 @@ func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 	withoutNewTeamFields.Steps[0].Function = ""
 	withoutNewTeamFields.Steps[0].Params = nil
 	withoutNewTeamFields.Steps[0].Files = nil
+	withoutNewTeamFields.Steps[0].RunInput = false
 	withoutReadOnly := withoutNewTeamFields
 	withoutReadOnly.Steps = append([]Step(nil), withoutNewTeamFields.Steps...)
 	withoutReadOnly.Steps[0].ReadOnly = false

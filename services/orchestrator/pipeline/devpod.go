@@ -3,6 +3,7 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -533,6 +534,14 @@ type CommandRequest struct {
 	Artifact       string `json:"artifact"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	AllowFailure   bool   `json:"allow_failure,omitempty"`
+	// RunInput is the artifact the command receives on its standard input; empty for none.
+	RunInput string `json:"run_input,omitempty"`
+}
+
+// withStdin returns a bash command that runs command with data on its standard input. The
+// data is encoded, so the command receives it byte for byte.
+func withStdin(command string, data []byte) string {
+	return "base64 -d <<'RUN_INPUT' | (\n" + base64.StdEncoding.EncodeToString(data) + "\nRUN_INPUT\n" + command + "\n)"
 }
 
 // RunCommand runs the command in the dev pod and stores the command, its exit code, and its
@@ -548,7 +557,15 @@ func (a *Activities) RunCommand(ctx context.Context, req *CommandRequest) (StepR
 			fmt.Sprintf("step %q has no dev pod to run its command in", req.Step), "NoDevPod", nil,
 		)
 	}
-	res, err := c.Exec(ctx, req.Pod, PodExec{Checkout: req.Checkout, OperationID: req.OperationID, Command: req.Command, TimeoutSeconds: req.TimeoutSeconds})
+	command := req.Command
+	if req.RunInput != "" {
+		data, getErr := a.Store.Get(ctx, req.RunInput)
+		if getErr != nil {
+			return StepResult{}, fmt.Errorf("reading the run input %q: %w", req.RunInput, getErr)
+		}
+		command = withStdin(command, data)
+	}
+	res, err := c.Exec(ctx, req.Pod, PodExec{Checkout: req.Checkout, OperationID: req.OperationID, Command: command, TimeoutSeconds: req.TimeoutSeconds})
 	if err != nil {
 		return StepResult{}, connectorFailure(fmt.Errorf("running %q in dev pod %q: %w", req.Command, req.Pod, err))
 	}

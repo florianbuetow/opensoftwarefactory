@@ -16,7 +16,7 @@ We do not care about backwards compatibility in order to be able to keep the cod
 
 Everything configured — agents, prompts, policies, skills, and workflows — is immutable. Saving a change writes the next version (`v<N>`) beside the previous one; existing versions are never overwritten.
 
-Only the description can be edited on an existing version. Renaming updates the name across all versions of a workflow; deleting removes an entry. A stored version's content is never rewritten.
+Only the description and canvas layout positions (`position`, `member_positions`) can be edited in place on an existing version. Renaming updates the name across all versions of a workflow; deleting removes an entry. A stored version's execution content is never rewritten.
 
 ## Old workflows can be rerun
 

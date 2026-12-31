@@ -102,7 +102,7 @@ test("rows are marked with Cmd/Ctrl+click, Shift+click or X, and the menu then a
   assert.match(runs, /setSaveState\(started === 1 \? "Started" : `Started \$\{started\} runs`\)/);
   assert.match(decisions, /return c\.kind === "decided" \? markableRow\(tr, c\.id, \(\) => decided\.map\(\(x\) => x\.id\), decidedMarks, open, renderTable\) : clickableRow\(tr, open\);/);
   assert.match(decisions, /\[`Remove \$\{marked\.length\} decisions`, \(\) => removeManyDecided\(marked\), "danger"/);
-  assert.match(style, /\.data-table tbody tr\.marked \{ background: rgb\(47 111 222 \/ \.07\); box-shadow: inset 3px 0 0 var\(--accent\); \}/);
+  assert.match(style, /\.data-table tbody tr\.marked \{ background: color-mix\(in srgb, var\(--accent\) 8%, transparent\); box-shadow: inset 3px 0 0 var\(--accent\); \}/);
   assert.match(app, /if \(rowMarks\.has\(id\)\) tr\.firstChild\?\.append\(h\("span", \{ className: "sr-only" \}, ", marked"\)\);/, "a screen reader hears it");
 });
 

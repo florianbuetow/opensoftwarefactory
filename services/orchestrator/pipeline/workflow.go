@@ -111,8 +111,9 @@ type Step struct {
 	Protected    []string `yaml:"protected,omitempty" json:"protected,omitempty"`
 	Rules        []Rule   `yaml:"rules,omitempty" json:"rules,omitempty"`
 	TimeoutMode  string   `yaml:"timeout_mode,omitempty" json:"timeout_mode,omitempty"`
-	// Command and AllowFailure configure a command step: the command it runs in the run's
-	// dev pod, and whether an exit code other than 0 lets the run go on.
+	// Command, AllowFailure, and RunInput configure a command step: the command it runs in the
+	// run's dev pod, whether an exit code other than 0 lets the run go on, and whether the
+	// command receives the run input on its standard input.
 	Command string `yaml:"command,omitempty" json:"command,omitempty"`
 	// Function, Params, and Files configure a function step: a pinned Go WASI function
 	// (such as reports/summarize@v2), an optional JSON parameter object, and named file bindings.
@@ -132,6 +133,7 @@ type Step struct {
 	InputTimeout   int   `yaml:"input_timeout,omitempty" json:"input_timeout,omitempty"`
 	MaxAttempts    int32 `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
 	AllowFailure   bool  `yaml:"allow_failure,omitempty" json:"allow_failure,omitempty"`
+	RunInput       bool  `yaml:"run_input,omitempty" json:"run_input,omitempty"`
 	ReadOnly       bool  `yaml:"read_only,omitempty" json:"read_only,omitempty"`
 	Human          bool  `yaml:"human,omitempty" json:"human,omitempty"`
 	StopOnExit     bool  `yaml:"stop_on_exit,omitempty" json:"stop_on_exit,omitempty"`
@@ -1433,6 +1435,9 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				command := CommandRequest{
 					TraceID: in.TraceID, Step: s.ID, Pod: podID(s.ID), Command: s.Command, Checkout: string(s.Checkout), OperationID: fmt.Sprintf("%s/%d", output, g+1),
 					TimeoutSeconds: int(timeout / time.Second), AllowFailure: s.AllowFailure, Artifact: output,
+				}
+				if s.RunInput {
+					command.RunInput = in.Inputs[0].Artifact
 				}
 				commandCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 					TaskQueue:           TaskQueue,

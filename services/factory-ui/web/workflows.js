@@ -266,8 +266,12 @@ const WorkflowLogic = (() => {
     return rest;
   }
 
-  // Names and descriptions have their own in-place save paths; only graph edits need a new version.
-  const fingerprint = (w) => { const { name, description, ...rest } = storable(w); return JSON.stringify(rest); };
+  // Names, descriptions, and layout positions have their own in-place save paths; only graph edits need a new version.
+  const fingerprint = (w) => {
+    const { name, description, steps, ...rest } = storable(w);
+    const stripped = Array.isArray(steps) ? steps.map(({ position, member_positions, ...s }) => s) : steps;
+    return JSON.stringify({ ...rest, steps: stripped });
+  };
 
   // headState is what the canvas head shows for the workflow on the canvas: the note beside the
   // version select, whether Save is enabled, its tooltip, and the version Save would store.
@@ -498,11 +502,11 @@ const WorkflowLogic = (() => {
   // What each kind has beyond the fields of every step, and the fields only these kinds have.
   const POD_FIELDS = {
     devpod: ["repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "timeout", "max_attempts"],
-    command: ["command", "timeout", "allow_failure", "pod_alias", "checkout"],
+    command: ["command", "timeout", "allow_failure", "run_input", "pod_alias", "checkout"],
     "devpod-stop": ["pod_alias"],
   };
   const WORKSPACE_FIELDS = ["pods", "member_pods", "pod_alias", "checkout"];
-  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure", ...WORKSPACE_FIELDS];
+  const POD_ONLY = ["repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure", "run_input", ...WORKSPACE_FIELDS];
   const POD_CONSUMERS = ["agent", "interactive", "team", "workflow", "route"];
 
   // podSubtitle is the second line of a dev pod, command or stop tile.
@@ -847,6 +851,29 @@ const WorkflowLogic = (() => {
       state.saving = false;
     }
     render();
+  }
+
+  // savePositions persists canvas node and team member positions in place on the stored version
+  // when there are no unsaved graph edits. Drafts and dirty graphs save their positions with Save.
+  async function savePositions() {
+    const w = workflow(), e = entry(), version = shownVersion();
+    if (!w || !e || isDraft(e) || state.dirty || version < 1) return;
+    const positions = {};
+    const member_positions = {};
+    for (const s of w.steps) {
+      if (s.position && Number.isFinite(s.position.x) && Number.isFinite(s.position.y)) positions[s.id] = { x: s.position.x, y: s.position.y };
+      if (s.service === "team") member_positions[s.id] = s.member_positions || {};
+    }
+    if (!Object.keys(positions).length && !Object.keys(member_positions).length) return;
+    try {
+      const answer = await api("PATCH", `${API}/workflows/${encodeURIComponent(w.name)}/versions/${version}/positions`, { positions, member_positions }, creatorHeaders());
+      const def = withVersions(answer, e.versions || []);
+      const listed = state.workflows.find((item) => !isDraft(item) && item.name === w.name);
+      if (listed && listed.version === version) listed.steps = def.steps;
+      versionCache.delete(WorkflowRef.format(w.name, version));
+    } catch (err) {
+      setStatus(`Positions not saved: ${namedError(err)}`, "error");
+    }
   }
 
   // confirmLeave asks before unsaved edits are discarded, as on Agents and Policies.
@@ -1836,6 +1863,7 @@ const WorkflowLogic = (() => {
     // A command step: one command, on one line.
     command(s, v) { v = v.replace(/\s*\n\s*/g, " "); if (v) s.command = v; else delete s.command; },
     allow_failure(s, on) { if (on === true) s.allow_failure = true; else delete s.allow_failure; },
+    run_input(s, on) { if (on === true) s.run_input = true; else delete s.run_input; },
     max_rejections(s, v) { const n = L.paramValue(v); if (n === undefined) delete s.max_rejections; else s.max_rejections = n; },
     // The parameters of a merge or batch: whole numbers, left out while empty.
     capacity(s, v) { const n = L.paramValue(v); if (n === undefined) delete s.capacity; else s.capacity = n; },
@@ -2198,6 +2226,7 @@ const WorkflowLogic = (() => {
     // A command is one line of shell: its box wraps and grows with it, like a gate's question.
     const command = s.service === "command" ? h("textarea", { rows: 1, className: "code", value: s.command ?? "", placeholder: "Not set", spellcheck: false }) : null;
     const allowFailure = s.service === "command" ? h("input", { type: "checkbox", checked: s.allow_failure === true }) : null;
+    const runInput = s.service === "command" ? h("input", { type: "checkbox", checked: s.run_input === true }) : null;
     const protectedPaths = s.service === "devpod" && !s.checkouts ? h("textarea", { rows: 2, className: "pod-lines", value: (s.protected || []).join("\n"), placeholder: "No protected paths", spellcheck: false }) : null;
     const podEntries = L.podCandidates(workflow(), s).filter((entry) => !entry.stopped);
     const podAliases = podEntries.map((entry) => entry.alias);
@@ -2278,6 +2307,8 @@ const WorkflowLogic = (() => {
         command ? field("Timeout", "timeout", input(s.timeout, { placeholder: state.editorDefaults.command_timeout, size: 4, maxLength: 6 }), true, `How long the command may run, up to ${state.editorDefaults.max_command_timeout}`) : null,
         allowFailure ? h("div", { className: "field check-field" },
           h("label", { htmlFor: fid("allow_failure"), title: "Ticked, the run goes on when the command ends with an exit code other than 0; unticked, it fails the run" }, allowFailure, "Allow failure")) : null,
+        runInput ? h("div", { className: "field check-field" },
+          h("label", { htmlFor: fid("run_input"), title: "Ticked, the command receives the run input on its standard input, byte for byte" }, runInput, "Run input")) : null,
         // Timeout and Retries stay together at the right, also when the row wraps. Gates and routes
         // run no activity, so neither would do anything there.
         s.service === "team" ? h("div", { className: "field-pair" },
@@ -2298,6 +2329,7 @@ const WorkflowLogic = (() => {
       s.service === "devpod" && !s.checkouts ? rulesEditor(s) : null,
       s.service === "function" ? functionEditor(s) : null);
     if (allowFailure) { allowFailure.id = fid("allow_failure"); allowFailure.dataset.field = "allow_failure"; }
+    if (runInput) { runInput.id = fid("run_input"); runInput.dataset.field = "run_input"; }
     if (readOnlyPod) { readOnlyPod.id = fid("read_only"); readOnlyPod.dataset.field = "read_only"; }
     if (stopOnExitPod) { stopOnExitPod.id = fid("stop_on_exit"); stopOnExitPod.dataset.field = "stop_on_exit"; }
     if (humanCheck) { humanCheck.id = fid("human"); humanCheck.dataset.field = "human"; }
@@ -2602,6 +2634,7 @@ const WorkflowLogic = (() => {
         justDragged = true; // the click that ends a drag does not pick the member
         setTimeout(() => { justDragged = false; });
         edit((current) => { current.member_positions = { ...(current.member_positions || {}), [m.name]: done.pos }; });
+        savePositions();
       };
       tile.addEventListener("pointerup", drop);
       tile.addEventListener("pointercancel", () => { move = null; });
@@ -2628,7 +2661,7 @@ const WorkflowLogic = (() => {
         // A member pinned to an older version can move to the newest one; its name and channels stay.
         ...(newer && newer !== m.ref ? [[`Use ${L.versionWord(newer)}`, () => edit((current) => { current.workflows = (current.workflows || []).map((ref) => (ref === m.ref ? newer : ref)); }), "", `Pins ${m.name} to ${L.versionWord(newer)}, its newest version, instead of ${L.versionWord(m.ref) || "the newest at run time"}`]] : []),
         ["Make lead", () => makeLead(m), "", leadBlocker(m) || `Makes ${m.name} the lead agent; ${members[0].name} stays a member`, !!leadBlocker(m)],
-        ["Reset layout", () => edit((current) => { delete current.member_positions; }), "", s.member_positions ? "Puts every member back on the ring" : "No member has been moved", !s.member_positions],
+        ["Reset layout", () => { edit((current) => { delete current.member_positions; }); savePositions(); }, "", s.member_positions ? "Puts every member back on the ring" : "No member has been moved", !s.member_positions],
         "-",
         ["Remove member", () => remove(m), "danger", removeBlocker(m) || `Removes ${m.name} and its channels from the team`, !!removeBlocker(m)],
       ]));
@@ -2860,7 +2893,7 @@ const WorkflowLogic = (() => {
     if (d.kind === "group") { d.to = point(ev); endGroupFrame(d); return; }
     if (d.kind === "pan") { $("canvas").classList.remove("panning"); saveView(workflow().name); return; }
     if (d.kind === "move") {
-      if (d.moved) { markDirty(); renderCanvas(); }
+      if (d.moved) { renderCanvas(); savePositions(); }
       return;
     }
     d.line?.remove();
@@ -3058,7 +3091,7 @@ const WorkflowLogic = (() => {
     for (let n = 2; step(id); n++) id = `${s.id}-copy-${n}`;
     const copy = { id, service: s.service };
     for (const k of ["activity", "agent", "agents", "question", "timeout", "max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",
-      "human", "entry_channel", "repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "pods", "member_pods", "pod_alias", "checkout", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
+      "human", "entry_channel", "repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "pods", "member_pods", "pod_alias", "checkout", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure", "run_input"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
     copy.position = { x: s.position.x + 40, y: s.position.y + 40 };
     workflow().steps.push(copy);
     state.selected = id;
@@ -3101,8 +3134,8 @@ const WorkflowLogic = (() => {
       autoLayout(w);
       try { localStorage.removeItem(viewKey(w.name)); } catch { /* storage unavailable */ }
       resetView();
-      markDirty();
       render();
+      savePositions();
     });
   }
 

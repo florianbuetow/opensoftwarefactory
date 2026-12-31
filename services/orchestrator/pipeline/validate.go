@@ -166,8 +166,8 @@ func validate(d *Definition, limits *OperationalLimits, inherited []WorkspacePod
 		if s.Service != TeamService && (s.Human || s.EntryChannel != "") {
 			return fmt.Errorf("workflow %q: step %q sets human or entry_channel, which only a team step can have", d.Name, s.ID)
 		}
-		if s.Service != CommandService && (s.Command != "" || s.AllowFailure) {
-			return fmt.Errorf("workflow %q: step %q sets command or allow_failure, which only a command step can have", d.Name, s.ID)
+		if s.Service != CommandService && (s.Command != "" || s.AllowFailure || s.RunInput) {
+			return fmt.Errorf("workflow %q: step %q sets command, allow_failure, or run_input, which only a command step can have", d.Name, s.ID)
 		}
 		if s.Service != FunctionService && (s.Function != "" || len(s.Params) > 0 || len(s.Files) > 0) {
 			return fmt.Errorf("workflow %q: step %q sets function, params, or files, which only a function step can have", d.Name, s.ID)

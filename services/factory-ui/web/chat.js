@@ -212,7 +212,7 @@ const InteractiveSession = (() => {
     }).then((mermaid) => {
       mermaid.initialize({
         startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true,
-        theme: window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "default",
+        theme: (typeof isDarkTheme === "function" ? isDarkTheme() : window.matchMedia?.("(prefers-color-scheme: dark)").matches) ? "dark" : "default",
       });
       return mermaid;
     });

@@ -94,11 +94,11 @@ test("the kinds are offered in the canvas menu and the Service suggestions", () 
 test("a step keeps only the fields of its kind", () => {
   const { dropForeignFields } = editor();
   const all = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 }, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, size: 3,
-    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", timeout_seconds: 2700, timeout_mode: "after_start", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true };
+    repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", timeout_seconds: 2700, timeout_mode: "after_start", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], command: "ls", allow_failure: true, run_input: true };
   const kept = { id: "x", depends_on: ["a"], position: { x: 1, y: 2 } };
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod" })), { ...kept, timeout: "5m", max_attempts: 2,
     repository: "r", source_branch: "main", source_commit: "0123456", work_branch: "agent/{trace_id}", name: "n", timeout_seconds: 2700, timeout_mode: "after_start", protected: ["a"], rules: [{ tool: "write_file", message: "m" }], service: "devpod" });
-  assert.deepEqual(plain(dropForeignFields({ ...all, service: "command" })), { ...kept, timeout: "5m", command: "ls", allow_failure: true, service: "command" });
+  assert.deepEqual(plain(dropForeignFields({ ...all, service: "command" })), { ...kept, timeout: "5m", command: "ls", allow_failure: true, run_input: true, service: "command" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "devpod-stop" })), { ...kept, service: "devpod-stop" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "agent" })), { ...kept, agent: "demo/a@v1", question: "Go?", timeout: "5m", max_attempts: 2, service: "agent" });
   assert.deepEqual(plain(dropForeignFields({ ...all, service: "merge" })), { ...kept, service: "merge" });
@@ -448,7 +448,7 @@ test("Blocked is a state of its own, in the waiting colour and never failed", ()
   assert.equal(logic.out.runStateWord("Blocked"), "Blocked");
   assert.equal(logic.out.runState("Failed"), "failed");
   assert.equal(logic.out.runStateWord("TimedOut"), "TimedOut");
-  assert.match(style, /\.chip-blocked \{ background: rgb\(124 58 237 \/ \.12\); \}/, "the waiting tint");
+  assert.match(style, /\.chip-blocked \{ background: color-mix\(in srgb, var\(--waiting\) 14%, transparent\); \}/, "the waiting tint");
   assert.match(runs, /!\["Running", "Completed", "Blocked"\]\.includes\(st\.status\)/, "no step of a blocked run is marked failed");
   assert.match(runs, /st\.status === "Blocked" \? \(st\.blocked \? h\("div", \{ className: "section" \}, h\("p", \{ className: "blocked-line" \}, st\.blocked\)\) : null\)/);
 });

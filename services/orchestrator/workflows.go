@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -156,6 +157,100 @@ func (s *server) patchWorkflowDescription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.logger.Info("workflow description updated", "workflow", stored.Name, "version", stored.Version)
+	writeJSON(w, http.StatusOK, stored)
+}
+
+func validPoint(p pipeline.Point) bool {
+	return !math.IsNaN(p.X) && !math.IsInf(p.X, 0) && !math.IsNaN(p.Y) && !math.IsInf(p.Y, 0)
+}
+
+// patchWorkflowPositions updates only canvas layout positions of one stored workflow version.
+func (s *server) patchWorkflowPositions(w http.ResponseWriter, r *http.Request) {
+	version, err := strconv.Atoi(r.PathValue("version"))
+	if err != nil || version < 1 {
+		s.fail(w, http.StatusNotFound, errors.New("unknown workflow version"))
+		return
+	}
+	var body struct {
+		Positions       map[string]pipeline.Point            `json:"positions,omitempty"`
+		MemberPositions map[string]map[string]pipeline.Point `json:"member_positions,omitempty"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
+	d.DisallowUnknownFields()
+	if err = d.Decode(&body); err != nil {
+		s.fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if err = d.Decode(&struct{}{}); err != io.EOF {
+		s.fail(w, http.StatusBadRequest, errors.New("request body must contain one JSON object"))
+		return
+	}
+	if body.Positions == nil && body.MemberPositions == nil {
+		s.fail(w, http.StatusBadRequest, errors.New("positions or member_positions is required"))
+		return
+	}
+	for id, pt := range body.Positions {
+		if !validPoint(pt) {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid position for step %q", id))
+			return
+		}
+	}
+	for id, members := range body.MemberPositions {
+		for name, pt := range members {
+			if !validPoint(pt) {
+				s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid member position for %q in step %q", name, id))
+				return
+			}
+		}
+	}
+
+	var stored workflowView
+	err = s.change(func(c *Config) error {
+		for i := range c.Workflows {
+			def := &c.Workflows[i]
+			if def.Name != r.PathValue("name") || def.Version != version {
+				continue
+			}
+			byID := make(map[string]*pipeline.Step, len(def.Steps))
+			for j := range def.Steps {
+				byID[def.Steps[j].ID] = &def.Steps[j]
+			}
+			for id, pt := range body.Positions {
+				step, ok := byID[id]
+				if !ok {
+					return refuse(http.StatusBadRequest, "unknown step %q", id)
+				}
+				p := pt
+				step.Position = &p
+			}
+			for id, members := range body.MemberPositions {
+				step, ok := byID[id]
+				if !ok {
+					return refuse(http.StatusBadRequest, "unknown step %q", id)
+				}
+				if step.Service != pipeline.TeamService {
+					return refuse(http.StatusBadRequest, "step %q is not a team step", id)
+				}
+				if len(members) == 0 {
+					step.MemberPositions = nil
+				} else {
+					copied := make(map[string]pipeline.Point, len(members))
+					for k, v := range members {
+						copied[k] = v
+					}
+					step.MemberPositions = copied
+				}
+			}
+			stored = c.view(def)
+			return nil
+		}
+		return refuse(http.StatusNotFound, "unknown workflow version")
+	})
+	if err != nil {
+		s.failChange(w, err)
+		return
+	}
+	s.logger.Info("workflow positions updated", "workflow", stored.Name, "version", stored.Version)
 	writeJSON(w, http.StatusOK, stored)
 }
 

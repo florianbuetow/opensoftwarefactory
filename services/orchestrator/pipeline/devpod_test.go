@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1158,6 +1159,34 @@ func TestStopAndReleaseTreatAMissingPodAsDone(t *testing.T) {
 	}
 	if _, err := (&Activities{Store: store}).RunCommand(ctx, &CommandRequest{Pod: testPod, Command: "ls"}); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("no connector service: %v", err)
+	}
+}
+
+func TestCommandStepReceivesTheRunInputOnStandardInput(t *testing.T) {
+	const input = "2025 day 1\n\n  it's \"raw\" $HOME `x`\n"
+	env, store, connectors, _ := podEnv(t)
+	artifact := "runs/" + podRun + "/input"
+	if err := store.Put(context.Background(), artifact, []byte(input), Meta{Creator: "test", TraceID: podRun}); err != nil {
+		t.Fatal(err)
+	}
+	runPod(env, &Definition{Name: "check", Steps: []Step{
+		podStep(),
+		{ID: "unpack", Service: CommandService, Command: "./unpack.sh", RunInput: true, DependsOn: []string{"pod"}},
+	}})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(input))
+	if connectors.called("exec pod-1 base64 -d <<'RUN_INPUT' | (\n"+encoded+"\nRUN_INPUT\n./unpack.sh\n)") != 1 {
+		t.Errorf("calls %q", connectors.calls)
+	}
+	// The step's document names the command of the step, not the data.
+	if out := store.text("runs/" + podRun + "/unpack"); !strings.Contains(out, `"command": "./unpack.sh"`) {
+		t.Errorf("command output %s", out)
+	}
+	gate := &Definition{Name: "check", Steps: []Step{{ID: "ask", Service: GateService, RunInput: true}}}
+	if err := Validate(gate); err == nil || !strings.Contains(err.Error(), "run_input") {
+		t.Errorf("run_input on a gate: %v", err)
 	}
 }
 
