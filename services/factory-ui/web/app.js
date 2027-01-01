@@ -562,12 +562,42 @@ function jsonView(text = "", { className = "file-block" } = {}) {
   return textView(text, { detectJSON: true, className, forceJSON: true });
 }
 
-function textView(text = "", { detectJSON = true, className = "file-block", forceJSON = false } = {}) {
+const DOC_PREVIEW_LINES = 10;
+const DOC_SIZE_CYCLE = ["min", "max", "collapsed"];
+
+function previewDocumentText(text, isMarkdown) {
+  const lines = String(text).split(/\r?\n/);
+  if (lines.length <= DOC_PREVIEW_LINES) return String(text);
+  let clipped = lines.slice(0, DOC_PREVIEW_LINES).join("\n");
+  if (isMarkdown) {
+    const fences = clipped.match(/^```/gm);
+    if (fences && fences.length % 2 === 1) clipped += "\n```";
+  }
+  return clipped;
+}
+
+function textView(text = "", { detectJSON = true, className = "file-block", forceJSON = false, collapsible = false } = {}) {
   const body = h("div"), toggle = h("button", { type: "button", className: "text-format-toggle" });
-  let value = String(text), modeHandler = () => {};
+  const sizeToggle = h("button", { type: "button", className: "doc-size-toggle" });
+  let value = String(text), modeHandler = () => {}, sizeMode = collapsible ? "min" : "max";
+  const updateSizeControl = () => {
+    const label = sizeMode === "collapsed" ? "Collapsed" : sizeMode === "min" ? "Min" : "Max";
+    const title = sizeMode === "collapsed"
+      ? "Document collapsed; click for 10-line view"
+      : sizeMode === "min"
+        ? "Showing first 10 lines; click for full view"
+        : "Showing full document; click to collapse";
+    sizeToggle.textContent = label;
+    sizeToggle.title = title;
+    sizeToggle.setAttribute("aria-label", title);
+    sizeToggle.setAttribute("data-size", sizeMode);
+  };
   const render = (notify = false) => {
     const json = forceJSON || (detectJSON && isJSONDocument(value));
     toggle.isJsonView = json;
+    updateSizeControl();
+    body.hidden = sizeMode === "collapsed";
+    const preview = sizeMode === "min";
     if (json) {
       const prettyMode = jsonViewMode === "pretty";
       toggle.hidden = false;
@@ -575,8 +605,10 @@ function textView(text = "", { detectJSON = true, className = "file-block", forc
       toggle.textContent = prettyMode ? "Raw" : "Pretty";
       toggle.title = prettyMode ? "Switch to raw JSON" : "Switch to pretty tree view";
       toggle.setAttribute("aria-label", toggle.title);
-      body.className = `${className} ${prettyMode ? "json-pretty" : "code"}`;
-      body.replaceChildren(prettyMode ? renderJSONTree(value) : value);
+      body.className = `${className} ${prettyMode ? "json-pretty" : "code"}${preview && prettyMode ? " doc-preview" : ""}`;
+      if (!body.hidden) {
+        body.replaceChildren(prettyMode ? renderJSONTree(value) : (preview ? previewDocumentText(value, false) : value));
+      }
       if (notify) modeHandler(prettyMode);
       return;
     }
@@ -587,7 +619,10 @@ function textView(text = "", { detectJSON = true, className = "file-block", forc
     toggle.title = markdown ? "Switch to plain text" : "Switch to Markdown";
     toggle.setAttribute("aria-label", toggle.title);
     body.className = `${className} ${markdown ? "markdown" : "prose"}`;
-    body.replaceChildren(markdown ? renderMarkdown(value) : value);
+    if (!body.hidden) {
+      const shown = preview ? previewDocumentText(value, markdown) : value;
+      body.replaceChildren(markdown ? renderMarkdown(shown) : shown);
+    }
     if (notify) modeHandler(markdown);
   };
   toggle.renderTextView = render;
@@ -595,9 +630,13 @@ function textView(text = "", { detectJSON = true, className = "file-block", forc
     if (toggle.isJsonView) setJsonViewMode(jsonViewMode === "pretty" ? "raw" : "pretty", toggle);
     else setTextViewMode(textViewMode === "markdown" ? "text" : "markdown", toggle);
   };
+  sizeToggle.onclick = () => {
+    sizeMode = DOC_SIZE_CYCLE[(DOC_SIZE_CYCLE.indexOf(sizeMode) + 1) % DOC_SIZE_CYCLE.length];
+    preserveScrollPosition(sizeToggle, () => render(true));
+  };
   render();
   return {
-    body, toggle,
+    body, toggle, sizeToggle,
     setText(next) { value = String(next); render(); },
     onMode(handler) {
       modeHandler = handler;
@@ -1433,7 +1472,9 @@ const runIndex = {
     if (!current) {
       try {
         const st = await api("GET", `/api/orchestrator/runs/${trace}`);
-        entry = { status: st.status, workflow: st.workflow || "", started: st.started && !st.started.startsWith("0001") ? st.started : "", artifacts: st.artifacts || {}, nodes: st.nodes && typeof st.nodes === "object" ? st.nodes : {}, error: st.error || "", failed_step: st.failed_step || "", failed_agent: st.failed_agent || "", failed_team_member: st.failed_team_member || "", ...runExtras(st), at: Date.now() }; // nodes: what the merge and batch steps hold
+        const finished = st.finished && !st.finished.startsWith("0001") ? st.finished : "";
+        const duration_ms = st.duration_known && typeof st.duration_ms === "number" ? st.duration_ms : null;
+        entry = { status: st.status, workflow: st.workflow || "", started: st.started && !st.started.startsWith("0001") ? st.started : "", finished, duration_ms, artifacts: st.artifacts || {}, nodes: st.nodes && typeof st.nodes === "object" ? st.nodes : {}, error: st.error || "", failed_step: st.failed_step || "", failed_agent: st.failed_agent || "", failed_team_member: st.failed_team_member || "", ...runExtras(st), at: Date.now() }; // nodes: what the merge and batch steps hold
       } catch (e) {
         entry = { status: "", artifacts: {}, error: e.message, gone: /not found/i.test(e.message), at: Date.now() };
         if (!entry.gone) return entry;

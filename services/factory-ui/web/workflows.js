@@ -1216,6 +1216,155 @@ const WorkflowLogic = (() => {
   const saveButton = h("button", { type: "button", className: "primary wf-save", onclick: () => save() }, "Save");
   const runButton = h("button", { type: "button", className: "primary wf-run", onclick: () => openInputs() }, "Run…");
   document.querySelector("#tab-workflows .canvas-head").append(versionSelect, versionNote, runButton, saveButton);
+  const GRID_STEP = 20;
+  const SNAP_KEY = "factory.canvas.snap";
+  const FLOW_KEY = "factory.canvas.flow";
+  const readPref = (key, fallback) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === "1"; } catch { return fallback; } };
+  const writePref = (key, on) => { try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* storage unavailable */ } };
+  let snapToGrid = readPref(SNAP_KEY, true);
+  let highlightFlow = readPref(FLOW_KEY, true);
+  const multiSelected = new Set();
+
+  const LAYOUT_MODES = [
+    { id: "original", label: "Original" },
+    { id: "layered", label: "Layered" },
+    { id: "compact", label: "Compact" },
+    { id: "spacious", label: "Spacious" },
+  ];
+  let layoutCycle = { key: "", index: 0, original: null };
+  const layoutKey = (w) => (w ? `${w.name}@${shownVersion()}` : "");
+  const snapshotPositions = (w) => {
+    const snap = {};
+    for (const s of w?.steps || []) if (s.position && Number.isFinite(s.position.x) && Number.isFinite(s.position.y)) snap[s.id] = { x: s.position.x, y: s.position.y };
+    return snap;
+  };
+  const layoutButton = h("button", { id: "wf-layout-toggle", type: "button", className: "canvas-layout-toggle", onclick: () => cycleLayout() });
+  const layoutMenuButton = h("button", {
+    id: "wf-layout-menu", type: "button", className: "canvas-layout-menu",
+    "aria-label": "Layout tools and options", title: "Layout presets, grid snap, flow highlight, and fit view",
+    onclick: (ev) => openLayoutMenu(ev),
+  }, "▾");
+  layoutButton.addEventListener("contextmenu", (ev) => openLayoutMenu(ev));
+  const layoutBar = h("div", { id: "wf-layout-bar", className: "canvas-layout-bar", hidden: true }, layoutButton, layoutMenuButton);
+  $("canvas-scroll").append(layoutBar);
+
+  function fitGraphView() {
+    const w = workflow();
+    if (!w) return;
+    try { localStorage.removeItem(viewKey(w.name)); } catch { /* storage unavailable */ }
+    resetView();
+    renderCanvas();
+  }
+
+  function applyLayoutMode(index) {
+    const w = workflow();
+    if (!w || (w.steps?.length || 0) < 2) return;
+    if (layoutCycle.key !== layoutKey(w) || !layoutCycle.original) {
+      layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
+    }
+    layoutCycle.index = ((index % LAYOUT_MODES.length) + LAYOUT_MODES.length) % LAYOUT_MODES.length;
+    const mode = LAYOUT_MODES[layoutCycle.index];
+    const target = mode.id === "original" ? layoutCycle.original : (G.layoutGraph ? G.layoutGraph(w, mode.id) : null);
+    if (target) {
+      for (const s of w.steps) {
+        if (target[s.id]) s.position = { x: target[s.id].x, y: target[s.id].y };
+      }
+      autoLayout(w);
+    }
+    resetView();
+    renderCanvas();
+    renderLayoutButton();
+    savePositions();
+  }
+
+  function alignSelected(mode) {
+    const w = workflow();
+    if (!w) return;
+    const steps = w.steps.filter((s) => multiSelected.has(s.id) && s.position);
+    if (steps.length < 2) return;
+    const snap = (v) => (snapToGrid ? Math.round(v / GRID_STEP) * GRID_STEP : Math.round(v));
+    if (mode === "left") {
+      const x = snap(Math.min(...steps.map((s) => s.position.x)));
+      for (const s of steps) s.position = { x, y: s.position.y };
+    } else if (mode === "center") {
+      const avg = steps.reduce((a, s) => a + s.position.x, 0) / steps.length;
+      const x = snap(avg);
+      for (const s of steps) s.position = { x, y: s.position.y };
+    } else if (mode === "top") {
+      const y = snap(Math.min(...steps.map((s) => s.position.y)));
+      for (const s of steps) s.position = { x: s.position.x, y };
+    } else if (mode === "distribute-h" && steps.length >= 3) {
+      const sorted = [...steps].sort((a, b) => a.position.x - b.position.x);
+      const minX = sorted[0].position.x, maxX = sorted[sorted.length - 1].position.x;
+      const stepX = (maxX - minX) / (sorted.length - 1);
+      sorted.forEach((s, i) => { s.position = { x: snap(minX + i * stepX), y: s.position.y }; });
+    } else if (mode === "distribute-v" && steps.length >= 3) {
+      const sorted = [...steps].sort((a, b) => a.position.y - b.position.y);
+      const minY = sorted[0].position.y, maxY = sorted[sorted.length - 1].position.y;
+      const stepY = (maxY - minY) / (sorted.length - 1);
+      sorted.forEach((s, i) => { s.position = { x: s.position.x, y: snap(minY + i * stepY) }; });
+    }
+    resetLayoutOrigin(w);
+    renderCanvas();
+    savePositions();
+  }
+
+  function alignItems() {
+    const n = multiSelected.size;
+    return [
+      ["Align left", () => alignSelected("left"), "", "Aligns selected steps to the leftmost edge"],
+      ["Align center", () => alignSelected("center"), "", "Aligns selected steps along their average horizontal center"],
+      ["Align top", () => alignSelected("top"), "", "Aligns selected steps to the topmost edge"],
+      ["Distribute horizontally", () => alignSelected("distribute-h"), "", n < 3 ? "Select at least 3 steps (Cmd/Ctrl+click)" : "Spaces selected steps evenly left to right", n < 3],
+      ["Distribute vertically", () => alignSelected("distribute-v"), "", n < 3 ? "Select at least 3 steps (Cmd/Ctrl+click)" : "Spaces selected steps evenly top to bottom", n < 3],
+    ];
+  }
+
+  function openLayoutMenu(ev) {
+    const items = [
+      ...LAYOUT_MODES.map((m, idx) => [
+        `${layoutCycle.index === idx ? "✓ " : ""}${m.label}`,
+        () => applyLayoutMode(idx),
+        "",
+        m.id === "original" ? "Restores the saved/manual node arrangement" : `Applies ${m.label} crossing-minimized layout (saves in place)`,
+      ]),
+      "-",
+      [`${snapToGrid ? "✓ " : ""}Snap to 20px grid`, () => { snapToGrid = !snapToGrid; writePref(SNAP_KEY, snapToGrid); }, "", "Snaps dragged nodes to the 20px canvas dot grid"],
+      [`${highlightFlow ? "✓ " : ""}Highlight flow on selection`, () => { highlightFlow = !highlightFlow; writePref(FLOW_KEY, highlightFlow); renderCanvas(); }, "", "Dims unrelated steps and highlights upstream/downstream paths of the selected step"],
+      ["Fit graph to view", () => fitGraphView(), "", "Centers and zooms the canvas to fit the whole workflow (shortcut: 0)"],
+    ];
+    if (multiSelected.size > 1) {
+      items.push("-", [`Align / Distribute (${multiSelected.size})`, null, "", "Aligns or evenly distributes the multi-selected steps (Cmd/Ctrl+click)", false, alignItems()]);
+    }
+    openMenu(ev, items);
+  }
+
+  function renderLayoutButton() {
+    const w = workflow();
+    const show = !!w && !state.teamOpen && (w.steps?.length || 0) >= 2;
+    layoutBar.hidden = !show;
+    layoutButton.hidden = !show;
+    if (!show) return;
+    if (layoutCycle.key !== layoutKey(w) || !layoutCycle.original) {
+      multiSelected.clear();
+      layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
+    }
+    const cur = LAYOUT_MODES[layoutCycle.index];
+    const next = LAYOUT_MODES[(layoutCycle.index + 1) % LAYOUT_MODES.length];
+    layoutButton.textContent = `Layout: ${cur.label}`;
+    layoutButton.title = next.id === "original"
+      ? "Returns to Original layout (saves in place)"
+      : `Switches to ${next.label} layout (saves in place)`;
+    layoutButton.setAttribute("aria-label", layoutButton.title);
+    layoutButton.setAttribute("data-layout", cur.id);
+  }
+  function resetLayoutOrigin(w) {
+    layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
+    renderLayoutButton();
+  }
+  function cycleLayout() {
+    applyLayoutMode(layoutCycle.index + 1);
+  }
   versionSelect.addEventListener("change", async () => {
     const e = entry();
     if (!e) return;
@@ -1243,6 +1392,7 @@ const WorkflowLogic = (() => {
     saveButton.disabled = !head.canSave || !!descriptionEdit;
     saveButton.title = descriptionEdit?.saving ? "Stores the description now" : descriptionEdit ? "Needs the description saved or cancelled first" : head.saveTip;
     if (swapFocus) (runs ? runButton : saveButton).focus();
+    renderLayoutButton();
   }
 
   // The selected version's description is editable independently of its execution graph.
@@ -1586,7 +1736,9 @@ const WorkflowLogic = (() => {
     // The input node points at the steps of the stored version that start the run.
     const savedIds = new Set((state.baseline ? JSON.parse(state.baseline).steps : []).map((s) => s.id));
     G.drawGraph(svg, w, {
-      view: placeGraph(svg, w), subtitle, missing: missingRef, selected: state.selected, input: true,
+      view: placeGraph(svg, w), subtitle, missing: missingRef, selected: state.selected,
+      multiSelected: multiSelected.size > 1 ? multiSelected : null,
+      highlightFlow: highlightFlow && multiSelected.size <= 1, input: true,
       inputEdge: (s) => savedIds.has(s.id),
       edgeTitle: (s, d) => `${titleCase(s.id)} depends on ${titleCase(d)}; a click removes it`,
       onEdge: (g, s, d) => {
@@ -2834,8 +2986,20 @@ const WorkflowLogic = (() => {
     if (ev.button !== 0) return;
     if (groupDraw || ev.altKey) { startGroupFrame(ev); return; } // a frame for a group is drawn from anywhere
     if (ev.shiftKey) { startPan(ev); return; }
+    if (ev.metaKey || ev.ctrlKey) {
+      if (!multiSelected.size && state.selected) multiSelected.add(state.selected);
+      if (multiSelected.has(s.id)) multiSelected.delete(s.id);
+      else multiSelected.add(s.id);
+      state.selected = s.id;
+      render();
+      return;
+    }
+    if (!multiSelected.has(s.id)) multiSelected.clear();
     const p = point(ev);
-    drag = { kind: "move", step: s, dx: p.x - s.position.x, dy: p.y - s.position.y, moved: false };
+    const moving = multiSelected.size > 1
+      ? workflow().steps.filter((o) => multiSelected.has(o.id)).map((o) => ({ step: o, ox: o.position.x, oy: o.position.y }))
+      : [{ step: s, ox: s.position.x, oy: s.position.y }];
+    drag = { kind: "move", step: s, startX: s.position.x, startY: s.position.y, dx: p.x - s.position.x, dy: p.y - s.position.y, moving, moved: false };
     if (!state.inspectorOpen) setInspector(true);
     if (state.selected !== s.id) { state.selected = s.id; render(); }
   }
@@ -2870,9 +3034,15 @@ const WorkflowLogic = (() => {
     const p = point(ev);
     if (drag.kind === "group") { moveGroupFrame(p); return; }
     if (drag.kind === "move") {
-      const next = { x: Math.round(p.x - drag.dx), y: Math.round(p.y - drag.dy) };
-      if (!drag.moved && Math.hypot(next.x - drag.step.position.x, next.y - drag.step.position.y) < 3) return;
-      drag.step.position = next;
+      const rawX = p.x - drag.dx, rawY = p.y - drag.dy;
+      const next = snapToGrid
+        ? { x: Math.round(rawX / GRID_STEP) * GRID_STEP, y: Math.round(rawY / GRID_STEP) * GRID_STEP }
+        : { x: Math.round(rawX), y: Math.round(rawY) };
+      if (!drag.moved && Math.hypot(rawX - drag.startX, rawY - drag.startY) < 3) return;
+      const shiftX = next.x - drag.startX, shiftY = next.y - drag.startY;
+      for (const item of drag.moving || [{ step: drag.step, ox: drag.startX, oy: drag.startY }]) {
+        item.step.position = { x: item.ox + shiftX, y: item.oy + shiftY };
+      }
       drag.moved = true;
       view.touched = true;
       renderCanvas();
@@ -2893,7 +3063,7 @@ const WorkflowLogic = (() => {
     if (d.kind === "group") { d.to = point(ev); endGroupFrame(d); return; }
     if (d.kind === "pan") { $("canvas").classList.remove("panning"); saveView(workflow().name); return; }
     if (d.kind === "move") {
-      if (d.moved) { renderCanvas(); savePositions(); }
+      if (d.moved) { resetLayoutOrigin(workflow()); renderCanvas(); savePositions(); }
       return;
     }
     d.line?.remove();
@@ -2976,15 +3146,27 @@ const WorkflowLogic = (() => {
 
   // ---- Menus ----
 
-  // Escape closes the menu.
+  // Escape closes the menu and clears multi-selection; 0 fits the workflow graph to view.
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || activeTab !== "workflows") return;
-    if (!menu.hidden) closeMenu();
-    if (groupDraw && !drag) endGroupDraw(); // leaves the mode in which the next drag draws a group
+    if (activeTab !== "workflows") return;
+    if (ev.key === "Escape") {
+      if (!menu.hidden) closeMenu();
+      if (groupDraw && !drag) endGroupDraw(); // leaves the mode in which the next drag draws a group
+      if (multiSelected.size) { multiSelected.clear(); renderCanvas(); }
+      return;
+    }
+    if (ev.key === "0" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && menu.hidden
+      && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName || "") && !document.querySelector(".dialog-backdrop")) {
+      ev.preventDefault();
+      fitGraphView();
+    }
   });
 
   function stepActions(s) {
     const items = [["Duplicate step", () => duplicateStep(s), "", "Copies the step settings under a new ID, without dependencies"]];
+    if (multiSelected.size > 1 && multiSelected.has(s.id)) {
+      items.push([`Align / Distribute (${multiSelected.size})`, null, "", "Aligns or evenly distributes the multi-selected steps", false, alignItems()]);
+    }
     const ref = usesAgent(s) && s.agent ? s.agent.split("@") : null;
     if (ref?.length === 2 && ref[0] && ref[1] && agentDef(s.agent).status !== "error") items.push(["View agent", () => { location.hash = `#agents/${ref[0]}/${ref[1]}`; }, "", `Opens ${s.agent} in Agents`]);
     if (s.service === "workflow" && s.workflow && !missingWorkflow(s.workflow)) items.push(["Open workflow", () => openNested(s.workflow), "", `Opens ${refLabel(s.workflow)}, the workflow version this step runs`]);
@@ -3130,8 +3312,13 @@ const WorkflowLogic = (() => {
   function autoArrange() {
     withUndo("Arranged", () => {
       const w = workflow();
-      for (const s of w.steps) delete s.position;
-      autoLayout(w);
+      const laid = G.layoutGraph ? G.layoutGraph(w, "layered") : null;
+      if (laid) {
+        for (const s of w.steps) if (laid[s.id]) s.position = { x: laid[s.id].x, y: laid[s.id].y };
+      } else {
+        for (const s of w.steps) delete s.position;
+        autoLayout(w);
+      }
       try { localStorage.removeItem(viewKey(w.name)); } catch { /* storage unavailable */ }
       resetView();
       render();

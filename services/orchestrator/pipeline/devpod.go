@@ -527,15 +527,15 @@ type CommandRequest struct {
 	Checkout    string `json:"checkout,omitempty"`
 	OperationID string `json:"operation_id,omitempty"`
 
-	TraceID        string `json:"trace_id"`
-	Step           string `json:"step"`
-	Pod            string `json:"pod"`
-	Command        string `json:"command"`
-	Artifact       string `json:"artifact"`
+	TraceID  string `json:"trace_id"`
+	Step     string `json:"step"`
+	Pod      string `json:"pod"`
+	Command  string `json:"command"`
+	Artifact string `json:"artifact"`
+	// RunInput is the artifact the command receives on its standard input; empty for none.
+	RunInput       string `json:"run_input,omitempty"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	AllowFailure   bool   `json:"allow_failure,omitempty"`
-	// RunInput is the artifact the command receives on its standard input; empty for none.
-	RunInput string `json:"run_input,omitempty"`
 }
 
 // withStdin returns a bash command that runs command with data on its standard input. The

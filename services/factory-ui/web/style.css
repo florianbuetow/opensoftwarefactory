@@ -416,6 +416,15 @@ body.resizing { cursor: col-resize; user-select: none; }
 #canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } /* Shift+F10 opens its menu: Run, Add step, … */
 .canvas-message { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: center; pointer-events: none; }
 .canvas-message > * { pointer-events: auto; }
+.canvas-layout-bar { position: absolute; top: 12px; right: 12px; z-index: 4; display: inline-flex; align-items: center; }
+.canvas-layout-bar[hidden] { display: none; }
+.canvas-layout-toggle { font-size: .75rem; font-weight: 500; border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: 0 1px 2px var(--shadow); }
+.canvas-layout-menu { width: 28px; min-width: 28px; padding: 0; font-size: .75rem; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: 0 1px 2px var(--shadow); }
+.tile.multi-selected .body { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 3; }
+.tile.flow-dim { opacity: .28; }
+g[data-flow="dim"] .edge, g[data-flow="dim"] .back-edge, .edge[data-flow="dim"] { opacity: .18; }
+g[data-flow="lit"] .edge, .edge[data-flow="lit"] { stroke: var(--accent); stroke-width: 2; }
+g[data-flow="lit"] .back-edge { stroke-width: 2; }
 
 .tile { filter: drop-shadow(0 3px 0 var(--card-shadow)); }
 .tile .body { fill: var(--node-fill); stroke: var(--card-stroke); stroke-width: 1; }
@@ -487,7 +496,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .file-block + .file-head { margin-top: 24px; }
 .text-format-toggle { width: 42px; min-width: 42px; padding: 0; text-align: center; font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .text-format-toggle.json-format-toggle { width: auto; min-width: 54px; padding: 0 8px; }
-.content-format { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.doc-size-toggle { min-width: 42px; width: auto; padding: 0 8px; text-align: center; font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.content-format { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 8px; }
+.file-block.doc-preview { max-height: calc(10 * 1.45em + 16px); overflow: hidden; }
 /* JSON tree view: folder-like indentation, open by default, line breaks preserved in text values. */
 .file-block.json-pretty { white-space: normal; font-family: var(--font); font-size: .875rem; line-height: 1.45; }
 .json-tree { display: flex; flex-direction: column; gap: 2px; }

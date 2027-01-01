@@ -1548,6 +1548,121 @@ test("moving or auto-arranging nodes saves positions in place without a discard 
   assert.equal(ui.server.store.demo.length, 3, "no new workflow version created");
 });
 
+test("canvas layout toggle cycles through layouts in place and returns to original", async () => {
+  const ui = page();
+  await ui.open("/demo");
+  const btn = find(ui.byId("canvas-scroll"), (n) => n.id === "wf-layout-toggle");
+  assert.ok(btn && !btn.hidden, "layout toggle button is visible on multi-step workflow");
+  assert.equal(btn.textContent, "Layout: Original");
+  const origSteps = structuredClone(ui.server.store.demo.find((d) => d.version === 3).steps.map((s) => s.position));
+
+  // Cycle: Original -> Layered -> Compact -> Spacious -> Original
+  const labels = [];
+  for (let i = 0; i < 4; i++) {
+    btn.onclick();
+    await new Promise((r) => setTimeout(r, 0));
+    labels.push(btn.textContent);
+  }
+  assert.deepEqual(labels, ["Layout: Layered", "Layout: Compact", "Layout: Spacious", "Layout: Original"]);
+  const afterSteps = JSON.parse(JSON.stringify(ui.server.store.demo.find((d) => d.version === 3).steps.map((s) => s.position)));
+  assert.deepEqual(afterSteps, origSteps, "full cycle returns to original positions");
+  assert.equal(ui.server.store.demo.length, 3, "layout cycling never creates a new workflow version");
+  assert.equal(ui.save().hidden, true, "layout cycling never marks the workflow dirty");
+});
+
+test("layout tools menu exposes presets, grid snap, flow highlight, fit view, and multi-select align in place", async () => {
+  const ui = page();
+  ui.server.store.branch = [{
+    name: "branch", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada",
+    steps: [
+      { id: "a", service: "agent", agent: "demo/coder@v1", position: { x: 40, y: 40 } },
+      { id: "b", service: "agent", agent: "demo/coder@v1", depends_on: ["a"], position: { x: 100, y: 180 } },
+      { id: "c", service: "agent", agent: "demo/coder@v1", position: { x: 320, y: 40 } },
+    ],
+  }];
+  await ui.open("/branch/a");
+  const canvas = ui.byId("canvas");
+  const tile = (id) => find(canvas, (n) => n.attrs["data-step"] === id);
+
+  // Flow highlight is ON by default: selecting "a" keeps "a" and "b" lit and dims unrelated "c".
+  assert.equal(tile("a").attrs.class.includes("flow-dim"), false);
+  assert.equal(tile("b").attrs.class.includes("flow-dim"), false);
+  assert.equal(tile("c").attrs.class.includes("flow-dim"), true);
+
+  // Open the layout tools dropdown via the menu button beside the layout toggle.
+  const menuBtn = find(ui.byId("canvas-scroll"), (n) => n.id === "wf-layout-menu");
+  assert.ok(menuBtn, "layout tools menu button exists");
+  ui.menus.length = 0;
+  menuBtn.onclick({ stopPropagation() {} });
+  const labels = ui.menus.at(-1).filter(Array.isArray).map((item) => item[0]);
+  assert.ok(labels.some((l) => l.includes("Original")), "Original preset listed");
+  assert.ok(labels.some((l) => l.includes("Layered")), "Layered preset listed");
+  assert.ok(labels.some((l) => l.includes("Compact")), "Compact preset listed");
+  assert.ok(labels.some((l) => l.includes("Spacious")), "Spacious preset listed");
+  assert.ok(labels.some((l) => l.includes("Snap to 20px grid")), "Grid snap toggle listed");
+  assert.ok(labels.some((l) => l.includes("Highlight flow on selection")), "Flow highlight toggle listed");
+  assert.ok(labels.includes("Fit graph to view"), "Fit graph to view listed");
+
+  // Toggling flow highlight off removes dimming from "c".
+  const toggleFlow = ui.menus.at(-1).find((item) => Array.isArray(item) && item[0].includes("Highlight flow on selection"));
+  toggleFlow[1]();
+  await settle();
+  assert.equal(tile("c").attrs.class.includes("flow-dim"), false, "disabling flow highlight removes dimming");
+
+  // Cmd/Ctrl+click multi-selects "a" and "b", then Align left aligns them in place without dirtying.
+  const bodyOf = (id) => find(tile(id), (n) => typeof n.onpointerdown === "function");
+  await fire(bodyOf("b"), "pointerdown", { button: 0, metaKey: true, stopPropagation() {} });
+  assert.equal(tile("a").attrs.class.includes("multi-selected"), true);
+  assert.equal(tile("b").attrs.class.includes("multi-selected"), true);
+
+  ui.menus.length = 0;
+  menuBtn.onclick({ stopPropagation() {} });
+  const alignSub = ui.menus.at(-1).find((item) => Array.isArray(item) && item[0].startsWith("Align / Distribute"));
+  assert.ok(alignSub && Array.isArray(alignSub[5]), "Align / Distribute submenu appears with multi-selection");
+  const alignLeft = alignSub[5].find((item) => item[0] === "Align left");
+  alignLeft[1]();
+  await settle();
+  const stored = JSON.parse(JSON.stringify(ui.server.store.branch[0].steps));
+  assert.equal(stored.find((s) => s.id === "a").position.x, 40);
+  assert.equal(stored.find((s) => s.id === "b").position.x, 40, "Align left moves b to match a's x");
+  assert.equal(ui.save().hidden, true, "alignment saves in place without marking dirty");
+  assert.equal(ui.server.store.branch.length, 1, "alignment does not create a new workflow version");
+});
+
+test("WorkflowGraph.layoutGraph minimizes crossings and keeps gate rejection loop on the right", () => {
+  const ui = page();
+  const G = vm.runInContext("WorkflowGraph", ui.context);
+  // Crossed diamond: a->d, b->c should untangle so their edges do not cross.
+  const crossed = {
+    steps: [
+      { id: "a", service: "agent" },
+      { id: "b", service: "agent" },
+      { id: "c", service: "agent", depends_on: ["b"] },
+      { id: "d", service: "agent", depends_on: ["a"] },
+    ],
+  };
+  const pos = G.layoutGraph(crossed, "layered");
+  const topOrder = pos.a.x < pos.b.x;
+  const botOrder = pos.d.x < pos.c.x;
+  assert.equal(topOrder, botOrder, "a->d and b->c stay on the same side with zero crossings");
+
+  // Compact vs Spacious spacing differs as expected.
+  const compact = G.layoutGraph(crossed, "compact");
+  const spacious = G.layoutGraph(crossed, "spacious");
+  assert.ok(compact.d.y - compact.a.y < spacious.d.y - spacious.a.y, "spacious uses larger row gap than compact");
+
+  // Gate with on_reject back-edge is biased to the right side of its row.
+  const gated = {
+    steps: [
+      { id: "start", service: "agent" },
+      { id: "side", service: "agent", depends_on: ["start"] },
+      { id: "gate", service: "gate", depends_on: ["start"], on_reject: "start" },
+    ],
+  };
+  const gpos = G.layoutGraph(gated, "layered");
+  assert.ok(gpos.gate.x > gpos.side.x, "gate with back-edge is placed on the right");
+});
+
 test("dragging a node or a team member stores its place without an error, also on an older version", async () => {
   const ui = page();
   ui.server.store.crew = [ui.server.crew];

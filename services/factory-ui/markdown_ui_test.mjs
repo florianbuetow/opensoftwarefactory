@@ -246,3 +246,48 @@ test("the reduced-motion rules are the last rules of the stylesheet, so they win
   for (const selector of [".chip-running .dot", ".ctx-menu", ".dialog", ".panel-reveal", ".caret .icon"]) assert.ok(block.includes(selector), selector);
   assert.doesNotMatch(block.slice(block.indexOf("}\n}") + 3), /\S/, "nothing follows the block");
 });
+
+test("document size toggle defaults to min (10 lines) when collapsible and cycles min -> max -> collapsed -> min", () => {
+  const { textView } = setup();
+  const lines = Array.from({ length: 25 }, (_, i) => `Line ${i + 1}`);
+  const view = textView(lines.join("\n"), { collapsible: true });
+  // Switch to plain text so we can inspect the exact lines rendered.
+  view.toggle.onclick();
+  assert.equal(view.sizeToggle.textContent, "Min");
+  assert.equal(view.body.hidden, false);
+  assert.equal(view.body.children[0], lines.slice(0, 10).join("\n"));
+
+  // Min -> Max
+  view.sizeToggle.onclick();
+  assert.equal(view.sizeToggle.textContent, "Max");
+  assert.equal(view.body.hidden, false);
+  assert.equal(view.body.children[0].split("\n").length, 25);
+
+  // Max -> Collapsed
+  view.sizeToggle.onclick();
+  assert.equal(view.sizeToggle.textContent, "Collapsed");
+  assert.equal(view.body.hidden, true);
+
+  // Collapsed -> Min (first 10 lines)
+  view.sizeToggle.onclick();
+  assert.equal(view.sizeToggle.textContent, "Min");
+  assert.equal(view.body.hidden, false);
+  assert.equal(view.body.children[0], lines.slice(0, 10).join("\n"));
+
+  // JSON pretty view defaults to Min (.doc-preview) when collapsible and cycles cleanly.
+  const jsonDoc = textView(JSON.stringify({ a: 1, b: [1, 2, 3] }, null, 2), { forceJSON: true, collapsible: true });
+  assert.equal(jsonDoc.sizeToggle.textContent, "Min");
+  assert.match(jsonDoc.body.className, /\bdoc-preview\b/);
+  jsonDoc.sizeToggle.onclick();
+  assert.equal(jsonDoc.sizeToggle.textContent, "Max");
+  assert.doesNotMatch(jsonDoc.body.className, /\bdoc-preview\b/);
+  jsonDoc.sizeToggle.onclick();
+  assert.equal(jsonDoc.sizeToggle.textContent, "Collapsed");
+  assert.equal(jsonDoc.body.hidden, true);
+
+  // Runs, Artifacts, and Decisions place sizeToggle to the right of toggle.
+  for (const name of ["runs.js", "artifacts.js", "decisions.js"]) {
+    const src = fs.readFileSync(new URL(`web/${name}`, import.meta.url), "utf8");
+    assert.match(src, /toggle,\s*[a-zA-Z0-9_?.]*sizeToggle/, `${name} places sizeToggle beside toggle`);
+  }
+});

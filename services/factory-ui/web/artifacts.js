@@ -272,7 +272,7 @@
       // JSON reads as code; any other text as prose, as on Decisions, Agents, and Policies. Blank
       // lines around it (models often start with some) are left out, as on Decisions.
       const text = b.text.replace(/^(\s*\n)+/, "").trimEnd();
-      const view = textView(text);
+      const view = textView(text, { collapsible: true });
       let parsed = null;
       try { parsed = JSON.parse(text); } catch { /* ordinary text */ }
       const evidence = promptEvidenceLinks(parsed);
@@ -283,7 +283,7 @@
         ...(parsed.prompt_evidence.policies || []).flatMap((policy) => [policy.source_artifact, policy.snapshot_artifact]),
         ...(parsed.prompt_evidence.skills || []).map((skill) => skill.source_artifact),
       ] : [];
-      fill(detail, h("div", { className: "content-format" }, view.toggle), evidence, blobReferencePanel(text, excluded), view.body);
+      fill(detail, h("div", { className: "content-format" }, view.toggle, view.sizeToggle), evidence, blobReferencePanel(text, excluded), view.body);
     } catch (e) {
       if (state.selected === id) { detail.replaceChildren(errorPanel(`Cannot load ${id}: ${e.message}`)); }
     }

@@ -277,7 +277,7 @@ const DecisionsLogic = {
     const loads = [];
     const block = (title, link) => {
       const view = docView();
-      box.append(h("div", { className: "file-head" }, h("h3", { className: "section-title" }, title), link, view.toggle), view.body);
+      box.append(h("div", { className: "file-head" }, h("h3", { className: "section-title" }, title), link, view.toggle, view.sizeToggle), view.body);
       return view;
     };
     const input = block("Input", null);
@@ -305,14 +305,14 @@ const DecisionsLogic = {
   // emphasis. They are masked before the text is rendered and put back in what is shown, in the
   // Markdown, plain-text, and JSON views alike, the way chat.js does for messages.
   function docView() {
-    const view = textView();
+    const view = textView("", { collapsible: true });
     const unmask = () => {
       const texts = document.createTreeWalker(view.body, NodeFilter.SHOW_TEXT);
       while (texts.nextNode()) if (texts.currentNode.data.includes(ChatLogic.UNDERSCORE_MARK)) texts.currentNode.data = ChatLogic.unmaskUnderscores(texts.currentNode.data);
       for (const link of view.body.querySelectorAll("a[href]")) link.setAttribute("href", ChatLogic.unmaskUnderscores(link.getAttribute("href")));
     };
     view.onMode(unmask); // also after the TXT/MD switch drew it again
-    return { body: view.body, toggle: view.toggle, setText(text) { view.setText(ChatLogic.maskWordUnderscores(text)); unmask(); } };
+    return { body: view.body, toggle: view.toggle, sizeToggle: view.sizeToggle, setText(text) { view.setText(ChatLogic.maskWordUnderscores(text)); unmask(); } };
   }
 
   // teamDocument shows one result file of a team under its name, like the other inputs: Markdown,
@@ -325,7 +325,7 @@ const DecisionsLogic = {
     const href = memoryObjectHash(file.artifact, c.trace);
     const loaded = loadBlob(file.artifact).then((b) => show(code ? b.text : b.text.trim())).catch((e) => show(`Cannot load ${file.name}: ${e.message}`));
     return { loaded, nodes: [h("div", { className: "file-head team-document" }, h("h3", { className: "section-title", dataset: { full: file.name } }, file.name),
-      href ? h("a", { href }, "View file") : null, view?.toggle), body] };
+      href ? h("a", { href }, "View file") : null, view?.toggle, view?.sizeToggle), body] };
   }
 
   // earlierRounds lists the decisions of the rounds before this one: who decided, and the reason.

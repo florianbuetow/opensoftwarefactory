@@ -43,6 +43,30 @@ const RunDescriptions = (() => {
   }
   return { current, refresh, update, refOf };
 })();
+
+function formatRunDurationMs(ms) {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value < 1000) return `${Math.round(value)} ms`;
+  if (value < 60000) return `${(value / 1000).toFixed(value < 10000 ? 1 : 0)} s`;
+  const totalSec = Math.round(value / 1000);
+  const mins = Math.floor(totalSec / 60);
+  if (mins < 60) return `${mins} min ${totalSec % 60} s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs} h ${mins % 60} min`;
+}
+
+// runDurationMs returns the elapsed ms of an ended run (completed, failed, cancelled, terminated,
+// timed out, or blocked), or null while the run is still running or its timing is unknown.
+function runDurationMs(run, st) {
+  if (!st || !st.status || st.status === "Running") return null;
+  if (typeof st.duration_ms === "number" && Number.isFinite(st.duration_ms) && st.duration_ms >= 0) return st.duration_ms;
+  const started = st.started || run?.started;
+  if (started && st.finished) {
+    const ms = new Date(st.finished).getTime() - new Date(started).getTime();
+    if (Number.isFinite(ms) && ms >= 0) return ms;
+  }
+  return null;
+}
 // Runs page: every run from runs/<trace>/run.json, newest first, filtered by workflow and
 // status, with a detail panel for the selected run. Hash: #runs/<trace>?workflow=&status=.
 
@@ -385,10 +409,12 @@ const RunsLogic = (() => {
     runMarks.keep(runs.map((r) => r.trace_id)); // a run that left the list is no longer marked
     // The workflow column is left out while the sidebar already names the workflow.
     const showWorkflow = !state.workflow;
-    tableBox.replaceChildren(dataTable(["Status", ...(showWorkflow ? ["Workflow"] : []), "Started", "Failure"], runs.map((r) => {
+    tableBox.replaceChildren(dataTable(["Status", ...(showWorkflow ? ["Workflow"] : []), "Started", "Duration", "Failure"], runs.map((r) => {
       const st = runIndex.statuses.get(r.trace_id);
       const failed = stateOf(r.trace_id) === "failed";
       const failure = failed ? rootError(st?.error || "Run failed", r.trace_id) : "";
+      const durationMs = runDurationMs(r, st);
+      const durationText = durationMs != null ? formatRunDurationMs(durationMs) : "—";
       const workflowName = showWorkflow ? h("span", {
         className: "run-workflow-name",
         title: RunDescriptions.current(r) || undefined,
@@ -398,6 +424,7 @@ const RunsLogic = (() => {
         h("td", {}, runChip(r.trace_id, st)),
         showWorkflow ? h("td", { className: "name-cell", dataset: { full: runIndex.name(r.trace_id) } }, workflowName) : null,
         h("td", { className: "fit" }, timeEl(r.started)),
+        h("td", { className: durationMs != null ? "fit" : "fit muted", title: st?.finished ? `Ended ${fullTime(st.finished)}` : undefined }, durationText),
         h("td", { className: "run-failure opt", dataset: { full: failure } }, failure));
       const describe = async () => {
         if (!RunDescriptions.refOf(r)) return;
@@ -775,11 +802,11 @@ const RunsLogic = (() => {
   const openOutputs = new Set(); // the outputs unfolded by hand, so a redraw keeps them open
   function stepDoc(doc, key) {
     if (!doc) return null;
-    const outputView = doc.output && isJSONDocument(doc.output) ? textView(doc.output, { forceJSON: true }) : null;
+    const outputView = doc.output && isJSONDocument(doc.output) ? textView(doc.output, { forceJSON: true, collapsible: true }) : null;
     const output = doc.output
       ? h("details", { open: openOutputs.has(key) },
         h("summary", {}, "Output"),
-        outputView ? [h("div", { className: "content-format" }, outputView.toggle), outputView.body] : h("pre", { className: "file-block code source" }, doc.output))
+        outputView ? [h("div", { className: "content-format" }, outputView.toggle, outputView.sizeToggle), outputView.body] : h("pre", { className: "file-block code source" }, doc.output))
       : null;
     output?.addEventListener("toggle", () => { if (output.open) openOutputs.add(key); else openOutputs.delete(key); });
     return h("span", { className: "step-doc" },
@@ -912,20 +939,20 @@ const RunsLogic = (() => {
       const call = messages.flatMap((message) => message?.tool_calls || []).find((item) => item?.id === event.tool_call_id);
       const result = messages.find((message) => message?.role === "tool" && message.tool_call_id === event.tool_call_id);
       const argsRaw = call?.function?.arguments ? (typeof call.function.arguments === "string" ? call.function.arguments : JSON.stringify(call.function.arguments, null, 2)) : "";
-      const argsView = argsRaw && isJSONDocument(argsRaw) ? textView(argsRaw, { forceJSON: true }) : null;
-      const resView = result?.content && isJSONDocument(result.content) ? textView(result.content, { forceJSON: true }) : null;
+      const argsView = argsRaw && isJSONDocument(argsRaw) ? textView(argsRaw, { forceJSON: true, collapsible: true }) : null;
+      const resView = result?.content && isJSONDocument(result.content) ? textView(result.content, { forceJSON: true, collapsible: true }) : null;
       return [
         argsRaw ? h("details", {}, h("summary", {}, "Tool arguments"),
-          argsView ? [h("div", { className: "content-format" }, argsView.toggle), argsView.body] : h("pre", { className: "file-block code" }, pretty(argsRaw))) : null,
+          argsView ? [h("div", { className: "content-format" }, argsView.toggle, argsView.sizeToggle), argsView.body] : h("pre", { className: "file-block code" }, pretty(argsRaw))) : null,
         result?.content ? h("details", {}, h("summary", {}, "Tool result"),
-          resView ? [h("div", { className: "content-format" }, resView.toggle), resView.body] : h("pre", { className: "file-block prose" }, result.content)) : null,
+          resView ? [h("div", { className: "content-format" }, resView.toggle, resView.sizeToggle), resView.body] : h("pre", { className: "file-block prose" }, result.content)) : null,
       ].filter(Boolean);
     }
     if (event.kind === "model_call") {
       if (!messages.length) return [h("p", { className: "evidence-warning" }, "No conversation checkpoint was stored for this model call.")];
-      const convView = textView(JSON.stringify(messages, null, 2), { forceJSON: true });
+      const convView = textView(JSON.stringify(messages, null, 2), { forceJSON: true, collapsible: true });
       return [h("details", {}, h("summary", {}, `Conversation · attempt ${record.attempt || 1}`),
-        h("div", { className: "content-format" }, convView.toggle), convView.body)];
+        h("div", { className: "content-format" }, convView.toggle, convView.sizeToggle), convView.body)];
     }
     return [];
   }

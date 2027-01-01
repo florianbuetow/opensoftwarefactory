@@ -46,6 +46,87 @@ const WorkflowGraph = (() => {
     };
     for (const s of w.steps) if (!s.position) s.position = freeSlot(w, depthOf(s));
   }
+
+  // layoutGraph computes a Sugiyama-style crossing-minimized layered layout for w.steps.
+  // Modes: "layered" (standard), "compact" (tighter), "spacious" (wider lanes).
+  function layoutGraph(w, mode = "layered") {
+    const steps = w?.steps || [];
+    if (!steps.length) return {};
+    const byId = new Map(steps.map((s) => [s.id, s]));
+    const depth = new Map();
+    const depthOf = (s, seen = new Set()) => {
+      if (depth.has(s.id)) return depth.get(s.id);
+      if (seen.has(s.id)) return 0;
+      seen.add(s.id);
+      const deps = (s.depends_on || []).map((d) => byId.get(d)).filter(Boolean);
+      const d = deps.length ? 1 + Math.max(...deps.map((p) => depthOf(p, seen))) : 0;
+      depth.set(s.id, d);
+      return d;
+    };
+    let maxRow = 0;
+    for (const s of steps) maxRow = Math.max(maxRow, depthOf(s));
+    const groupOf = new Map();
+    for (const [gi, g] of (w.groups || []).entries()) for (const id of g.nodes || []) if (!groupOf.has(id)) groupOf.set(id, gi);
+    const backEdgeNodes = new Set();
+    for (const s of steps) if (s.on_reject && byId.has(s.on_reject)) { backEdgeNodes.add(s.id); backEdgeNodes.add(s.on_reject); }
+    const layers = Array.from({ length: maxRow + 1 }, () => []);
+    const order = new Map();
+    steps.forEach((s, i) => { order.set(s.id, i); layers[depth.get(s.id)].push(s.id); });
+    const parents = new Map(), children = new Map();
+    const link = (u, v) => {
+      if (!children.has(u)) children.set(u, []);
+      if (!parents.has(v)) parents.set(v, []);
+      children.get(u).push(v);
+      parents.get(v).push(u);
+    };
+    let dummyN = 0;
+    for (const s of steps) {
+      const toRow = depth.get(s.id);
+      for (const depId of s.depends_on || []) {
+        if (!byId.has(depId)) continue;
+        let prev = depId;
+        const fromRow = depth.get(depId);
+        for (let r = fromRow + 1; r < toRow; r++) {
+          const dId = `\0dummy:${dummyN++}`;
+          layers[r].push(dId);
+          link(prev, dId);
+          prev = dId;
+        }
+        link(prev, s.id);
+      }
+    }
+    const posIn = (row) => new Map(layers[row].map((id, i) => [id, i]));
+    const bary = (id, neighbors, idxMap, fallback) => {
+      const ns = (neighbors.get(id) || []).map((n) => idxMap.get(n)).filter((v) => v !== undefined);
+      return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : fallback;
+    };
+    const sortLayer = (row, refRow, neighbors) => {
+      const idxMap = posIn(refRow);
+      const curIdx = posIn(row);
+      const score = new Map(layers[row].map((id) => [id, bary(id, neighbors, idxMap, curIdx.get(id))]));
+      layers[row].sort((a, b) => (score.get(a) - score.get(b))
+        || ((groupOf.get(a) ?? 1e9) - (groupOf.get(b) ?? 1e9))
+        || ((backEdgeNodes.has(a) ? 1 : 0) - (backEdgeNodes.has(b) ? 1 : 0))
+        || ((order.get(a) ?? 1e9) - (order.get(b) ?? 1e9)));
+    };
+    for (let sweep = 0; sweep < 4; sweep++) {
+      for (let r = 1; r <= maxRow; r++) sortLayer(r, r - 1, parents);
+      for (let r = maxRow - 1; r >= 0; r--) sortLayer(r, r + 1, children);
+    }
+    const colStep = mode === "compact" ? Math.round(COL_W * 0.88) : mode === "spacious" ? Math.round(COL_W * 1.2) : COL_W;
+    const rowStep = mode === "compact" ? Math.round(ROW_H * 0.82) : mode === "spacious" ? Math.round(ROW_H * 1.15) : ROW_H;
+    const realLayers = layers.map((ids) => ids.filter((id) => !id.startsWith("\0dummy:")));
+    const maxCols = Math.max(1, ...realLayers.map((ids) => ids.length));
+    const totalW = (maxCols - 1) * colStep + TILE_W;
+    const out = {};
+    realLayers.forEach((ids, row) => {
+      const rowW = (Math.max(1, ids.length) - 1) * colStep + TILE_W;
+      const startX = Math.round((totalW - rowW) / 2);
+      const y = TOP + row * rowStep;
+      ids.forEach((id, col) => { out[id] = { x: startX + col * colStep, y }; });
+    });
+    return out;
+  }
   
   // freeSlot returns the leftmost position in a row that no positioned step overlaps.
   function freeSlot(w, row) {
@@ -240,8 +321,27 @@ const WorkflowGraph = (() => {
   //   edgeTitle(s, d): the tooltip of the arrow from d to s
   //   onTile(s, parts), onEdge(g, s, d), onBackEdge(g, s), onInput(g): hooks that add behaviour
   //   onStepGroup(g, group, index, label): the same for the frame of a step group and its label
+  function flowSets(w, focusId) {
+    if (!focusId || !stepIn(w, focusId)) return null;
+    const up = new Set([focusId]), down = new Set([focusId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const s of w.steps) {
+        if (up.has(s.id)) {
+          for (const d of s.depends_on || []) if (!up.has(d)) { up.add(d); changed = true; }
+        }
+        if (!down.has(s.id) && (s.depends_on || []).some((d) => down.has(d))) {
+          down.add(s.id); changed = true;
+        }
+      }
+    }
+    const all = new Set([...up, ...down]);
+    return { up, down, all };
+  }
+
   function drawGraph(svg, w, opts = {}) {
-    const { subtitle = WorkflowGraph.subtitle, missing = () => "", selected = null, stateOf = null, input = false, inputEdge = () => true } = opts;
+    const { subtitle = WorkflowGraph.subtitle, missing = () => "", selected = null, multiSelected = null, highlightFlow = false, stateOf = null, input = false, inputEdge = () => true } = opts;
     svg.replaceChildren();
     const defs = el("defs", {}, svg);
     const prefix = opts.idPrefix || "";
@@ -250,6 +350,8 @@ const WorkflowGraph = (() => {
     const rejectMarker = el("marker", { id: `${prefix}arrow-reject`, viewBox: "0 0 10 10", refX: 2, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
     el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--failed)" }, rejectMarker);
     if (!w || !w.steps.length) return { root: null, defs };
+    const flow = highlightFlow && selected ? flowSets(w, selected) : null;
+    const edgeFlow = (fromId, toId) => !flow ? null : ((flow.up.has(fromId) && flow.up.has(toId)) || (flow.down.has(fromId) && flow.down.has(toId))) ? "lit" : "dim";
     const view = opts.view || fitView(w, svg.parentElement?.clientWidth || 600, { input });
     const root = el("g", { class: "graph", transform: `translate(${view.ox},${view.oy}) scale(${view.scale})` }, svg);
 
@@ -269,7 +371,8 @@ const WorkflowGraph = (() => {
       for (const d of s.depends_on || []) {
         const from = stepIn(w, d);
         if (!from) continue;
-        const g = el("g", {}, root);
+        const fl = edgeFlow(d, s.id);
+        const g = el("g", fl ? { "data-flow": fl } : {}, root);
         if (opts.edgeTitle) el("title", {}, g).textContent = opts.edgeTitle(s, d);
         const path = dependencyPath(w, from, s);
         el("path", { d: path, class: "edge-hit" }, g);
@@ -282,7 +385,10 @@ const WorkflowGraph = (() => {
     for (const s of w.steps) {
       const route = backEdge(w, s);
       if (!route) continue;
-      const g = el("g", { class: "back-edge-group", "data-gate": s.id }, root);
+      const fl = !flow ? null : (flow.all.has(s.id) && flow.all.has(s.on_reject)) ? "lit" : "dim";
+      const gAttrs = { class: "back-edge-group", "data-gate": s.id };
+      if (fl) gAttrs["data-flow"] = fl;
+      const g = el("g", gAttrs, root);
       el("title", {}, g).textContent = L().backEdgeTip(s, stepIn(w, s.on_reject), titleCase);
       el("path", { d: route.d, class: "edge-hit" }, g);
       el("path", { d: route.d, class: "back-edge", "marker-end": `url(#${prefix}arrow-reject)` }, g);
@@ -292,7 +398,10 @@ const WorkflowGraph = (() => {
     const ip = input ? inputPos(w) : null;
     if (ip) {
       for (const s of w.steps.filter((s) => !(s.depends_on || []).length && inputEdge(s))) {
-        el("path", { d: edgePath({ x: ip.x + TILE_W / 2, y: ip.y + TILE_H }, inPort(s)), class: "edge input-edge", "marker-end": `url(#${prefix}arrow)` }, root);
+        const fl = !flow ? null : flow.up.has(s.id) ? "lit" : "dim";
+        const pAttrs = { d: edgePath({ x: ip.x + TILE_W / 2, y: ip.y + TILE_H }, inPort(s)), class: "edge input-edge", "marker-end": `url(#${prefix}arrow)` };
+        if (fl) pAttrs["data-flow"] = fl;
+        el("path", pAttrs, root);
       }
       const g = el("g", { class: "tile input-tile", transform: `translate(${ip.x},${ip.y})`, tabindex: 0, role: "button", "aria-label": "Input" }, root);
       el("title", {}, g).textContent = "Opens Select Inputs to start runs";
@@ -304,16 +413,17 @@ const WorkflowGraph = (() => {
       opts.onInput?.(g);
     }
 
-    w.steps.forEach((s, i) => drawTile(root, defs, s, i, { subtitle, missing, selected, stateOf, prefix, onTile: opts.onTile }));
+    w.steps.forEach((s, i) => drawTile(root, defs, s, i, { subtitle, missing, selected, multiSelected, dimmed: !!flow && !flow.all.has(s.id), stateOf, prefix, onTile: opts.onTile }));
     return { root, defs };
   }
 
-  function drawTile(root, defs, s, i, { subtitle, missing, selected, stateOf, prefix, onTile }) {
+  function drawTile(root, defs, s, i, { subtitle, missing, selected, multiSelected, dimmed, stateOf, prefix, onTile }) {
     const W = TILE_W, H = TILE_H;
     const gone = missing(s);
     const state = stateOf ? stateOf(s.id) || "idle" : "";
+    const isMulti = !!multiSelected?.has(s.id);
     const g = el("g", {
-      class: `tile kind-${kind(s)}${selected === s.id ? " selected" : ""}${gone ? " missing" : ""}${state ? ` state-${state}` : ""}`,
+      class: `tile kind-${kind(s)}${selected === s.id ? " selected" : ""}${isMulti ? " multi-selected" : ""}${dimmed ? " flow-dim" : ""}${gone ? " missing" : ""}${state ? ` state-${state}` : ""}`,
       transform: `translate(${s.position.x},${s.position.y})`,
       tabindex: 0, role: "button", "data-step": s.id,
       "aria-label": `Step ${titleCase(s.id)}:${subtitle(s) ? " " + subtitle(s) : ""}${state ? `, ${STATE_WORD[state] || state}` : ""}`,
@@ -520,6 +630,6 @@ const WorkflowGraph = (() => {
   return {
     viewer, openLarge, describeStep, loadDescriptions, dragging: () => panning, large: () => largeView,
     SVG_NS, TILE_W, TILE_H, BAND_W, TOP, ROW_H, COL_W, GRAPH_MARGIN, KIND_ICON, TYPE_ICON, STATE_WORD,
-    el, kind, subtitle, autoLayout, freeSlot, inPort, outPort, fit, edgePath, laneX, bowsLeft, dependencyPath, backEdge, inputPos, stepGroupBoxes, bounds, fitView, drawGraph,
+    el, kind, subtitle, autoLayout, layoutGraph, freeSlot, inPort, outPort, fit, edgePath, laneX, bowsLeft, dependencyPath, backEdge, inputPos, stepGroupBoxes, bounds, fitView, drawGraph,
   };
 })();

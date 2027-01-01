@@ -7,7 +7,7 @@ const source = fs.readFileSync(new URL("web/runs.js", import.meta.url), "utf8");
 const start = source.indexOf("const RunDescriptions");
 const end = source.indexOf("\n(() => {", start);
 assert.ok(start > 0 && end > start, "description logic is independently testable");
-const code = `${source.slice(start, end)}\nglobalThis.RunDescriptions = RunDescriptions;`;
+const code = `${source.slice(start, end)}\nglobalThis.RunDescriptions = RunDescriptions;\nglobalThis.formatRunDurationMs = formatRunDurationMs;\nglobalThis.runDurationMs = runDurationMs;`;
 
 function harness(definitions = {}) {
   const calls = [];
@@ -86,4 +86,17 @@ test("the Runs detail lists the run input as the first entry in Steps", () => {
   assert.match(source, /const inputArtifact = r\?\.input_artifact \|\| metadata\?\.input_artifact \|\| st\.inputArtifact \|\| "";/);
   assert.match(source, /className: "no-agent step-input"[\s\S]*?"Input"[\s\S]*?"View input"/);
   assert.match(source, /h\("ul", \{ className: "step-list" \}, inputRow, \.\.\.rows\.flatMap/);
+});
+
+test("the Runs table shows Duration for ended runs and omits it while running", () => {
+  const ctx = {};
+  vm.runInNewContext(code, ctx);
+  assert.equal(ctx.runDurationMs({ started: "2026-12-31T08:00:00Z" }, { status: "Running", duration_ms: 5000 }), null);
+  assert.equal(ctx.runDurationMs({ started: "2026-12-31T08:00:00Z" }, { status: "Completed", duration_ms: 105000 }), 105000);
+  assert.equal(ctx.runDurationMs({ started: "2026-12-31T08:00:00Z" }, { status: "Cancelled", finished: "2026-12-31T08:02:15Z" }), 135000);
+  assert.equal(ctx.formatRunDurationMs(450), "450 ms");
+  assert.equal(ctx.formatRunDurationMs(2460), "2.5 s");
+  assert.equal(ctx.formatRunDurationMs(105000), "1 min 45 s");
+  assert.equal(ctx.formatRunDurationMs(4200000), "1 h 10 min");
+  assert.match(source, /"Started",\s*"Duration",\s*"Failure"/);
 });

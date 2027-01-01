@@ -116,7 +116,11 @@ def test_scoped_artifact_and_successor() -> None:
     with_pod = {**CALLER, "pod": "pod-123"}
     runtime.check_arguments(with_pod, "skills/read_skill", {"agent": ACTOR, "run": TRACE, "skill": "test/docs", "version": "v1", "pod": ""})
     with pytest.raises(PermissionError):
-        runtime.check_arguments(with_pod, "skills/read_skill", {"agent": ACTOR, "run": TRACE, "skill": "test/docs", "version": "v1", "pod": "other"})
+        runtime.check_arguments(
+            with_pod,
+            "skills/read_skill",
+            {"agent": ACTOR, "run": TRACE, "skill": "test/docs", "version": "v1", "pod": "other"},
+        )
 
 
 def test_workspace_alias_checkout_and_access_are_bound_to_assignment() -> None:

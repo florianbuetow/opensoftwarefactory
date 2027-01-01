@@ -244,6 +244,11 @@ try {
 
   // Simulate 3 hours of downtime by stopping orchestrator and moving last_checked_at back 3h.
   await stopChild(orch);
+  // Keep restart away from the :00 minute boundary so the missed slot is outside due_grace_window (2s)
+  // and classified as catchup rather than an on-time scheduled tick.
+  while (new Date().getUTCSeconds() < 4 || new Date().getUTCSeconds() > 50) {
+    await sleep(250);
+  }
   const statePath = `/blobs/schedule-state/${created.id}.json`;
   const st = await api(url("blobstore"), "GET", statePath);
   st.last_checked_at = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
