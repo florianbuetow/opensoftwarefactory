@@ -48,8 +48,7 @@ const WorkflowGraph = (() => {
   }
 
   // layoutGraph computes a Sugiyama-style crossing-minimized layered layout for w.steps.
-  // Modes: "layered" (standard), "compact" (tighter), "spacious" (wider lanes).
-  function layoutGraph(w, mode = "layered") {
+  function layoutGraph(w, mode = "layered", { width, height } = {}) {
     const steps = w?.steps || [];
     if (!steps.length) return {};
     const byId = new Map(steps.map((s) => [s.id, s]));
@@ -113,21 +112,52 @@ const WorkflowGraph = (() => {
       for (let r = 1; r <= maxRow; r++) sortLayer(r, r - 1, parents);
       for (let r = maxRow - 1; r >= 0; r--) sortLayer(r, r + 1, children);
     }
-    const colStep = mode === "compact" ? Math.round(COL_W * 0.88) : mode === "spacious" ? Math.round(COL_W * 1.2) : COL_W;
-    const rowStep = mode === "compact" ? Math.round(ROW_H * 0.82) : mode === "spacious" ? Math.round(ROW_H * 1.15) : ROW_H;
-    const realLayers = layers.map((ids) => ids.filter((id) => !id.startsWith("\0dummy:")));
-    const maxCols = Math.max(1, ...realLayers.map((ids) => ids.length));
-    const totalW = (maxCols - 1) * colStep + TILE_W;
-    const out = {};
-    realLayers.forEach((ids, row) => {
-      const rowW = (Math.max(1, ids.length) - 1) * colStep + TILE_W;
-      const startX = Math.round((totalW - rowW) / 2);
-      const y = TOP + row * rowStep;
-      ids.forEach((id, col) => { out[id] = { x: startX + col * colStep, y }; });
+    const ranks = layers.map(ids => ids.filter(id => byId.has(id)));
+    const breadth = Math.max(...ranks.map(ids => ids.length));
+    function layered(horizontal, dx = COL_W, dy = ROW_H) {
+      const out = {};
+      ranks.forEach((ids, rank) => ids.forEach((id, i) => {
+        const offset = i + (breadth - ids.length) / 2;
+        out[id] = {
+          x: Math.round((horizontal ? rank : offset) * dx),
+          y: TOP + Math.round((horizontal ? offset : rank) * dy),
+        };
+      }));
+      return out;
+    }
+    const compact = () => layered(false, Math.round(COL_W * 0.88), Math.round(ROW_H * 0.82));
+    if (mode === "horizontal") return layered(true);
+    if (mode === "compact") return compact();
+    if (mode === "spacious") return layered(false, Math.round(COL_W * 1.2), Math.round(ROW_H * 1.15));
+    if (mode !== "rows" && mode !== "adaptive") return layered(false);
+
+    // Keep dependency order, reversing alternate rows so consecutive steps meet at each turn.
+    // Choose the column count that gives the largest readable tiles, including the Input row.
+    const ids = ranks.flat();
+    let columns = 2, best = 0;
+    for (let n = 2; n <= ids.length; n++) {
+      const scale = Math.min((width - 2 * GRAPH_MARGIN) / ((n - 1) * COL_W + TILE_W),
+        (height - 2 * GRAPH_MARGIN) / (Math.ceil(ids.length / n) * ROW_H + TILE_H));
+      if (scale > best) { best = scale; columns = n; }
+    }
+    const rows = {};
+    ids.forEach((id, i) => {
+      const row = Math.floor(i / columns), col = i % columns;
+      rows[id] = { x: (row % 2 ? columns - 1 - col : col) * COL_W, y: TOP + row * ROW_H };
     });
-    return out;
+    if (mode === "rows") return rows;
+
+    // Compare actual extents, including groups and rejection loops. Prefer intact ranks on ties.
+    let chosen;
+    best = -Infinity;
+    for (const positions of [layered(true), compact(), rows]) {
+      const candidate = { ...w, steps: steps.map(s => ({ ...s, position: positions[s.id] })) };
+      const { scale } = fitView(candidate, width, { height, minScale: 0, maxScale: Infinity });
+      if (scale > best) { best = scale; chosen = positions; }
+    }
+    return chosen;
   }
-  
+
   // freeSlot returns the leftmost position in a row that no positioned step overlaps.
   function freeSlot(w, row) {
     const y = TOP + row * ROW_H;
@@ -199,6 +229,14 @@ const WorkflowGraph = (() => {
   // that no arrow runs behind a tile. It ends 9 px before the tile, where the arrowhead touches it.
   function dependencyPath(w, from, s) {
     const route = L().edgeRoute(from.position, s.position, w.steps.filter((o) => o !== from && o !== s && o.position).map((o) => o.position), { w: TILE_W, h: TILE_H });
+    // Adjacent columns have a clear vertical channel even when a branch goes down.
+    const adjacent = Math.abs(s.position.x - from.position.x);
+    if (route.kind === "down" && adjacent >= TILE_W + 20 && adjacent <= COL_W + 20) {
+      const d = Math.sign(s.position.x - from.position.x);
+      const x = from.position.x + (d > 0 ? TILE_W : 0), y = from.position.y + TILE_H / 2;
+      const end = s.position.x + (d > 0 ? 0 : TILE_W), mid = (x + end) / 2, ty = s.position.y + TILE_H / 2;
+      return `M${x},${y} C${mid},${y} ${mid},${ty} ${end - d * 9},${ty}`;
+    }
     if (route.kind === "down") return edgePath(outPort(from), inPort(s), bowsLeft(w, from, s));
     const d = route.dir;
     const a = { x: from.position.x + (d > 0 ? TILE_W : 0), y: from.position.y + TILE_H / 2 };
@@ -238,11 +276,11 @@ const WorkflowGraph = (() => {
   }
 
   // inputPos places the input node one row above the first steps, centred over them.
-  function inputPos(w) {
+  function inputPos(w, grid = 1) {
     const roots = w.steps.filter((s) => !(s.depends_on || []).length);
     if (!roots.length) return null;
     const minX = Math.min(...roots.map((s) => s.position.x)), maxX = Math.max(...roots.map((s) => s.position.x + TILE_W));
-    return { x: Math.round((minX + maxX) / 2 - TILE_W / 2), y: Math.min(...roots.map((s) => s.position.y)) - ROW_H };
+    return { x: Math.round((minX + maxX - TILE_W) / (2 * grid)) * grid, y: Math.round((Math.min(...roots.map((s) => s.position.y)) - ROW_H) / grid) * grid };
   }
 
   // stepGroupBoxes gives the frame of each step group of w (a labelled part of the graph, see
@@ -284,8 +322,8 @@ const WorkflowGraph = (() => {
   // bounds is the box around everything the graph draws: its tiles, the input node (with input),
   // the lanes of arrows that skip rows, the back edges that run around the tiles, and the
   // frames of its step groups.
-  function bounds(w, input = true) {
-    const ip = input ? inputPos(w) : null;
+  function bounds(w, input = true, grid = 1) {
+    const ip = input ? inputPos(w, grid) : null;
     const boxes = [...w.steps.map((s) => ({ ...s.position, w: TILE_W, h: TILE_H })), ...(ip ? [{ ...ip, w: TILE_W, h: TILE_H }] : []), ...stepGroupBoxes(w)];
     for (const s of w.steps) for (const d of s.depends_on || []) {
       const f = stepIn(w, d);
@@ -300,8 +338,9 @@ const WorkflowGraph = (() => {
 
   // fitView centres the graph in a canvas of the given width, zoomed out to fit (down to
   // minScale); with a height it also fits the graph's height into it.
-  function fitView(w, width, { input = true, minScale = 0.5, maxScale = 1, height = 0, margin = GRAPH_MARGIN } = {}) {
-    const b = bounds(w, input);
+  function fitView(w, width, { input = true, minScale = 0.5, maxScale = 1, height = 0, grid = 1, margin = GRAPH_MARGIN } = {}) {
+    margin = Math.min(margin, width / 4, height ? height / 4 : Infinity);
+    const b = bounds(w, input, grid);
     const graphW = b.maxX - b.minX, graphH = b.maxY - b.minY;
     let scale = Math.min(maxScale, (width - 2 * margin) / graphW);
     if (height) scale = Math.min(scale, (height - 2 * margin) / graphH);
@@ -395,7 +434,7 @@ const WorkflowGraph = (() => {
       opts.onBackEdge?.(g, s);
     }
 
-    const ip = input ? inputPos(w) : null;
+    const ip = input ? inputPos(w, opts.grid) : null;
     if (ip) {
       for (const s of w.steps.filter((s) => !(s.depends_on || []).length && inputEdge(s))) {
         const fl = !flow ? null : flow.up.has(s.id) ? "lit" : "dim";

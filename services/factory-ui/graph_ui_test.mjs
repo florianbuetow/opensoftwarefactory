@@ -184,7 +184,9 @@ test("an arrow to a step more than a column aside turns along the gap, and the e
   const view = G.fitView(w, 900, { minScale: 0.25 });
   const b = G.bounds(w);
   assert.ok(b.maxX * view.scale + view.ox <= 900, "the right-most tile is in view");
-  assert.match(read("workflows.js"), /G\.fitView\(w, visible, \{ minScale: MIN_SCALE \}\)/);
+  const narrow = G.fitView(w, 300, { height: 180, minScale: 0 });
+  assert.ok(b.maxX * narrow.scale + narrow.ox <= 300);
+  assert.ok(b.maxY * narrow.scale + narrow.oy <= 180);
 });
 
 test("a run from before its workflow moved into a group still finds its graph under the group's name", () => {

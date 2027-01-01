@@ -793,6 +793,7 @@ const WorkflowLogic = (() => {
     if (state.edit) {
       if (!Array.isArray(state.edit.steps)) state.edit.steps = [];
       autoLayout(state.edit);
+      if (snapToGrid) snapSteps(state.edit);
     }
     state.baseline = state.edit ? L.fingerprint(state.edit) : "";
     refreshDirty();
@@ -1221,12 +1222,15 @@ const WorkflowLogic = (() => {
   const FLOW_KEY = "factory.canvas.flow";
   const readPref = (key, fallback) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === "1"; } catch { return fallback; } };
   const writePref = (key, on) => { try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* storage unavailable */ } };
-  let snapToGrid = readPref(SNAP_KEY, true);
+  let snapToGrid = readPref(SNAP_KEY, false);
   let highlightFlow = readPref(FLOW_KEY, true);
   const multiSelected = new Set();
 
   const LAYOUT_MODES = [
     { id: "original", label: "Original" },
+    { id: "adaptive", label: "Adaptive" },
+    { id: "horizontal", label: "Horizontal" },
+    { id: "rows", label: "Rows" },
     { id: "layered", label: "Layered" },
     { id: "compact", label: "Compact" },
     { id: "spacious", label: "Spacious" },
@@ -1248,11 +1252,34 @@ const WorkflowLogic = (() => {
   const layoutBar = h("div", { id: "wf-layout-bar", className: "canvas-layout-bar", hidden: true }, layoutButton, layoutMenuButton);
   $("canvas-scroll").append(layoutBar);
 
+  const grid = () => snapToGrid ? GRID_STEP : 1;
+  const snap = v => Math.round(v / grid()) * grid();
+  function snapSteps(w) {
+    for (const s of w.steps) s.position = { x: snap(s.position.x), y: snap(s.position.y) };
+  }
+
+  function toggleSnap() {
+    snapToGrid = !snapToGrid;
+    writePref(SNAP_KEY, snapToGrid);
+    if (snapToGrid) {
+      snapSteps(workflow());
+      resetLayoutOrigin(workflow());
+      savePositions();
+    }
+    renderCanvas();
+  }
+
   function fitGraphView() {
     const w = workflow();
-    if (!w) return;
+    if (!w || state.teamOpen || !w.steps.length) return;
+    if (w.steps.length > 1) applyLayoutMode(LAYOUT_MODES.findIndex(m => m.id === "adaptive"));
+    else fitCanvas(w);
+  }
+
+  function fitCanvas(w) {
     try { localStorage.removeItem(viewKey(w.name)); } catch { /* storage unavailable */ }
     resetView();
+    view.fitHeight = true;
     renderCanvas();
   }
 
@@ -1264,15 +1291,12 @@ const WorkflowLogic = (() => {
     }
     layoutCycle.index = ((index % LAYOUT_MODES.length) + LAYOUT_MODES.length) % LAYOUT_MODES.length;
     const mode = LAYOUT_MODES[layoutCycle.index];
-    const target = mode.id === "original" ? layoutCycle.original : (G.layoutGraph ? G.layoutGraph(w, mode.id) : null);
-    if (target) {
-      for (const s of w.steps) {
-        if (target[s.id]) s.position = { x: target[s.id].x, y: target[s.id].y };
-      }
-      autoLayout(w);
-    }
-    resetView();
-    renderCanvas();
+    const canvas = $("canvas-scroll");
+    const target = mode.id === "original" ? layoutCycle.original
+      : G.layoutGraph(w, mode.id, { width: canvas.clientWidth, height: canvas.clientHeight });
+    for (const s of w.steps) if (target[s.id]) s.position = { ...target[s.id] };
+    if (snapToGrid) snapSteps(w);
+    fitCanvas(w);
     renderLayoutButton();
     savePositions();
   }
@@ -1282,7 +1306,6 @@ const WorkflowLogic = (() => {
     if (!w) return;
     const steps = w.steps.filter((s) => multiSelected.has(s.id) && s.position);
     if (steps.length < 2) return;
-    const snap = (v) => (snapToGrid ? Math.round(v / GRID_STEP) * GRID_STEP : Math.round(v));
     if (mode === "left") {
       const x = snap(Math.min(...steps.map((s) => s.position.x)));
       for (const s of steps) s.position = { x, y: s.position.y };
@@ -1326,12 +1349,12 @@ const WorkflowLogic = (() => {
         `${layoutCycle.index === idx ? "✓ " : ""}${m.label}`,
         () => applyLayoutMode(idx),
         "",
-        m.id === "original" ? "Restores the saved/manual node arrangement" : `Applies ${m.label} crossing-minimized layout (saves in place)`,
+        m.id === "original" ? "Restores the saved/manual node arrangement" : `Applies ${m.label} layout (saves in place)`,
       ]),
       "-",
-      [`${snapToGrid ? "✓ " : ""}Snap to 20px grid`, () => { snapToGrid = !snapToGrid; writePref(SNAP_KEY, snapToGrid); }, "", "Snaps dragged nodes to the 20px canvas dot grid"],
+      [`${snapToGrid ? "✓ " : ""}Snap to 20px grid`, toggleSnap, "", "Snaps all steps to the grid now and keeps them aligned"],
       [`${highlightFlow ? "✓ " : ""}Highlight flow on selection`, () => { highlightFlow = !highlightFlow; writePref(FLOW_KEY, highlightFlow); renderCanvas(); }, "", "Dims unrelated steps and highlights upstream/downstream paths of the selected step"],
-      ["Fit graph to view", () => fitGraphView(), "", "Centers and zooms the canvas to fit the whole workflow (shortcut: 0)"],
+      ["Fit graph to view", () => fitGraphView(), "", "Rearranges and saves steps to fit the canvas (shortcut: 0)"],
     ];
     if (multiSelected.size > 1) {
       items.push("-", [`Align / Distribute (${multiSelected.size})`, null, "", "Aligns or evenly distributes the multi-selected steps (Cmd/Ctrl+click)", false, alignItems()]);
@@ -1666,7 +1689,7 @@ const WorkflowLogic = (() => {
   const view = { ox: 0, oy: 0, scale: 1, fitted: false, width: 0 };
   const MIN_SCALE = 0.25, MAX_SCALE = 3;
 
-  function resetView() { view.fitted = false; view.touched = false; }
+  function resetView() { view.fitHeight = false; view.fitted = false; view.touched = false; }
 
   // Views are remembered per workflow, in this session and across reloads.
   const viewKey = (name) => `factory.view.${name}`;
@@ -1684,22 +1707,30 @@ const WorkflowLogic = (() => {
 
   // placeGraph restores or fits the view the first time a workflow is drawn. The fit keeps the
   // lanes of arrows that skip rows and the back edges in view too (see WorkflowGraph.bounds).
-  function placeGraph(svg, w) {
-    const visible = svg.parentElement.clientWidth;
+  function placeGraph(w) {
+    const canvas = $("canvas-scroll");
+    const visible = canvas.clientWidth;
+    const height = view.fitHeight ? canvas.clientHeight : 0;
+    if (!view.touched && (visible !== view.width || height !== view.height)) view.fitted = false;
     view.width = visible;
-    if (view.fitted && !view.touched && visible !== view.fitWidth) view.fitted = false;
-    if (!view.fitted && visible && restoreView(w.name)) { view.fitted = true; view.touched = true; }
+    view.height = height;
+    if (!view.fitted && !view.fitHeight && visible && restoreView(w.name)) { view.fitted = true; view.touched = true; }
     if (!view.fitted && visible) {
-      // A graph wider than the canvas starts zoomed out until all of it fits: no tile is cut off.
-      const { ox, oy, scale } = G.fitView(w, visible, { minScale: MIN_SCALE });
-      Object.assign(view, { ox, oy, scale, fitted: true, fitWidth: visible });
+      const { ox, oy, scale } = G.fitView(w, visible, {
+        grid: grid(), height, minScale: view.fitHeight ? 0 : MIN_SCALE,
+      });
+      Object.assign(view, { ox, oy, scale, fitted: true });
     }
+    const spacing = GRID_STEP * view.scale;
+    canvas.style.backgroundSize = `${spacing}px ${spacing}px`;
+    canvas.style.backgroundPosition = `${view.ox - spacing / 2}px ${view.oy - spacing / 2}px`;
     return { ox: view.ox, oy: view.oy, scale: view.scale };
   }
 
   new ResizeObserver(() => {
-    const width = $("canvas-scroll").clientWidth;
-    if (!width || width === view.width || !workflow()) return;
+    const { clientWidth, clientHeight } = $("canvas-scroll");
+    if (!clientWidth || !workflow()) return;
+    if (clientWidth === view.width && (!view.fitHeight || clientHeight === view.height)) return;
     renderCanvas();
   }).observe($("canvas-scroll"));
 
@@ -1709,7 +1740,7 @@ const WorkflowLogic = (() => {
     ev.preventDefault();
     const r = $("canvas").getBoundingClientRect();
     const cx = ev.clientX - r.left, cy = ev.clientY - r.top;
-    const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * Math.exp(-ev.deltaY * 0.0015)));
+    const next = Math.min(MAX_SCALE, Math.max(Math.min(MIN_SCALE, view.scale), view.scale * Math.exp(-ev.deltaY * 0.0015)));
     const k = next / view.scale;
     view.ox = cx - (cx - view.ox) * k;
     view.oy = cy - (cy - view.oy) * k;
@@ -1736,7 +1767,7 @@ const WorkflowLogic = (() => {
     // The input node points at the steps of the stored version that start the run.
     const savedIds = new Set((state.baseline ? JSON.parse(state.baseline).steps : []).map((s) => s.id));
     G.drawGraph(svg, w, {
-      view: placeGraph(svg, w), subtitle, missing: missingRef, selected: state.selected,
+      view: placeGraph(w), grid: grid(), subtitle, missing: missingRef, selected: state.selected,
       multiSelected: multiSelected.size > 1 ? multiSelected : null,
       highlightFlow: highlightFlow && multiSelected.size <= 1, input: true,
       inputEdge: (s) => savedIds.has(s.id),
@@ -3035,13 +3066,10 @@ const WorkflowLogic = (() => {
     if (drag.kind === "group") { moveGroupFrame(p); return; }
     if (drag.kind === "move") {
       const rawX = p.x - drag.dx, rawY = p.y - drag.dy;
-      const next = snapToGrid
-        ? { x: Math.round(rawX / GRID_STEP) * GRID_STEP, y: Math.round(rawY / GRID_STEP) * GRID_STEP }
-        : { x: Math.round(rawX), y: Math.round(rawY) };
       if (!drag.moved && Math.hypot(rawX - drag.startX, rawY - drag.startY) < 3) return;
-      const shiftX = next.x - drag.startX, shiftY = next.y - drag.startY;
+      const shiftX = rawX - drag.startX, shiftY = rawY - drag.startY;
       for (const item of drag.moving || [{ step: drag.step, ox: drag.startX, oy: drag.startY }]) {
-        item.step.position = { x: item.ox + shiftX, y: item.oy + shiftY };
+        item.step.position = { x: snap(item.ox + shiftX), y: snap(item.oy + shiftY) };
       }
       drag.moved = true;
       view.touched = true;
@@ -3207,7 +3235,7 @@ const WorkflowLogic = (() => {
           ["Add stop dev pod", () => addStep("devpod-stop"), "", "Adds a node that deletes the dev pod"],
         ]],
         ["Add group…", () => startGroupDraw(-1), "", w.steps.length ? "Marks a part of the workflow: the next drag on the canvas draws a frame, and the nodes inside it become the group" : "Needs a node", !w.steps.length],
-        ["Auto-arrange", autoArrange, "", "Discards the saved positions and lays the steps out top to bottom"],
+        ["Auto-arrange", autoArrange, "", "Arranges steps to fit the canvas"],
         "-",
       );
     }
@@ -3300,7 +3328,8 @@ const WorkflowLogic = (() => {
     const word = STEP_WORD[service] || service;
     let n = 1; // the lowest free number, so the first new step is Step 1 whatever the others are called
     while (w.steps.some((s) => sameName(s.id, `${word}-${n}`))) n++;
-    const added = { id: `${word}-${n}`, service, position: freeSlot(w, 0) };
+    const pos = freeSlot(w, 0);
+    const added = { id: `${word}-${n}`, service, position: { x: snap(pos.x), y: snap(pos.y) } };
     if (["agent", "interactive", "team"].includes(service) && state.agentRefs[0]) added.agent = state.agentRefs[0];
     if (service === "devpod") podDefaults(added);
     w.steps.push(added);
@@ -3310,20 +3339,7 @@ const WorkflowLogic = (() => {
   }
 
   function autoArrange() {
-    withUndo("Arranged", () => {
-      const w = workflow();
-      const laid = G.layoutGraph ? G.layoutGraph(w, "layered") : null;
-      if (laid) {
-        for (const s of w.steps) if (laid[s.id]) s.position = { x: laid[s.id].x, y: laid[s.id].y };
-      } else {
-        for (const s of w.steps) delete s.position;
-        autoLayout(w);
-      }
-      try { localStorage.removeItem(viewKey(w.name)); } catch { /* storage unavailable */ }
-      resetView();
-      render();
-      savePositions();
-    });
+    withUndo("Arranged", fitGraphView);
   }
 
   // newWorkflow asks for a group and a name, then starts a draft: it is on the page only, and its

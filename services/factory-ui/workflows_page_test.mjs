@@ -48,6 +48,7 @@ class FakeNode {
   getBoundingClientRect() { return { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }; }
   get parentElement() { return this.parentNode || (this.auto ||= new FakeNode("div")); }
   get clientWidth() { return 800; }
+  get clientHeight() { return 600; }
   get offsetWidth() { return 100; }
   get options() { return this.children; }
   get isConnected() { return true; }
@@ -1556,14 +1557,13 @@ test("canvas layout toggle cycles through layouts in place and returns to origin
   assert.equal(btn.textContent, "Layout: Original");
   const origSteps = structuredClone(ui.server.store.demo.find((d) => d.version === 3).steps.map((s) => s.position));
 
-  // Cycle: Original -> Layered -> Compact -> Spacious -> Original
   const labels = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 7; i++) {
     btn.onclick();
     await new Promise((r) => setTimeout(r, 0));
     labels.push(btn.textContent);
   }
-  assert.deepEqual(labels, ["Layout: Layered", "Layout: Compact", "Layout: Spacious", "Layout: Original"]);
+  assert.deepEqual(labels, ["Layout: Adaptive", "Layout: Horizontal", "Layout: Rows", "Layout: Layered", "Layout: Compact", "Layout: Spacious", "Layout: Original"]);
   const afterSteps = JSON.parse(JSON.stringify(ui.server.store.demo.find((d) => d.version === 3).steps.map((s) => s.position)));
   assert.deepEqual(afterSteps, origSteps, "full cycle returns to original positions");
   assert.equal(ui.server.store.demo.length, 3, "layout cycling never creates a new workflow version");
@@ -1627,6 +1627,73 @@ test("layout tools menu exposes presets, grid snap, flow highlight, fit view, an
   assert.equal(stored.find((s) => s.id === "b").position.x, 40, "Align left moves b to match a's x");
   assert.equal(ui.save().hidden, true, "alignment saves in place without marking dirty");
   assert.equal(ui.server.store.branch.length, 1, "alignment does not create a new workflow version");
+});
+
+const chainSteps = (count) => Array.from({ length: count }, (_, i) => ({
+  id: "s" + i, service: "agent", agent: "demo/coder@v1",
+  depends_on: i ? ["s" + (i - 1)] : [], position: { x: 7, y: i * 136 },
+}));
+
+test("horizontal stacks siblings and rows fold a chain to match the viewport", () => {
+  const G = vm.runInContext("WorkflowGraph", page().context);
+  const fork = chainSteps(4);
+  fork[2].depends_on = ["s0"];
+  fork[3].depends_on = ["s1", "s2"];
+  const h = G.layoutGraph({ steps: fork.reverse() }, "horizontal");
+  assert.ok(h.s0.x < h.s1.x && h.s1.x === h.s2.x && h.s2.x < h.s3.x);
+  assert.ok(Math.abs(h.s1.y - h.s2.y) >= 64);
+  const steps = chainSteps(12);
+  for (const mode of ["rows", "adaptive"]) {
+    const wide = G.layoutGraph({ steps }, mode, { width: 1400, height: 550 });
+    const tall = G.layoutGraph({ steps }, mode, { width: 480, height: 1000 });
+    const columns = positions => new Set(Object.values(positions).map(p => p.x)).size;
+    assert.ok(columns(wide) > columns(tall));
+    assert.ok(columns(wide) < steps.length);
+    for (let i = 1; i < steps.length; i++) {
+      const a = wide["s" + (i - 1)], b = wide["s" + i];
+      assert.ok(a.y === b.y ? Math.abs(a.x - b.x) === 268 : a.x === b.x && b.y > a.y);
+    }
+  }
+});
+
+test("Snap moves every step immediately and Fit reflows the column on the same grid", async () => {
+  const ui = page();
+  ui.server.store.chain = [{ ...ui.server.store.demo[0], name: "chain", version: 1, steps: chainSteps(12) }];
+  await ui.open("/chain");
+  const canvas = ui.byId("canvas-scroll");
+  const choose = async label => {
+    find(canvas, n => n.id === "wf-layout-menu").onclick({ stopPropagation() {} });
+    ui.menus.at(-1).find(item => item[0] === label)[1]();
+    await settle();
+  };
+  const positions = () => ui.server.store.chain[0].steps.map(s => s.position);
+  const onGrid = () => positions().every(p => p.x % 20 === 0 && p.y % 20 === 0);
+  await choose("Snap to 20px grid");
+  assert.ok(onGrid());
+  await fire(canvas, "wheel", { clientX: 120, clientY: 100, deltaY: 500 });
+  assert.ok(parseFloat(canvas.style.backgroundSize) < 20);
+  await choose("Fit graph to view");
+  assert.ok(new Set(positions().map(p => p.x)).size > 1);
+  assert.ok(onGrid());
+  assert.equal(find(canvas, n => n.id === "wf-layout-toggle").textContent, "Layout: Adaptive");
+  const svg = ui.byId("canvas");
+  const input = find(svg, n => n.attrs.class === "tile input-tile");
+  assert.match(input.attrs.transform, /^translate\(-?\d*0,-?\d*0\)$/);
+  const graph = find(svg, n => n.attrs.class === "graph");
+  const [ox, oy, scale] = graph.attrs.transform.match(/-?[\d.]+/g).map(Number);
+  const [left, top] = canvas.style.backgroundPosition.split(" ").map(parseFloat);
+  assert.equal(left, ox - 10 * scale);
+  assert.equal(top, oy - 10 * scale);
+  for (const { x, y } of positions()) {
+    assert.ok(ox + x * scale >= 0 && ox + (x + 220) * scale <= 800);
+    assert.ok(oy + y * scale >= 0 && oy + (y + 64) * scale <= 600);
+  }
+  await choose("Horizontal");
+  assert.ok(onGrid());
+  await choose("Original");
+  assert.ok(onGrid());
+  assert.equal(new Set(positions().map(p => p.x)).size, 1);
+  assert.equal(ui.save().hidden, true);
 });
 
 test("WorkflowGraph.layoutGraph minimizes crossings and keeps gate rejection loop on the right", () => {
