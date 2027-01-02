@@ -25,7 +25,7 @@ const NodesQuery = "nodes"
 // artifact's object ID, and which run of that step produced it, starting at 1.
 //
 // Kind is set only on the items a rejection adds to the inputs of the step it goes back to:
-// KindRejection for the gate's decision record, KindPrevious for the step's own earlier
+// KindRejection for a gate decision or failed command output, KindPrevious for the step's earlier
 // output, and KindReviewed for a document the person was shown at the gate.
 type Item struct {
 	Source   string `json:"source"`

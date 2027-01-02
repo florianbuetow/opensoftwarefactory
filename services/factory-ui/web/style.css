@@ -416,6 +416,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 #canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } /* Shift+F10 opens its menu: Run, Add step, … */
 .canvas-message { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: center; pointer-events: none; }
 .canvas-message > * { pointer-events: auto; }
+.canvas-numbers { position: absolute; top: 12px; left: 12px; z-index: 4; font-size: .75rem; font-weight: 500; box-shadow: 0 1px 2px var(--shadow); }
+.node-number { pointer-events: none; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .canvas-layout-bar { position: absolute; top: 12px; right: 12px; z-index: 4; display: inline-flex; align-items: center; }
 .canvas-layout-bar[hidden] { display: none; }
 .canvas-layout-toggle { font-size: .75rem; font-weight: 500; border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: 0 1px 2px var(--shadow); }
@@ -452,6 +454,8 @@ g[data-flow="lit"] .back-edge { stroke-width: 2; }
 .tile .name { fill: var(--text); font-size: 14px; font-weight: 600; }
 .tile .sub { fill: var(--muted); font-size: 12px; }
 .tile .type-icon { color: var(--muted); }
+.agent-stats { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.agent-stats text[text-anchor="end"] { fill: var(--text); font-weight: 600; }
 /* The outline and icon name the kind of step; only a step that waits for a person colours its icon. */
 .tile.kind-gate .type-icon, .tile.kind-interactive .type-icon { color: var(--sage-lime-fg); }
 .tile .name, .tile .sub { pointer-events: none; }
@@ -1133,6 +1137,36 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 /* Workflows: every kind of step has its own outline; a team is a stack of tiles. */
 .tile .stack { fill: var(--node-fill); stroke: var(--card-stroke); stroke-width: 1; pointer-events: none; }
 .tile.selected .stack { stroke: var(--accent); }
+.inline-team .port, .team-activity .port { display: none; }
+.inline-team .tile, .inline-team .tile .body { cursor: pointer; }
+.inline-channel { stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 8 6; }
+.inline-channel[data-incoming] { stroke: var(--running); stroke-width: 2.5; animation: incoming-flow .55s linear infinite; animation-delay: var(--run-phase, 0s); }
+.canvas-teams { margin-right: 8px; }
+.canvas-teams[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-tint); }
+/* A team expands inside its graph. The compact run graph makes room for the member canvas. */
+.expanded-team {
+  container-type: inline-size; position: absolute; z-index: 5; inset: 12px; margin: auto; max-width: 900px; max-height: 640px;
+  padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow: auto;
+  border: 1px solid var(--card-stroke); border-radius: 16px; box-shadow: 0 4px 16px var(--shadow);
+  background-color: color-mix(in srgb, var(--panel) 90%, white);
+  background-image: radial-gradient(circle, var(--stage-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.expanded-team > .row { flex-wrap: wrap; }
+.expanded-team .muted { margin-right: auto; font-size: .8125rem; }
+.expanded-team .team-activity { width: 100%; min-height: 170px; flex: 1; cursor: default; }
+.expanded-team .tile, .expanded-team .tile .body { cursor: default; }
+@container (max-width: 540px) {
+  .team-activity .tile .name { font-size: 20px; }
+  .team-activity .tile .sub { font-size: 17px; }
+}
+.run-graph-wrap:has(> .expanded-team) { min-height: 340px; }
+.run-graph-wrap:has(> .expanded-team) > .run-graph, .canvas-scroll:has(> .expanded-team) > #canvas { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .expanded-team:not(.restored) { animation: expand-team .2s ease-out; }
+  @keyframes expand-team { from { transform: scale(.8); opacity: .3; } }
+}
+
 /* A team opened on the canvas: its members and channels in place of the graph. */
 .team-canvas {
   position: absolute; inset: 0; overflow: auto; padding: 24px;
@@ -1399,9 +1433,22 @@ mark.search-hit.current { background: var(--accent); color: var(--accent-fg); }
 .run-graph-wrap.pannable { position: relative; overflow: hidden; }
 .run-detail-graph { cursor: grab; touch-action: none; }
 .run-detail-graph.panning, .run-detail-graph.panning .tile { cursor: grabbing; }
+.run-graph-wrap .canvas-layout-bar { top: 8px; right: 8px; }
+.run-graph-wrap:has(.graph-enlarge) .canvas-layout-bar { right: 48px; }
+.run-graph-wrap:has(.expanded-team) .canvas-layout-bar { display: none; }
 .run-graph-wrap .graph-enlarge { position: absolute; top: 8px; right: 8px; background: var(--panel); border: 1px solid var(--line); }
 .run-detail-graph .tile.active .body { stroke: var(--failed); stroke-width: 3; }
-.run-detail-graph .tile.active { filter: drop-shadow(0 0 5px var(--failed)); }
+.run-detail-graph .tile.active { filter: none; }
+/* Move one dash and gap toward the arrowhead per iteration. */
+.run-detail-graph .edge[data-incoming] { animation: incoming-flow .55s linear infinite; }
+.run-detail-graph .back-edge[data-incoming] { animation: incoming-flow .4s linear infinite; --dash-period: 10px; }
+.run-detail-graph .tile.active .body { animation: active-outline 5s ease-in-out infinite; }
+.run-detail-graph .tile.active .body, .run-detail-graph path:is(.edge, .back-edge)[data-incoming] { animation-delay: var(--run-phase, 0s); }
+@keyframes active-outline {
+  0%, 100% { stroke-opacity: 1; stroke-width: 5px; filter: drop-shadow(0 0 9px var(--failed)); }
+  50% { stroke-opacity: .6; stroke-width: 2px; filter: drop-shadow(0 0 0 transparent); }
+}
+@keyframes incoming-flow { to { stroke-dashoffset: calc(-1 * var(--dash-period, 14px)); } }
 .dialog-backdrop.graph-backdrop { align-items: stretch; padding: 24px; }
 .dialog.graph-dialog { height: 100%; max-height: none; }
 .graph-dialog .dialog-body { flex: 1; overflow: hidden; }
@@ -1412,6 +1459,7 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px soli
 .shortcut-table td:first-child { width: 120px; }
 /* The full text of what is cut off in the row that has keyboard focus. */
 .focus-tip { position: fixed; z-index: 30; max-width: min(560px, calc(100vw - 16px)); padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); font-size: .8125rem; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none; }
+.graph-dialog .focus-tip { white-space: pre-line; }
 .focus-tip > div + div { margin-top: 4px; }
 /* Connect to…: one checkbox per step, 40 px rows; a step that cannot receive the output says why. */
 .connect-options { display: flex; flex-direction: column; max-height: 50vh; overflow: auto; }
@@ -1519,6 +1567,7 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px soli
 .step-output-group { display: inline-flex; gap: 10px; align-items: center; }
 
 @media (prefers-reduced-motion: reduce) {
+  .canvas-scroll :is(.team-activity, .inline-team) :is(.tile.active .body, [data-incoming], .state-dot) { animation: none; }
   .chip-running .dot, .tile.state-running .state-dot, .ctx-menu, .dialog, .panel-reveal { animation: none; }
   .caret .icon, .template-toggle .icon, .product:hover .logo-leaf, .json-summary::before { transition: none; }
 }

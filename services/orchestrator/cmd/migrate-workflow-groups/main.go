@@ -5,9 +5,9 @@
 //	go run ./cmd/migrate-workflow-groups -config workflows.yaml -service-config service.yaml
 //	go run ./cmd/migrate-workflow-groups -config workflows.yaml -service-config service.yaml -blob-url URL
 //
-// ECC-* goes to ecc/, ex01-* to ex09-* to examples/, EGM-* to egm/, and every other name
-// without a group to default/. References to renamed workflows are rewritten. A version that
-// is already stored is left alone and reported, so running the command again is safe.
+// Ungrouped workflows move to default/. Existing groups are preserved. References to
+// renamed workflows are rewritten. Stored versions are left alone and reported, so
+// running the command again is safe.
 package main
 
 import (
@@ -21,29 +21,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
 import "opensoftwarefactory/orchestrator/pipeline"
-
-var example = regexp.MustCompile(`^ex0[1-9]-`)
-
-// groupFor is the group a workflow without one moves to.
-func groupFor(name string) string {
-	switch {
-	case strings.HasPrefix(name, "ECC-"):
-		return "ecc"
-	case strings.HasPrefix(name, "EGM-"):
-		return "egm"
-	case example.MatchString(name):
-		return "examples"
-	default:
-		return "default"
-	}
-}
 
 func main() {
 	if err := run(); err != nil {
@@ -112,7 +95,7 @@ func migrateWithLimits(data []byte, limits *pipeline.OperationalLimits) ([]pipel
 	renamed := map[string]string{}
 	for _, w := range c.Workflows {
 		if !strings.Contains(w.Name, "/") {
-			renamed[w.Name] = groupFor(w.Name) + "/" + w.Name
+			renamed[w.Name] = "default/" + w.Name
 		}
 	}
 	rename := func(ref string) string {

@@ -8,7 +8,7 @@ import (
 )
 
 // workflowRefPattern matches a workflow reference: a workflow name, or a name pinned to a
-// version such as team-build@v2 or ecc/ECC-plan@v1.
+// version such as team-build@v2 or test/Sample-A@v1.
 var workflowRefPattern = regexp.MustCompile(`^` + workflowNameExpr + `(@v[1-9][0-9]*)?$`)
 
 // ParseWorkflowRef splits a workflow reference into name and version: "team-build@v2" is

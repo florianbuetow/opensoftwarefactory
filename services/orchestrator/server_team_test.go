@@ -2,9 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	enumspb "go.temporal.io/api/enums/v1"
+	querypb "go.temporal.io/api/query/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/client"
 )
 
 import "opensoftwarefactory/orchestrator/pipeline"
@@ -15,9 +22,9 @@ func TestTeamsListsRunningTeamSteps(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `"teams":[]`) {
 		t.Fatalf("empty teams %d %s", code, body)
 	}
-	runner.teams = []RunningTeam{{WorkflowID: "t/build", TraceID: "t", Workflow: "team-build", PendingTeam: pipeline.PendingTeam{Step: "team", Team: "teams/t/build/team"}}}
+	runner.teams = []RunningTeam{{WorkflowID: "t/build", TraceID: "t", Workflow: "team-build", PendingTeam: pipeline.PendingTeam{Step: "team", Team: "teams/t/build/team", WorkflowVersion: 3}, ActiveMembers: []string{"coder", "lead"}}}
 	code, body = call(t, http.MethodGet, srv.URL+"/api/teams", "")
-	want := `{"workflow_id":"t/build","trace_id":"t","workflow":"team-build","step":"team","team":"teams/t/build/team"}`
+	want := `{"workflow_id":"t/build","trace_id":"t","workflow":"team-build","active_members":["coder","lead"],"step":"team","team":"teams/t/build/team","workflow_version":3}`
 	if code != http.StatusOK || !strings.Contains(body, want) {
 		t.Fatalf("teams %d %s", code, body)
 	}
@@ -76,5 +83,35 @@ func TestLoadRefusesUnversionedWorkflowsThatReachEachOther(t *testing.T) {
 `), new(testOperationalLimits()))
 	if err == nil || !strings.Contains(err.Error(), "a@v1 -> b@v1 -> a@v1") {
 		t.Fatalf("error %v", err)
+	}
+}
+
+type teamQueryClient struct {
+	client.Client
+	answer *client.QueryWorkflowWithOptionsResponse
+	err    error
+}
+
+func (c teamQueryClient) QueryWorkflowWithOptions(_ context.Context, q *client.QueryWorkflowWithOptionsRequest) (*client.QueryWorkflowWithOptionsResponse, error) {
+	if q.WorkflowID != "trace/nested/build.pass-2" || q.QueryType != pipeline.ActiveMembersQuery || q.QueryRejectCondition != enumspb.QUERY_REJECT_CONDITION_NOT_OPEN {
+		return nil, errors.New("unexpected team query")
+	}
+	return c.answer, c.err
+}
+
+func TestActiveTeamMembersIgnoresOnlyMissingAndClosedChildren(t *testing.T) {
+	unavailable := errors.New("team worker unavailable")
+	for _, tc := range []struct {
+		query teamQueryClient
+		want  error
+	}{
+		{teamQueryClient{err: serviceerror.NewNotFound("starting")}, nil},
+		{teamQueryClient{answer: &client.QueryWorkflowWithOptionsResponse{QueryRejected: &querypb.QueryRejected{Status: enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED}}}, nil},
+		{teamQueryClient{err: unavailable}, unavailable},
+	} {
+		names, err := (temporalRunner{c: tc.query}).activeTeamMembers(context.Background(), "trace/nested/build.pass-2")
+		if !errors.Is(err, tc.want) || len(names) != 0 {
+			t.Fatalf("members %v, error %v, want no members and %v", names, err, tc.want)
+		}
 	}
 }

@@ -1,10 +1,10 @@
 "use strict";
 // Workflows page: a tree of groups and their workflows, the canvas with the selected workflow's
 // graph, and the inspector for the selected step (or the workflow when no step is selected).
-// Names are paths, as on Agents and Policies: "ecc/ECC-plan" is the workflow ECC-plan in the
-// group ecc. Edits stay on the page until Save stores them as the next version of the workflow;
+// Names are paths, as on Agents and Policies: "api/API-plan" is the workflow API-plan in the
+// group api. Edits stay on the page until Save stores them as the next version of the workflow;
 // stored versions never change. Hash: #workflows/<workflow>/<step>, the workflow encoded as one
-// part (ecc%2FECC-plan), followed by ?version=<n> when the version shown is not the newest and by
+// part (api%2FAPI-plan), followed by ?version=<n> when the version shown is not the newest and by
 // path=<root>,<nested> when the workflow was opened through workflow nodes. Workflow references
 // pin a version (see workflowref.js).
 
@@ -16,7 +16,7 @@ const WorkflowLogic = (() => {
   const ONE_WAY = "one-way"; // third entry of a channel: only its first member sends
 
   // memberName: the last path segment of an agent or workflow name without its version
-  // (demo/lead@v1 -> lead, ecc/ECC-plan@v1 -> ECC-plan), as the orchestrator names members.
+  // (demo/lead@v1 -> lead, api/API-plan@v1 -> API-plan), as the orchestrator names members.
   const memberName = (ref) => String(ref || "").split("@")[0].split("/").filter(Boolean).pop() || "";
 
   // teamMembers lists a team step's members: the lead first, then the agents, the workflows, and human.
@@ -292,10 +292,11 @@ const WorkflowLogic = (() => {
     return draft || dirty ? "Needs the workflow saved first: a run uses a saved version" : "";
   }
 
-  // ---- Rejections that go back (a gate's on_reject) ----
+  // ---- Gate rejections and command failures (on_reject) ----
   // A gate can send a rejection back to an earlier step: an agent, interactive, team or
   // workflow step it depends on, directly or through other steps. That step runs again with
   // the reason, and so do the steps between it and the gate.
+  const supportsBackEdge = (s) => s.service === "gate" || s.service === "command";
   const REJECT_KINDS = ["agent", "interactive", "team", "workflow"];
   const KIND_WORD = { gate: "gate", route: "router", merge: "merge", batch: "batch", devpod: "dev pod", "devpod-stop": "stop dev pod", command: "command" };
   const stepsById = (w) => new Map((w?.steps || []).map((s) => [s.id, s]));
@@ -329,11 +330,68 @@ const WorkflowLogic = (() => {
     return set;
   }
 
-  // rejectRefusal says why a gate cannot send its rejections back to a step, in one sentence,
+  // Input is at depth zero. Visit a step only after every forward dependency has
+  // a depth, so the longest path wins at joins. Rejection edges never enter the queue.
+  function nodeAnnotations(steps) {
+    const w = { steps };
+    const result = new Map(steps.map(s => [s.id, { depth: null, cycles: [] }]));
+    const children = new Map(steps.map(s => [s.id, []]));
+    const pending = new Map(), queue = [];
+    for (const s of steps) {
+      const deps = s.depends_on || [];
+      pending.set(s.id, deps.length);
+      if (!deps.length) queue.push(s);
+      for (const id of deps) children.get(id)?.push(s);
+    }
+    for (const s of queue) {
+      const deps = s.depends_on || [];
+      result.get(s.id).depth = 1 + deps.reduce((max, id) => Math.max(max, result.get(id).depth), 0);
+      for (const child of children.get(s.id)) {
+        const left = pending.get(child.id) - 1;
+        pending.set(child.id, left);
+        if (!left) queue.push(child);
+      }
+    }
+
+    // Only the intersection of the target's descendants and the source's ancestors
+    // runs again. Keep each loop's index where several loops overlap.
+    let cycle = 0;
+    for (const s of steps) {
+      if (!supportsBackEdge(s) || !s.on_reject) continue;
+      const after = dependents(w, s.on_reject);
+      if (!after.has(s.id)) continue;
+      for (const id of [s.id, ...ancestors(w, s.id)]) {
+        if (after.has(id)) result.get(id).cycles.push(cycle);
+      }
+      cycle++;
+    }
+    // A malformed forward cycle also blocks downstream steps. Only mutually
+    // reachable steps (or a self-loop) belong to the cycle itself.
+    for (const s of steps) {
+      const node = result.get(s.id);
+      if (node.depth !== null || node.cycles.length) continue;
+      const after = dependents(w, s.id);
+      const peers = ancestors(w, s.id).filter(id => after.has(id));
+      if (!peers.length && !s.depends_on?.includes(s.id)) continue;
+      for (const id of [s.id, ...peers]) result.get(id).cycles.push(cycle);
+      cycle++;
+    }
+    return result;
+  }
+
+  // rejectRefusal says why a step cannot send feedback back to a target, in one sentence,
   // or "" when it can. It follows what the orchestrator refuses on Save. name turns a step ID
   // into what the page shows.
   function rejectRefusal(w, gate, targetId, name = (id) => id) {
     const byId = stepsById(w), target = byId.get(targetId);
+    if (gate.service === "command") {
+      if (gate.allow_failure) return "Turn off Allow failure before sending command output back";
+      if (target?.service !== "agent" || !gate.depends_on?.includes(targetId))
+        return "A command can send failures back only to an agent it depends on directly";
+      if (w.steps.some(s => s.id !== gate.id && s.depends_on?.includes(targetId)))
+        return `${name(targetId)} has other dependents and cannot run again after a command failure`;
+      return "";
+    }
     if (!target || targetId === gate.id) return "A rejection goes back to an earlier step";
     if (!REJECT_KINDS.includes(target.service)) return `A rejection cannot go back to ${name(targetId)}, a ${KIND_WORD[target.service] || "service"} step`;
     const before = new Set(ancestors(w, gate.id));
@@ -351,63 +409,84 @@ const WorkflowLogic = (() => {
     return "";
   }
 
-  // rejectTargets: the steps a gate's rejections can go back to, nearest first.
+  // Commands can only return to a direct input. Gates also allow earlier ancestors.
   function rejectTargets(w, gate) {
-    return ancestors(w, gate.id).filter((id) => !rejectRefusal(w, gate, id));
+    const candidates = gate.service === "command" ? gate.depends_on || [] : ancestors(w, gate.id);
+    return candidates.filter((id) => !rejectRefusal(w, gate, id));
   }
 
-  // backEdgeTip says what goes back along a gate's back edge.
+  // backEdgeTip says what goes back along a back edge.
   function backEdgeTip(gate, target, name = (id) => id) {
+    if (gate.service === "command") return `When ${name(gate.id)} exits with a nonzero code, its output goes back to ${name(gate.on_reject)} and both steps run again`;
     const what = target?.service === "team"
       ? `goes to the lead of ${name(gate.on_reject)} as a message with the reason, and the team works on`
       : `goes back to ${name(gate.on_reject)} with the reason, its previous result and the reviewed documents, and it runs again with the steps after it`;
     return `A rejection at ${name(gate.id)} ${what}; a click removes it`;
   }
 
-  // backEdgeRoute decides how a gate's back edge runs to its target (both by their top-left
-  // corners; others are the other tiles, size a tile's { w, h }). It leaves the Rejected port
-  // on the gate's right edge and enters a side of the target at the same height, along
-  // straight lines that keep clear of every tile: beside the tiles in the free channel
-  // between two columns and, when a tile stands in the way, through the gap above or below a
-  // row. pad is how far the target's outline reaches past its box on the right (a team's
-  // stack). Returns the corner points, the path, and whether it is clear of every tile.
-  const REJECT_PORT_Y = 20, BACK_LANE = 28, BACK_GAP = 36, BACK_CLEAR = 6, BACK_TIP = 9;
-  function backEdgeRoute(gate, target, others, size, pad = 0) {
-    const { w, h } = size;
-    const tiles = (others || []).filter(Boolean);
-    const start = { x: gate.x + w, y: gate.y + REJECT_PORT_Y };
-    const endY = target.y + REJECT_PORT_Y;
-    const right = target.x + w + pad;
-    const near = (a, b, box) => Math.min(a.x, b.x) < box.x + w + BACK_CLEAR && Math.max(a.x, b.x) > box.x - BACK_CLEAR
-      && Math.min(a.y, b.y) < box.y + h + BACK_CLEAR && Math.max(a.y, b.y) > box.y - BACK_CLEAR;
-    // The first line leaves the gate and the last one enters the target; every other line keeps clear of both.
-    const clear = (points) => points.every((p, i) => i === 0 || ![...tiles, ...(i > 1 ? [gate] : []), ...(i < points.length - 1 ? [target] : [])].some((box) => near(points[i - 1], p, box)));
-    const length = (points) => points.reduce((sum, p, i) => (i ? sum + Math.abs(p.x - points[i - 1].x) + Math.abs(p.y - points[i - 1].y) : 0), 0);
-    // end is where the edge meets the target: its right side from a lane right of it, its left side from one left of it.
-    const end = (lane) => (lane > right ? { x: right, y: endY, dir: -1 } : lane < target.x ? { x: target.x, y: endY, dir: 1 } : null);
-    const own = gate.x + w + BACK_LANE; // the channel right of the gate
-    const candidates = [];
-    for (const lane of new Set([own, right + BACK_LANE])) {
-      const to = end(lane);
-      if (to && lane >= start.x + BACK_LANE / 2) candidates.push([start, { x: lane, y: start.y }, { x: lane, y: endY }, to]);
+  // Every side connection leaves the right edge and enters the left, even on a
+  // reversed row. Rejections have their own port above the normal output.
+  const REJECT_PORT_Y = 20;
+  function backEdgeRoute(gate, target, others, size) {
+    return sideRoute(gate, target, others, size, REJECT_PORT_Y);
+  }
+
+  function sideRoute(source, target, others, { w, h }, portY) {
+    const start = { x: source.x + (source.w ?? w), y: source.y + portY };
+    const end = { x: target.x - 9, y: target.y + portY }; // leave room for the arrowhead
+    const tiles = [source, target, ...others];
+    const near = (a, b, box) => Math.min(a.x, b.x) < box.x + (box.w ?? w) + 6 && Math.max(a.x, b.x) > box.x - 6
+      && Math.min(a.y, b.y) < box.y + (box.h ?? h) + 6 && Math.max(a.y, b.y) > box.y - 6;
+    const clear = points => points.every((p, i) => !i || !tiles.some(box =>
+      !(i === 1 && box === source) && !(i === points.length - 1 && box === target) && near(points[i - 1], p, box)));
+    let corners;
+    // A dependency skipping an expanded team runs beside the team, clear of the
+    // left-hand return lane used by a rejection. Leave and enter vertically.
+    if (portY === h / 2 && others.some(p => p.w && p.y > source.y && p.y + p.h < target.y)) {
+      const out = { x: source.x + (source.w ?? w) / 2, y: source.y + (source.h ?? h) };
+      const into = { x: target.x + (target.w ?? w) / 2, y: target.y - 14 };
+      const right = Math.max(...tiles.map(p => p.x + (p.w ?? w))) + 24;
+      const bottom = out.y + 12, top = target.y - 24;
+      const detour = [out, { x: out.x, y: bottom }, { x: right, y: bottom }, { x: right, y: top }, { x: into.x, y: top }, into];
+      if (clear(detour)) corners = detour;
     }
-    for (const lane of [right + BACK_LANE, target.x - BACK_LANE]) {
-      const to = end(lane);
-      if (!to || lane === own) continue;
-      for (const box of [gate, target, ...tiles]) for (const y of [box.y - BACK_GAP, box.y + h + BACK_GAP]) {
-        candidates.push([start, { x: own, y: start.y }, { x: own, y }, { x: lane, y }, { x: lane, y: endY }, to]);
+    // On a reversed row, snake between neighbours rather than running every
+    // reverse arrow along the same lane above the entire row.
+    const gapX = source.x - target.x - w;
+    if (!source.w && !target.w && portY === h / 2 && gapX >= 12 && gapX <= 100 && Math.abs(source.y - target.y) < h) {
+      const x = source.x - gapX / 2;
+      const out = { x: source.x + w / 2, y: source.y + h };
+      const into = { x: target.x + w / 2, y: target.y - 14 };
+      const bottom = out.y + 20, top = target.y - 24;
+      const turn = [out, { x: out.x, y: bottom }, { x, y: bottom }, { x, y: top }, { x: into.x, y: top }, into];
+      if (clear(turn)) corners = turn;
+    }
+    // A clear gap between facing ports needs just one vertical lane.
+    if (!corners && end.x > start.x) {
+      const x = (start.x + end.x) / 2;
+      const direct = start.y === end.y ? [start, end] : [start, { x, y: start.y }, { x, y: end.y }, end];
+      if (clear(direct)) corners = direct;
+    }
+    // Try the closest free row gap first. Compact layouts leave only 16 px between columns.
+    const lanes = [...new Set(tiles.flatMap(box => [box.y - 24, box.y + (box.h ?? h) + 24]))];
+    const cost = y => Math.abs(start.y - y) + Math.abs(end.y - y);
+    lanes.sort((a, b) => cost(a) - cost(b));
+    const via = (x1, x2, y) => [start, { x: x1, y: start.y }, { x: x1, y }, { x: x2, y }, { x: x2, y: end.y }, end];
+    for (const gap of [24, 10]) {
+      if (corners) break;
+      for (const y of lanes) {
+        const points = via(start.x + gap, target.x - gap, y);
+        if (clear(points)) { corners = points; break; }
       }
     }
-    let points = candidates.filter(clear).sort((a, b) => length(a) - length(b))[0];
-    const isClear = !!points;
-    if (!points) {
-      // Nothing is free: around everything on the right, the nearest to "never across a tile".
-      const lane = Math.max(right, ...[gate, ...tiles].map((box) => box.x + w)) + BACK_LANE;
-      points = [start, { x: lane, y: start.y }, { x: lane, y: endY }, end(lane)];
+    const isClear = !!corners;
+    if (!corners) {
+      // A manually packed graph can obstruct a port. Keep both port directions
+      // and go around the outside instead of turning back into an output.
+      corners = via(Math.max(...tiles.map(p => p.x + (p.w ?? w))) + 24, Math.min(...tiles.map(p => p.x)) - 24,
+        Math.min(...tiles.map(p => p.y)) - 24);
     }
-    const to = points[points.length - 1];
-    const corners = [...points.slice(0, -1), { x: to.x - to.dir * BACK_TIP, y: to.y }] // room for the arrowhead
-      .filter((p, i, all) => !i || p.x !== all[i - 1].x || p.y !== all[i - 1].y);
+    corners = corners.filter((p, i, all) => !i || p.x !== all[i - 1].x || p.y !== all[i - 1].y);
     // Straight lines with rounded corners.
     let d = `M${corners[0].x},${corners[0].y}`;
     for (let i = 1; i < corners.length; i++) {
@@ -425,8 +504,8 @@ const WorkflowLogic = (() => {
   // /<workflow>/<step>?version=<n>&path=<root>,<nested>. version is given only when the version
   // shown is not the newest (0 means the newest); a part of the path is a workflow reference.
   const decode = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
-  // The workflow is one part, its slashes encoded (ecc%2FECC-plan); given the names, a grouped
-  // name typed with plain slashes (#workflows/ecc/ECC-plan/step) is found among them as well.
+  // The workflow is one part, its slashes encoded (api%2FAPI-plan); given the names, a grouped
+  // name typed with plain slashes (#workflows/api/API-plan/step) is found among them as well.
   function parseHash(rest, names = []) {
     const [main, query = ""] = String(rest || "").split("?");
     const parts = main.split("/").filter(Boolean).map(decode);
@@ -462,20 +541,24 @@ const WorkflowLogic = (() => {
     return { height: Math.round(2 * cy), points };
   }
 
-  // edgeRoute decides how a dependency arrow runs between two tiles (a to b, by their top-left
-  // corners; size is a tile's { w, h }). A target below its source keeps the arrow from the
-  // bottom port to the top port ("down"). A target beside its source, in the same row, would
-  // send that arrow behind both tiles, so it leaves the facing side and enters the facing side
-  // ("side", dir 1 to the right, -1 to the left); when other tiles stand in between, it passes
-  // under them ("under", y the line it runs along).
+  function teamPlacement(s, members) {
+    const layout = teamLayout(members.length);
+    // A member dragged to a place of its own stays there (member_positions, by name: x in percent of
+    // the width, y in px); the others keep their place on the ring.
+    const placed = (m) => { const p = s.member_positions?.[m.name]; return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null; };
+    const at = new Map(members.map((m, i) => [m.name, placed(m) || layout.points[i]]));
+    const height = Math.max(layout.height, ...[...at.values()].map((p) => Math.round(p.y + MEMBER_H / 2 + 4)));
+    return { at, height };
+  }
+
+  // Use bottom-to-top for downward neighbours. For a reversed row, an
+  // upward edge or a skip over other rows, find a clear right-to-left route.
   function edgeRoute(a, b, others, size) {
     const { w, h } = size;
-    const dir = b.x >= a.x + w ? 1 : b.x + w <= a.x ? -1 : 0;
-    if (!dir || b.y - (a.y + h) >= 24) return { kind: "down" };
-    const x1 = dir > 0 ? a.x + w : b.x + w, x2 = dir > 0 ? b.x : a.x;
-    const y1 = Math.min(a.y, b.y) + h / 2, y2 = Math.max(a.y, b.y) + h / 2;
-    const between = (others || []).filter((o) => o && o.x < x2 && o.x + w > x1 && o.y < y2 + 4 && o.y + h > y1 - 4);
-    return between.length ? { kind: "under", dir, y: Math.max(a.y, b.y, ...between.map((o) => o.y)) + h + 24 } : { kind: "side", dir };
+    const below = b.y - (a.y + (a.h ?? h)) >= 24;
+    const adjacentRight = b.x - a.x >= w + 20 && b.x - a.x <= w + 68;
+    if (below && (!adjacentRight || a.w || b.w) && !others.some(p => p.y > a.y + (a.h ?? h) && p.y + (p.h ?? h) < b.y)) return { kind: "down" };
+    return sideRoute(a, b, others, size, h / 2);
   }
 
   // ---- Merge and batch nodes ----
@@ -486,7 +569,7 @@ const WorkflowLogic = (() => {
   // The parameters accepted by each node kind.
   const NODE_PARAMS = { merge: ["capacity", "input_timeout"], batch: ["size", "input_timeout"] };
   const PARAM_NAME = { capacity: "Capacity", size: "Size", input_timeout: "Input timeout" };
-  const KEPT_FIELDS = ["id", "service", "depends_on", "position"]; // what every kind of step has
+  const KEPT_FIELDS = ["id", "description", "service", "depends_on", "position"]; // what every kind of step has
 
   // nodeSubtitle is the second line of a merge or batch tile.
   const nodeSubtitle = (s) => (s.service === "merge" ? "Waits for all" : Number(s.size) > 0 ? `Collects ${s.size}` : "Collects");
@@ -666,7 +749,7 @@ const WorkflowLogic = (() => {
       if (s.service === "command" && !String(s.command || "").trim()) problems.push("A command step needs a command");
       if (!before().some((o) => o.service === "devpod")) problems.push(`A ${s.service === "command" ? "command" : "stop"} step must come after the dev pod step`);
     }
-    if (s.service === "gate") {
+    if (supportsBackEdge(s)) {
       if (s.on_reject) { const refusal = rejectRefusal(w, s, s.on_reject, name); if (refusal) problems.push(refusal); }
       if (s.max_rejections !== undefined && s.max_rejections !== null && s.max_rejections !== "" && !whole(s.max_rejections)) problems.push("Max rejections must be a whole number of 1 or more");
     }
@@ -718,11 +801,11 @@ const WorkflowLogic = (() => {
   return {
     NODE_KINDS, isNode, NODE_PARAMS, nodeSubtitle, dropForeignFields, paramValue, stepProblems, tileOutline,
     POD_KINDS, isPodKind, DEFAULT_WORK_BRANCH, RULE_TOOLS, podSubtitle, linesOf, ruleWith, podCandidates, workspaceProblems,
-    REJECT_KINDS, ancestors, dependents, rejectRefusal, backEdgeTip, backEdgeRoute, REJECT_PORT_Y,
+    supportsBackEdge, REJECT_KINDS, ancestors, dependents, nodeAnnotations, rejectRefusal, backEdgeTip, backEdgeRoute, REJECT_PORT_Y,
     RESERVED_MEMBER, HUMAN_MEMBER, memberName, teamMembers, channelId, channelProblem, defaultChannels, teamChannels, toggleChannel, pruneChannels, MEMBER_H, ONE_WAY, channelSender, setChannelDirection,
     teamProblems, memberTip, setLead, removeMember, nestedRefs, nestedNames, reachesWorkflow, nestableWorkflows, renameWorkflowRefs,
     newestRef, versionWord, versionOptions, storable, fingerprint, headState, runBlocker,
-    rejectTargets, parseHash, formatHash, teamLayout, edgeRoute,
+    rejectTargets, parseHash, formatHash, teamLayout, teamPlacement, edgeRoute,
   };
 })();
 
@@ -788,11 +871,13 @@ const WorkflowLogic = (() => {
 
   // showDefinition puts a stored version (or a draft) on the canvas as the copy that edits change.
   function showDefinition(def) {
+    G.closeTeam();
     descriptionEdit = null;
     state.edit = def ? structuredClone(def) : null;
     if (state.edit) {
       if (!Array.isArray(state.edit.steps)) state.edit.steps = [];
       autoLayout(state.edit);
+      restoreLayout(state.edit);
       if (snapToGrid) snapSteps(state.edit);
     }
     state.baseline = state.edit ? L.fingerprint(state.edit) : "";
@@ -823,6 +908,7 @@ const WorkflowLogic = (() => {
   // version is v1, and its list of versions holds at least its own.
   function withVersions(def, known = []) {
     const version = Number(def.version) > 0 ? Number(def.version) : 1;
+    G.setWorkflowDescription(def.name, version, def.description || "");
     const listed = Array.isArray(def.versions) && def.versions.length ? def.versions : [...known, version];
     return { ...def, version, versions: [...new Set(listed.map(Number))].sort((a, b) => a - b), steps: Array.isArray(def.steps) ? def.steps : [] };
   }
@@ -1025,10 +1111,10 @@ const WorkflowLogic = (() => {
   function render() {
     const w = workflow();
     if (w && w.steps.length && (!state.selected || !step(state.selected))) state.selected = firstStep(w).id;
-    // A back edge belongs to a gate and leads to a step that exists; one the orchestrator would
-    // refuse for another reason stays and shows as a problem in the gate's panel.
+    // A back edge leads to a step that exists; one the orchestrator would
+    // refuse for another reason stays and shows as a problem in the step's panel.
     for (const s of w?.steps || []) {
-      if (s.on_reject && !(s.service === "gate" && step(s.on_reject))) delete s.on_reject;
+      if (s.on_reject && !(L.supportsBackEdge(s) && step(s.on_reject))) delete s.on_reject;
       if (!s.on_reject && s.max_rejections !== undefined) delete s.max_rejections;
     }
     // An opened team closes when its workflow or its step is gone from the canvas.
@@ -1061,7 +1147,7 @@ const WorkflowLogic = (() => {
   const treeOrder = () => groupNodes(groupList(), state.workflows, (w) => w.name, (_g, children) => children, (w) => w.name).flat(Infinity);
 
   // The filter beside the title keeps only the workflows whose name contains the typed text,
-  // whatever its case: the name as stored (ecc/ECC-plan) or as shown (ECC / ECC Plan). While
+  // whatever its case: the name as stored (api/API-plan) or as shown (API / API Plan). While
   // it holds text, the tree shows only the groups of the matches, opened.
   let listFilter = "";
   const filterMatches = (name) => !listFilter
@@ -1226,31 +1312,39 @@ const WorkflowLogic = (() => {
   let highlightFlow = readPref(FLOW_KEY, true);
   const multiSelected = new Set();
 
-  const LAYOUT_MODES = [
-    { id: "original", label: "Original" },
-    { id: "adaptive", label: "Adaptive" },
-    { id: "horizontal", label: "Horizontal" },
-    { id: "rows", label: "Rows" },
-    { id: "layered", label: "Layered" },
-    { id: "compact", label: "Compact" },
-    { id: "spacious", label: "Spacious" },
-  ];
+  const { LAYOUT_MODES, layoutPref } = G;
   let layoutCycle = { key: "", index: 0, original: null };
+  let canvasGraph, activityTimer;
+  function watchMembers(show) {
+    if (show && !activityTimer) {
+      activityTimer = setInterval(refreshTeams, 3000);
+      refreshTeams();
+    } else if (!show && activityTimer) {
+      clearInterval(activityTimer);
+      activityTimer = null;
+    }
+  }
   const layoutKey = (w) => (w ? `${w.name}@${shownVersion()}` : "");
   const snapshotPositions = (w) => {
     const snap = {};
     for (const s of w?.steps || []) if (s.position && Number.isFinite(s.position.x) && Number.isFinite(s.position.y)) snap[s.id] = { x: s.position.x, y: s.position.y };
     return snap;
   };
-  const layoutButton = h("button", { id: "wf-layout-toggle", type: "button", className: "canvas-layout-toggle", onclick: () => cycleLayout() });
-  const layoutMenuButton = h("button", {
-    id: "wf-layout-menu", type: "button", className: "canvas-layout-menu",
-    "aria-label": "Layout tools and options", title: "Layout presets, grid snap, flow highlight, and fit view",
-    onclick: (ev) => openLayoutMenu(ev),
-  }, "▾");
-  layoutButton.addEventListener("contextmenu", (ev) => openLayoutMenu(ev));
-  const layoutBar = h("div", { id: "wf-layout-bar", className: "canvas-layout-bar", hidden: true }, layoutButton, layoutMenuButton);
-  $("canvas-scroll").append(layoutBar);
+  const layoutControls = G.layoutControls(applyLayoutMode, () => {
+    fitCanvas(workflow());
+    renderLayoutButton();
+  }, layoutExtras);
+  const numberModes = [
+    ["Numbers: Off", "Shows the longest distance from Input"],
+    ["Numbers: On", "Colors the numbers by cycle"],
+    ["Numbers: Cycles", "Hides node numbers"],
+  ];
+  let numberMode = 0;
+  const numberButton = h("button", {
+    id: "wf-node-numbers", type: "button", className: "icon-button canvas-numbers", hidden: true,
+    onclick: () => { numberMode = (numberMode + 1) % numberModes.length; renderCanvas(); },
+  }, icon("numbers"));
+  $("canvas-scroll").append(layoutControls.bar, numberButton);
 
   const grid = () => snapToGrid ? GRID_STEP : 1;
   const snap = v => Math.round(v / grid()) * grid();
@@ -1272,29 +1366,46 @@ const WorkflowLogic = (() => {
   function fitGraphView() {
     const w = workflow();
     if (!w || state.teamOpen || !w.steps.length) return;
-    if (w.steps.length > 1) applyLayoutMode(LAYOUT_MODES.findIndex(m => m.id === "adaptive"));
-    else fitCanvas(w);
+    const svg = $("canvas");
+    Object.assign(view, G.fitDrawing(svg.querySelector(".graph"), svg.clientWidth, svg.clientHeight), { fitted: true, touched: true });
+    saveView(w.name);
+    renderCanvas();
   }
 
   function fitCanvas(w) {
     try { localStorage.removeItem(viewKey(w.name)); } catch { /* storage unavailable */ }
     resetView();
-    view.fitHeight = true;
     renderCanvas();
   }
 
-  function applyLayoutMode(index) {
-    const w = workflow();
-    if (!w || (w.steps?.length || 0) < 2) return;
-    if (layoutCycle.key !== layoutKey(w) || !layoutCycle.original) {
-      layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
-    }
-    layoutCycle.index = ((index % LAYOUT_MODES.length) + LAYOUT_MODES.length) % LAYOUT_MODES.length;
-    const mode = LAYOUT_MODES[layoutCycle.index];
+  function rememberLayout(w) {
+    G.saveLayout(w.name, LAYOUT_MODES[layoutCycle.index]);
+  }
+
+  function restoreLayout(w) {
+    const mode = G.savedLayout(w.name);
+    multiSelected.clear();
+    layoutCycle = { key: layoutKey(w), index: LAYOUT_MODES.indexOf(mode), original: snapshotPositions(w) };
+    if ((w.steps.length > 1 || G.hasTeams(w)) && mode.id !== "original") arrangeSteps(w, mode);
+    resetView();
+  }
+
+  function arrangeSteps(w, mode) {
     const canvas = $("canvas-scroll");
     const target = mode.id === "original" ? layoutCycle.original
       : G.layoutGraph(w, mode.id, { width: canvas.clientWidth, height: canvas.clientHeight });
     for (const s of w.steps) if (target[s.id]) s.position = { ...target[s.id] };
+  }
+
+  function applyLayoutMode(index) {
+    const w = workflow();
+    if (!w || (w.steps.length < 2 && !G.hasTeams(w))) return;
+    if (layoutCycle.key !== layoutKey(w) || !layoutCycle.original) {
+      layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
+    }
+    layoutCycle.index = ((index % LAYOUT_MODES.length) + LAYOUT_MODES.length) % LAYOUT_MODES.length;
+    arrangeSteps(w, LAYOUT_MODES[layoutCycle.index]);
+    rememberLayout(w);
     if (snapToGrid) snapSteps(w);
     fitCanvas(w);
     renderLayoutButton();
@@ -1343,50 +1454,32 @@ const WorkflowLogic = (() => {
     ];
   }
 
-  function openLayoutMenu(ev) {
+  function layoutExtras() {
     const items = [
-      ...LAYOUT_MODES.map((m, idx) => [
-        `${layoutCycle.index === idx ? "✓ " : ""}${m.label}`,
-        () => applyLayoutMode(idx),
-        "",
-        m.id === "original" ? "Restores the saved/manual node arrangement" : `Applies ${m.label} layout (saves in place)`,
-      ]),
-      "-",
       [`${snapToGrid ? "✓ " : ""}Snap to 20px grid`, toggleSnap, "", "Snaps all steps to the grid now and keeps them aligned"],
       [`${highlightFlow ? "✓ " : ""}Highlight flow on selection`, () => { highlightFlow = !highlightFlow; writePref(FLOW_KEY, highlightFlow); renderCanvas(); }, "", "Dims unrelated steps and highlights upstream/downstream paths of the selected step"],
-      ["Fit graph to view", () => fitGraphView(), "", "Rearranges and saves steps to fit the canvas (shortcut: 0)"],
+      ["Fit graph to view", () => fitGraphView(), "", "Centers and scales the current layout to fit the canvas (shortcut: 0)"],
     ];
     if (multiSelected.size > 1) {
       items.push("-", [`Align / Distribute (${multiSelected.size})`, null, "", "Aligns or evenly distributes the multi-selected steps (Cmd/Ctrl+click)", false, alignItems()]);
     }
-    openMenu(ev, items);
+    return items;
   }
 
   function renderLayoutButton() {
     const w = workflow();
-    const show = !!w && !state.teamOpen && (w.steps?.length || 0) >= 2;
-    layoutBar.hidden = !show;
-    layoutButton.hidden = !show;
+    const show = !!w && !state.teamOpen && (w.steps.length >= 2 || G.hasTeams(w));
+    layoutControls.bar.hidden = !show;
     if (!show) return;
     if (layoutCycle.key !== layoutKey(w) || !layoutCycle.original) {
-      multiSelected.clear();
-      layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
+      restoreLayout(w);
     }
-    const cur = LAYOUT_MODES[layoutCycle.index];
-    const next = LAYOUT_MODES[(layoutCycle.index + 1) % LAYOUT_MODES.length];
-    layoutButton.textContent = `Layout: ${cur.label}`;
-    layoutButton.title = next.id === "original"
-      ? "Returns to Original layout (saves in place)"
-      : `Switches to ${next.label} layout (saves in place)`;
-    layoutButton.setAttribute("aria-label", layoutButton.title);
-    layoutButton.setAttribute("data-layout", cur.id);
+    layoutControls.update(layoutCycle.index, w);
   }
   function resetLayoutOrigin(w) {
     layoutCycle = { key: layoutKey(w), index: 0, original: snapshotPositions(w) };
+    rememberLayout(w);
     renderLayoutButton();
-  }
-  function cycleLayout() {
-    applyLayoutMode(layoutCycle.index + 1);
   }
   versionSelect.addEventListener("change", async () => {
     const e = entry();
@@ -1524,6 +1617,7 @@ const WorkflowLogic = (() => {
       const result = await api("PATCH", `${API}/workflows/${encodeURIComponent(draft.name)}/versions/${draft.version}/description`, { description: draft.value }, creatorHeaders());
       const description = result.description || "";
       const listed = state.workflows.find((item) => item.name === draft.name && Number(item.version) === draft.version);
+      G.setWorkflowDescription(draft.name, draft.version, description);
       if (listed) listed.description = description;
       versionCache.delete(WorkflowRef.format(draft.name, draft.version));
       if (workflow()?.name === draft.name && shownVersion() === draft.version) workflow().description = description;
@@ -1550,7 +1644,7 @@ const WorkflowLogic = (() => {
   const slug = (text) => text.split(/[^A-Za-z0-9]+/).filter(Boolean)
     .map((w) => (!/[a-z]/.test(w) && /[A-Z].*[A-Z]/.test(w) ? w : w.toLowerCase())).join("-").slice(0, 63).replace(/-+$/, "");
   const sameName = (a, b) => a.toLowerCase() === b.toLowerCase(); // names differing only in case are one name
-  // groupSlug turns a typed group into its ID, part by part: "Ecc / Code Review" becomes ecc/code-review.
+  // groupSlug turns a typed group into its ID, part by part: "API / Code Review" becomes api/code-review.
   const groupSlug = (text) => text.split("/").map(slug).filter(Boolean).join("/");
 
   // nameFields asks for a group and a name, as on Agents and Policies: the group is required
@@ -1570,7 +1664,7 @@ const WorkflowLogic = (() => {
     const check = (except = "") => {
       groupProblem.textContent = nameProblem.textContent = "";
       const fail = (p, field, text) => { p.textContent = text; field.focus(); return ""; };
-      // A group typed as it is shown ("ECC" for ecc) is the existing group, and a name that differs
+      // A group typed as it is shown ("API" for api) is the existing group, and a name that differs
       // from the one being renamed only in case is that name: showing acronyms in capitals never moves a workflow.
       const typed = groupSlug(group.value), g = [...groupList()].find((x) => sameName(x, typed)) || typed;
       const n = slug(name.value), full = except && sameName(`${g}/${n}`, except) ? except : `${g}/${n}`;
@@ -1664,7 +1758,12 @@ const WorkflowLogic = (() => {
     state.path = state.path.map((ref) => (WorkflowRef.nameOf(ref) === from ? WorkflowRef.format(to, WorkflowRef.parse(ref).version) : ref));
     versionCache.clear();
     if (shown && view.fitted) saveView(to);
-    try { localStorage.removeItem(viewKey(from)); } catch { /* storage unavailable */ }
+    try {
+      const mode = localStorage.getItem(layoutPref(from));
+      if (mode) localStorage.setItem(layoutPref(to), mode);
+      localStorage.removeItem(layoutPref(from));
+      localStorage.removeItem(viewKey(from));
+    } catch { /* storage unavailable */ }
     if (!isDraft(e)) setSaveState("Renamed");
     render();
     return true;
@@ -1689,7 +1788,7 @@ const WorkflowLogic = (() => {
   const view = { ox: 0, oy: 0, scale: 1, fitted: false, width: 0 };
   const MIN_SCALE = 0.25, MAX_SCALE = 3;
 
-  function resetView() { view.fitHeight = false; view.fitted = false; view.touched = false; }
+  function resetView() { view.fitted = false; view.touched = false; }
 
   // Views are remembered per workflow, in this session and across reloads.
   const viewKey = (name) => `factory.view.${name}`;
@@ -1710,14 +1809,14 @@ const WorkflowLogic = (() => {
   function placeGraph(w) {
     const canvas = $("canvas-scroll");
     const visible = canvas.clientWidth;
-    const height = view.fitHeight ? canvas.clientHeight : 0;
+    const height = canvas.clientHeight;
     if (!view.touched && (visible !== view.width || height !== view.height)) view.fitted = false;
     view.width = visible;
     view.height = height;
-    if (!view.fitted && !view.fitHeight && visible && restoreView(w.name)) { view.fitted = true; view.touched = true; }
+    if (!view.fitted && visible && restoreView(w.name)) { view.fitted = true; view.touched = true; }
     if (!view.fitted && visible) {
       const { ox, oy, scale } = G.fitView(w, visible, {
-        grid: grid(), height, minScale: view.fitHeight ? 0 : MIN_SCALE,
+        grid: grid(), height, minScale: 0,
       });
       Object.assign(view, { ox, oy, scale, fitted: true });
     }
@@ -1730,7 +1829,7 @@ const WorkflowLogic = (() => {
   new ResizeObserver(() => {
     const { clientWidth, clientHeight } = $("canvas-scroll");
     if (!clientWidth || !workflow()) return;
-    if (clientWidth === view.width && (!view.fitHeight || clientHeight === view.height)) return;
+    if (clientWidth === view.width && clientHeight === view.height) return;
     renderCanvas();
   }).observe($("canvas-scroll"));
 
@@ -1740,7 +1839,7 @@ const WorkflowLogic = (() => {
     ev.preventDefault();
     const r = $("canvas").getBoundingClientRect();
     const cx = ev.clientX - r.left, cy = ev.clientY - r.top;
-    const next = Math.min(MAX_SCALE, Math.max(Math.min(MIN_SCALE, view.scale), view.scale * Math.exp(-ev.deltaY * 0.0015)));
+    const next = Math.min(Math.max(MAX_SCALE, view.scale), Math.max(Math.min(MIN_SCALE, view.scale), view.scale * Math.exp(-ev.deltaY * 0.0015)));
     const k = next / view.scale;
     view.ox = cx - (cx - view.ox) * k;
     view.oy = cy - (cy - view.oy) * k;
@@ -1763,20 +1862,31 @@ const WorkflowLogic = (() => {
     teamCanvas.hidden = !team;
     svg.style.display = team ? "none" : "";
     teamCanvas.replaceChildren(team ? teamPanel(team) : "");
+    numberButton.hidden = !!team || !w?.steps.length;
+    const [label, action] = numberModes[numberMode];
+    numberButton.title = `${label} — ${action}`;
+    numberButton.setAttribute("aria-label", label);
+    numberButton.classList.toggle("on", numberMode !== 0);
+    watchMembers(!team && !!w && G.teamsShown(w));
     if (team || !w || !w.steps.length) { G.drawGraph(svg, null); return; }
     // The input node points at the steps of the stored version that start the run.
     const savedIds = new Set((state.baseline ? JSON.parse(state.baseline).steps : []).map((s) => s.id));
-    G.drawGraph(svg, w, {
-      view: placeGraph(w), grid: grid(), subtitle, missing: missingRef, selected: state.selected,
+    const graph = G.teamsShown(w) ? G.withTeams(w, drag?.kind === "move" ? "original" : LAYOUT_MODES[layoutCycle.index].id,
+      { width: svg.clientWidth, height: svg.clientHeight }) : w;
+    canvasGraph = graph;
+    G.drawGraph(svg, graph, {
+      view: placeGraph(graph), grid: grid(), subtitle, missing: missingRef, selected: state.selected,
       multiSelected: multiSelected.size > 1 ? multiSelected : null,
-      highlightFlow: highlightFlow && multiSelected.size <= 1, input: true,
+      highlightFlow: highlightFlow && multiSelected.size <= 1, input: true, numberMode,
       inputEdge: (s) => savedIds.has(s.id),
       edgeTitle: (s, d) => `${titleCase(s.id)} depends on ${titleCase(d)}; a click removes it`,
-      onEdge: (g, s, d) => {
+      onEdge: (g, drawn, d) => {
+        const s = step(drawn.id);
         g.onclick = () => removeDependency(s, d);
         g.addEventListener("contextmenu", (ev) => openMenu(ev, [["Remove dependency", () => removeDependency(s, d), "danger", `${titleCase(s.id)} no longer receives the output of ${titleCase(d)}`]]));
       },
-      onBackEdge: (g, s) => {
+      onBackEdge: (g, drawn) => {
+        const s = step(drawn.id);
         g.onclick = () => removeBackEdge(s);
         g.addEventListener("contextmenu", (ev) => openMenu(ev, [["Remove back edge", () => removeBackEdge(s), "danger", `A rejection at ${titleCase(s.id)} ends the run again`]]));
       },
@@ -1797,7 +1907,19 @@ const WorkflowLogic = (() => {
         label.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(ev); } });
         label.addEventListener("contextmenu", (ev) => { ev.stopPropagation(); openMenu(ev, stepGroupActions(i)); });
       },
-      onTile: editTile,
+      onMember: (s, member, { g }) => {
+        const inspect = () => {
+          state.selected = s.id;
+          inspectedMembers.set(step(s.id), member.ref);
+          if (!state.inspectorOpen) setInspector(true);
+          renderInspector();
+        };
+        g.addEventListener("pointerdown", ev => ev.stopPropagation());
+        g.addEventListener("click", inspect);
+        g.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); inspect(); } });
+        if (member.kind === "workflow") g.addEventListener("dblclick", () => openNested(member.ref));
+      },
+      onTile: (s, parts) => editTile(step(s.id), parts),
     });
   }
 
@@ -1870,7 +1992,10 @@ const WorkflowLogic = (() => {
     const w = workflow();
     const x0 = Math.min(d.from.x, d.to.x), x1 = Math.max(d.from.x, d.to.x), y0 = Math.min(d.from.y, d.to.y), y1 = Math.max(d.from.y, d.to.y);
     if (x1 - x0 < 8 && y1 - y0 < 8) return; // a click, not a frame
-    const nodes = w.steps.filter((s) => s.position && s.position.x < x1 && s.position.x + G.TILE_W > x0 && s.position.y < y1 && s.position.y + G.TILE_H > y0).map((s) => s.id);
+    const nodes = canvasGraph.steps.filter(s => {
+      const b = canvasGraph.teamBoxes?.get(s.id) || s.position;
+      return b.x < x1 && b.x + (b.w ?? TILE_W) > x0 && b.y < y1 && b.y + (b.h ?? TILE_H) > y0;
+    }).map(s => s.id);
     if (!nodes.length) { setStatus(`Not ${d.index < 0 ? "added" : "changed"}: no node is inside the frame`, "error"); return; }
     if (d.index < 0) { stepGroupDialog(-1, nodes); return; }
     const group = stepGroupsOf(w)[d.index];
@@ -1913,6 +2038,13 @@ const WorkflowLogic = (() => {
 
   // editTile adds the editing to a drawn tile: moving it, dragging a dependency or a rejection
   // from its ports, its menu, and selecting it from the keyboard.
+  function expandTeamStep(s) {
+    G.expandTeam($("canvas-scroll"), workflow(), s, { edit: () => {
+      state.teamOpen = { workflow: workflow().name, step: s.id };
+      render();
+    } });
+  }
+
   function editTile(s, { g, body, inPort: input, out, rejected }) {
     el("title", {}, input).textContent = s.service === "route"
       ? "Receives the one output whose route field names the workflow to start"
@@ -1924,7 +2056,7 @@ const WorkflowLogic = (() => {
       out.onpointerdown = (ev) => startConnect(ev, s);
     }
     if (rejected) {
-      el("title", {}, rejected).textContent = "Rejected: sends a rejection back to an earlier step when dragged onto it";
+      el("title", {}, rejected).textContent = s.service === "command" ? "On failure: drag to the preceding agent to send the command output back" : "Rejected: sends a rejection back to an earlier step when dragged onto it";
       rejected.onpointerdown = (ev) => startReject(ev, s);
     }
     g.addEventListener("contextmenu", (ev) => {
@@ -1933,7 +2065,7 @@ const WorkflowLogic = (() => {
     });
     g.addEventListener("keydown", (ev) => {
       if (ev.target !== g) return;
-      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); state.selected = s.id; render(); focusTile(s.id); }
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); state.selected = s.id; render(); if (s.service === "team" && !G.teamsShown(workflow())) expandTeamStep(s); else focusTile(s.id); }
     });
   }
 
@@ -1981,7 +2113,8 @@ const WorkflowLogic = (() => {
       if (v !== "interactive" && v !== "team") delete s.agents;
       // An interactive step needs its main agent, a team its lead; it starts with the first one, like a new step.
       if ((v === "interactive" || v === "team") && !s.agent && state.agentRefs[0]) s.agent = state.agentRefs[0];
-      if (v !== "gate") { delete s.question; delete s.on_reject; }
+      if (v !== "gate") delete s.question;
+      delete s.on_reject;
       if (SPECIAL.includes(v)) delete s.activity;
       if (v !== "team") { delete s.workflows; delete s.channels; delete s.human; delete s.entry_channel; delete s.max_turns; delete s.member_positions; }
       if (v === "team") {
@@ -2081,6 +2214,7 @@ const WorkflowLogic = (() => {
       if (list.length) s.agents = list; else delete s.agents;
     },
     question(s, v) { v = v.replace(/\s*\n\s*/g, " "); if (v) s.question = v; else delete s.question; }, // one sentence
+    description(s, v) { if (v) s.description = v; else delete s.description; },
     activity(s, v) { if (v) s.activity = v; else delete s.activity; },
     timeout(s, v) { if (v) s.timeout = v; else delete s.timeout; },
     attempts(s, v) { const n = parseInt(v, 10); if (n >= 0) s.max_attempts = n + 1; else delete s.max_attempts; },
@@ -2330,6 +2464,24 @@ const WorkflowLogic = (() => {
     };
     const input = (value, props = {}) => h("input", { value: value ?? "", autocomplete: "off", ...props });
     const id = input(titleCase(s.id)); // shown like the tile name; saved as an ID
+    const description = input(s.description, { id: fid("description"), dataset: { field: "description" }, "aria-describedby": fid("description-count") });
+    const count = h("span", { id: fid("description-count"), className: "meta" }, `${Array.from(description.value).length}/64`);
+    const showInherited = () => {
+      description.placeholder = G.inheritedDescription(s);
+      if (!description.placeholder && !s.description) G.loadDescriptions({ steps: [s] }).then(() => { description.placeholder = G.inheritedDescription(s); });
+    };
+    showInherited();
+    description.oninput = () => {
+      // HTML maxlength counts UTF-16 units. Count code points like the orchestrator.
+      const chars = Array.from(description.value.replace(/[\r\n\v\f\u0085\u2028\u2029]/g, " "));
+      const value = chars.slice(0, 64).join("");
+      if (description.value !== value) description.value = value;
+      count.textContent = `${Math.min(chars.length, 64)}/64`;
+      stepFields.description(s, description.value.trim());
+      if (!s.description) showInherited();
+      markDirty();
+      renderCanvas();
+    };
     const activity = SPECIAL.includes(s.service) ? null : input(s.activity, { placeholder: "Process" });
     const service = input(s.service);
     service.setAttribute("list", "services");
@@ -2363,13 +2515,12 @@ const WorkflowLogic = (() => {
       lead = h("select", {}, s.agent ? null : h("option", { value: "" }, "No agent"),
         ...refs.map((r) => h("option", { value: r, selected: r === s.agent }, state.agentsLoaded && !state.agentRefs.includes(r) ? `${r} (missing)` : r)));
     }
-    // A gate can send a rejection back to an earlier step it depends on: the allowed ones are
-    // offered, and one that is set but not allowed is listed as such (its problem shows below).
+    // Keep an invalid target visible so the operator can correct it.
     let onReject = null;
-    if (s.service === "gate") {
+    if (L.supportsBackEdge(s) && (!s.allow_failure || s.on_reject)) {
       const targets = L.rejectTargets(workflow(), s);
       const listed = s.on_reject && !targets.includes(s.on_reject) ? [s.on_reject, ...targets] : targets;
-      onReject = h("select", {}, h("option", { value: "" }, "Nobody: a rejection ends the run"),
+      onReject = h("select", {}, s.service === "command" ? h("option", { value: "" }, "Fail the run") : h("option", { value: "" }, "Nobody: a rejection ends the run"),
         ...listed.map((t) => h("option", { value: t, selected: t === s.on_reject }, targets.includes(t) ? titleCase(t) : `${titleCase(t)} (not allowed)`)));
     }
     // A dev pod step optionally clones one of the repositories of the Connectors page.
@@ -2408,7 +2559,7 @@ const WorkflowLogic = (() => {
     }
     // A command is one line of shell: its box wraps and grows with it, like a gate's question.
     const command = s.service === "command" ? h("textarea", { rows: 1, className: "code", value: s.command ?? "", placeholder: "Not set", spellcheck: false }) : null;
-    const allowFailure = s.service === "command" ? h("input", { type: "checkbox", checked: s.allow_failure === true }) : null;
+    const allowFailure = s.service === "command" ? h("input", { type: "checkbox", checked: s.allow_failure === true, disabled: !!s.on_reject && !s.allow_failure }) : null;
     const runInput = s.service === "command" ? h("input", { type: "checkbox", checked: s.run_input === true }) : null;
     const protectedPaths = s.service === "devpod" && !s.checkouts ? h("textarea", { rows: 2, className: "pod-lines", value: (s.protected || []).join("\n"), placeholder: "No protected paths", spellcheck: false }) : null;
     const podEntries = L.podCandidates(workflow(), s).filter((entry) => !entry.stopped);
@@ -2450,8 +2601,10 @@ const WorkflowLogic = (() => {
       return h("div", { className: "field short" }, h("label", { htmlFor: control.id, title: tip }, "Input timeout"), seconds(control));
     };
     const form = h("div", { className: "step-form" },
+      h("div", { className: "field-row" }, field("Node ID", "id", id)),
+      h("div", { className: "field" },
+        h("div", { className: "row" }, h("label", { htmlFor: description.id }, "Description"), count), description),
       h("div", { className: "field-row" },
-        field("Node ID", "id", id),
         sources,
         nested ? field("Workflow", "workflow", nested, false, "The workflow this step runs; its final output is the output of this step") : null,
         nestedVersion ? field("Version", "workflow_version", nestedVersion, false, "The version of that workflow this step runs; it stays the same when the workflow gets newer versions") : null,
@@ -2484,12 +2637,13 @@ const WorkflowLogic = (() => {
         s.service === "batch" ? h("div", { className: "field-pair" },
           field("Size", "size", digits("size", "Not set"), true, "How many results the batch collects before it forwards them together"),
           timeoutField("Seconds after the last result until a batch that is not full is forwarded anyway")) : null,
-        onReject ? field("Rejections go to", "on_reject", onReject, false, "The earlier step that receives a rejection with its reason and runs again, with the steps between it and the gate; the gate then opens again. A team gets the reason as a message to its lead") : null,
-        onReject && s.on_reject ? field("Max rejections", "max_rejections", digits("max_rejections", String(state.editorDefaults.max_rejections)), true, "How many rejections go back; one more ends the run as rejected") : null,
+        command && onReject ? field("On failure", "on_reject", onReject, false, "Send the output of a nonzero exit back to the preceding agent and run the command again") : null,
+        question && onReject ? field("Rejections go to", "on_reject", onReject, false, "The earlier step that receives a rejection with its reason and runs again, with the steps between it and the gate; the gate then opens again. A team gets the reason as a message to its lead") : null,
+        onReject && s.on_reject ? field("Max rejections", "max_rejections", digits("max_rejections", String(state.editorDefaults.max_rejections)), true, command ? "How many times a failed command can send its output back before the run fails" : "How many rejections go back; one more ends the run as rejected") : null,
         // A command runs for at most 10 minutes; a failing one fails the run unless it may fail.
         command ? field("Timeout", "timeout", input(s.timeout, { placeholder: state.editorDefaults.command_timeout, size: 4, maxLength: 6 }), true, `How long the command may run, up to ${state.editorDefaults.max_command_timeout}`) : null,
         allowFailure ? h("div", { className: "field check-field" },
-          h("label", { htmlFor: fid("allow_failure"), title: "Ticked, the run goes on when the command ends with an exit code other than 0; unticked, it fails the run" }, allowFailure, "Allow failure")) : null,
+          h("label", { htmlFor: fid("allow_failure"), title: s.on_reject ? "Remove the back edge to allow failure" : "Continue the run even when the command exits with a nonzero code" }, allowFailure, "Allow failure")) : null,
         runInput ? h("div", { className: "field check-field" },
           h("label", { htmlFor: fid("run_input"), title: "Ticked, the command receives the run input on its standard input, byte for byte" }, runInput, "Run input")) : null,
         // Timeout and Retries stay together at the right, also when the row wraps. Gates and routes
@@ -2661,12 +2815,7 @@ const WorkflowLogic = (() => {
   function teamPanel(s, { inspect = false } = {}) {
     const members = L.teamMembers(s);
     const { pairs, isDefault } = L.teamChannels(s);
-    const layout = L.teamLayout(members.length);
-    // A member dragged to a place of its own stays there (member_positions, by name: x in percent of
-    // the width, y in px); the others keep their place on the ring.
-    const placed = (m) => { const p = s.member_positions?.[m.name]; return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null; };
-    const at = new Map(members.map((m, i) => [m.name, placed(m) || layout.points[i]]));
-    const height = Math.max(layout.height, ...[...at.values()].map((p) => Math.round(p.y + L.MEMBER_H / 2 + 4)));
+    const { at, height } = L.teamPlacement(s, members);
     const segments = []; // { a, b, els }: the lines of a channel, moved along while a member is dragged
     if (teamPick && (teamPick.step !== s.id || !at.has(teamPick.name))) teamPick = null;
     const picked = inspect ? members.find((m) => m.ref === inspectedMembers.get(s))
@@ -2947,10 +3096,20 @@ const WorkflowLogic = (() => {
       agentDefs.set(ref, entry);
       const [name, version] = ref.split("@");
       entry.ready = api("GET", `/api/agents/agents/${name.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(version)}`)
-        .then((def) => { entry.status = "ok"; entry.def = def; }, (e) => { entry.status = "error"; entry.error = e.message; });
+        .then((def) => { entry.status = "ok"; entry.def = def; }, (e) => { entry.status = "error"; entry.error = e; });
     }
     return agentDefs.get(ref);
   }
+
+  // Share the inspector's pinned definitions with the graph, including pending requests.
+  G.setDescriptionLoaders(
+    async (ref) => {
+      const entry = agentDef(ref);
+      await entry.ready;
+      if (entry.error) throw entry.error;
+      return entry.def;
+    },
+    (name, version) => versionEntry(name, version).promise);
 
   // agentCard shows the agent's files as the Agents page does: the prompt, then the config.
   function agentCard(ref) {
@@ -2963,7 +3122,7 @@ const WorkflowLogic = (() => {
     const card = h("div", { className: "agent-card" });
     const renderFiles = () => {
       if (entry.status === "error") {
-        card.replaceChildren(h("p", { className: "error-text" }, `Cannot load ${ref}: ${entry.error}`));
+        card.replaceChildren(h("p", { className: "error-text" }, `Cannot load ${ref}: ${entry.error.message}`));
         return;
       }
       const files = entry.def.files || {};
@@ -3043,8 +3202,7 @@ const WorkflowLogic = (() => {
     drag = { kind: "connect", from: s, line: null };
   }
 
-  // startReject begins a drag from a gate's Rejected port: dropped on an earlier step, it sets
-  // where the gate's rejections go.
+  // Start a back edge from a gate or command.
   function startReject(ev, s) {
     ev.stopPropagation();
     if (ev.button !== 0) return;
@@ -3076,11 +3234,12 @@ const WorkflowLogic = (() => {
       renderCanvas();
     } else if (drag.kind === "reject") {
       drag.line?.remove();
-      const from = { x: drag.from.position.x + TILE_W, y: drag.from.position.y + L.REJECT_PORT_Y };
+      const { position } = canvasGraph.steps.find(s => s.id === drag.from.id);
+      const from = { x: position.x + TILE_W, y: position.y + L.REJECT_PORT_Y };
       drag.line = el("path", { d: `M${from.x},${from.y} L${p.x},${p.y}`, class: "back-edge", "marker-end": "url(#arrow-reject)" }, $("canvas").querySelector(".graph"));
     } else {
       drag.line?.remove();
-      drag.line = el("path", { d: edgePath(outPort(drag.from), { x: p.x, y: p.y + 8 }), class: "edge", "marker-end": "url(#arrow)" }, $("canvas").querySelector(".graph"));
+      drag.line = el("path", { d: edgePath(outPort(canvasGraph.steps.find(s => s.id === drag.from.id), canvasGraph), { x: p.x, y: p.y + 8 }), class: "edge", "marker-end": "url(#arrow)" }, $("canvas").querySelector(".graph"));
     }
   }
 
@@ -3092,11 +3251,16 @@ const WorkflowLogic = (() => {
     if (d.kind === "pan") { $("canvas").classList.remove("panning"); saveView(workflow().name); return; }
     if (d.kind === "move") {
       if (d.moved) { resetLayoutOrigin(workflow()); renderCanvas(); savePositions(); }
+      else if (d.step.service === "team" && !G.teamsShown(workflow())) expandTeamStep(d.step);
       return;
     }
     d.line?.remove();
     const p = point(ev);
-    const target = workflow().steps.find((s) => p.x >= s.position.x && p.x <= s.position.x + TILE_W && p.y >= s.position.y && p.y <= s.position.y + TILE_H);
+    const hit = canvasGraph.steps.find(s => {
+      const b = canvasGraph.teamBoxes?.get(s.id) || s.position;
+      return p.x >= b.x && p.x <= b.x + (b.w ?? TILE_W) && p.y >= b.y && p.y <= b.y + (b.h ?? TILE_H);
+    });
+    const target = hit && step(hit.id);
     if (d.kind === "reject") {
       // A drop the orchestrator would refuse is rejected at once, with the reason.
       if (target && target !== d.from) {
@@ -3279,7 +3443,7 @@ const WorkflowLogic = (() => {
     });
   }
 
-  // removeBackEdge ends a gate's back edge: a rejection ends the run again.
+  // Without a back edge a rejection or command failure ends the run.
   function removeBackEdge(s) {
     withUndo("Removed", () => {
       delete s.on_reject;
@@ -3300,7 +3464,7 @@ const WorkflowLogic = (() => {
     let id = `${s.id}-copy`;
     for (let n = 2; step(id); n++) id = `${s.id}-copy-${n}`;
     const copy = { id, service: s.service };
-    for (const k of ["activity", "agent", "agents", "question", "timeout", "max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",
+    for (const k of ["description", "activity", "agent", "agents", "question", "timeout", "max_attempts", "workflow", "workflows", "channels", "max_turns", "member_positions", "capacity", "size", "input_timeout",
       "human", "entry_channel", "repository", "source_branch", "source_commit", "work_branch", "read_only", "checkouts", "pods", "member_pods", "pod_alias", "checkout", "stop_on_exit", "name", "protected", "rules", "timeout_seconds", "timeout_mode", "command", "allow_failure", "run_input"]) if (s[k] !== undefined) copy[k] = structuredClone(s[k]);
     copy.position = { x: s.position.x + 40, y: s.position.y + 40 };
     workflow().steps.push(copy);
@@ -3339,7 +3503,7 @@ const WorkflowLogic = (() => {
   }
 
   function autoArrange() {
-    withUndo("Arranged", fitGraphView);
+    withUndo("Arranged", () => applyLayoutMode(LAYOUT_MODES.findIndex(m => m.id === "adaptive")));
   }
 
   // newWorkflow asks for a group and a name, then starts a draft: it is on the page only, and its
@@ -3505,7 +3669,7 @@ const WorkflowLogic = (() => {
       const version = shownVersion();
       G.openLarge({
         title: `${titleCase(w.name)}${version ? ` v${version}` : ""}`, def: w, viewKey: `workflow:${w.name}`, label: "Workflow graph",
-        graph: { subtitle, missing: missingRef },
+        graph: { subtitle, missing: missingRef, numberMode, layout: LAYOUT_MODES[layoutCycle.index].id },
         onTile: (id, close) => { close(); state.selected = id; render(); },
       });
     }
@@ -3534,6 +3698,8 @@ const WorkflowLogic = (() => {
       if (state.loaded) followHash(wanted.rest, wanted.remembered);
     },
     hide() {
+      watchMembers(false);
+      G.closeTeam();
       state.stale = true;
       closeMenu();
     },

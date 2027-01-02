@@ -91,7 +91,7 @@ func TestSavingDevPodStepsAndBackEdges(t *testing.T) {
 		`"timeout_seconds":900,"timeout_mode":"after_start",` +
 		`"protected":["tests/**","verify.sh"],"rules":[{"tool":"write_file","path":"src/panel/**","matches":"rejection ?reason","message":"Blocked by CL-7: fix it."}]},` +
 		`{"id":"baseline","service":"command","depends_on":["pod"],"command":"./verify.sh","allow_failure":true},` +
-		`{"id":"build","service":"agent","agent":"course/feature-builder@v1","depends_on":["baseline"]},` +
+		`{"id":"build","service":"agent","agent":"test/builder@v1","depends_on":["baseline"]},` +
 		`{"id":"verify","service":"command","depends_on":["build"],"command":"./verify.sh","timeout":"5m"},` +
 		`{"id":"decide","service":"gate","depends_on":["verify"],"question":"Good enough?","on_reject":"build","max_rejections":3},` +
 		`{"id":"stop","service":"devpod-stop","depends_on":["decide"]}]}`

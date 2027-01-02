@@ -588,3 +588,13 @@ test("outputs records the run input artifact without listing input as a workflow
   const status = await index.status("run-in");
   assert.equal(status.inputArtifact, "runs/run-in/input");
 });
+
+test("agent metrics use only the selected run's top-level team logs across passes", async () => {
+  const ids = ["teams/t/solve.pass-1/members/foreman.json", "teams/t/solve.pass-2/members/foreman.json",
+    "teams/t/child/solve/members/foreman.json", "teams/other/solve/members/foreman.json", "teams/t/solve/team.json"];
+  const index = setup({ api: async () => ({ objects: ids.map(id => ({ id, revision: "v1" })) }) });
+  const out = await index.outputs("t");
+  assert.deepEqual([...out.memberRecords.keys()], ["solve/foreman"]);
+  assert.deepEqual(Array.from(out.memberRecords.get("solve/foreman"), f => f.id), ids.slice(0, 2));
+  assert.equal(out.records.size, 0);
+});

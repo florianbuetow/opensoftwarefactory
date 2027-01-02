@@ -296,3 +296,14 @@ test("no native replaceChildren call in the UI passes a top-level nullable argum
   }
   assert.deepEqual(offenders, []);
 });
+
+test("Runs shows a passed human review only for an explicit gate approval", () => {
+  const { stepDocument } = vm.runInNewContext(passSource + logicSource + "\nRunsLogic");
+  const lines = (record) => stepDocument("gate", JSON.stringify(record))?.lines.join("");
+  assert.equal(lines({ decision: "approved", decided_by: "Sam" }), "Passed human review gate · Approved by Sam");
+  assert.equal(lines({ decision: "approved" }), "Passed human review gate");
+  assert.equal(lines({ decision: "rejected", comment: "Needs work" }), undefined);
+  assert.equal(lines({ decision: "approved", publish: {} }), undefined);
+  assert.equal(lines({ status: "completed" }), undefined);
+  assert.equal(stepDocument("gate", ""), null);
+});

@@ -36,6 +36,7 @@ func fullDefinition() Definition {
 		Steps: []Step{
 			{
 				ID:              "every-field",
+				Description:     "Review changes",
 				Service:         "team",
 				Activity:        "Process",
 				Agent:           "demo/lead@v1",
@@ -108,6 +109,7 @@ func TestIntakeAcceptanceHashIsPinned(t *testing.T) {
 	withoutNewTeamFields.Steps[0].Params = nil
 	withoutNewTeamFields.Steps[0].Files = nil
 	withoutNewTeamFields.Steps[0].RunInput = false
+	withoutNewTeamFields.Steps[0].Description = ""
 	withoutReadOnly := withoutNewTeamFields
 	withoutReadOnly.Steps = append([]Step(nil), withoutNewTeamFields.Steps...)
 	withoutReadOnly.Steps[0].ReadOnly = false

@@ -119,7 +119,7 @@ test("a new trigger chooses its input connector, including each Git provider", (
 test("GitHub trigger drafts validate repositories and event types and round-trip cleanly", () => {
   const stored = {
     id: "g1", revision: "r1", name: "Watch claims", source: "github",
-    workflow: "dev/issue-to-pr", workflow_version: 2, enabled: true,
+    workflow: "qa/QA-intake", workflow_version: 2, enabled: true,
     github: { repositories: ["claims"], event_types: ["mention.factory", "pr.opened"], labels: ["bug", "urgent"], branches: ["main"], mention_handle: "@factory", ignore_bots: true, ignore_drafts: false },
   };
   const draft = L.draft(stored);

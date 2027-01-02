@@ -56,7 +56,7 @@ test("confirmAction separates the question title from warning/loss notes and aut
   vm.runInNewContext(`"use strict"; ${helper}\n${dialogSection}`, ctx);
 
   const pending = ctx.confirmAction(
-    "Destroy the dev pod on leetcode/01a23d71adfa7526be3ead4881fce206?\nWarning: a run still uses it (Leetcode / Solve · 2 min ago).\nWork that was not pushed is lost.",
+    "Destroy the dev pod on demo/00000000000070008000000000000001?\nWarning: a run still uses it (Demo / Build · 2 min ago).\nWork that was not pushed is lost.",
     "Destroy",
   );
   const backdrop = appended.at(-1);
@@ -64,12 +64,12 @@ test("confirmAction separates the question title from warning/loss notes and aut
   assert.equal(box.className, "dialog confirm-dialog");
   assert.equal(box.attributes.style, undefined, "confirm-dialog leaves width to responsive CSS rules");
   const title = box.children[0].children[0];
-  assert.deepEqual(title.children, ["Destroy the dev pod on leetcode/01a23d71adfa7526be3ead4881fce206?"]);
+  assert.deepEqual(title.children, ["Destroy the dev pod on demo/00000000000070008000000000000001?"]);
   const notes = box.children[1].children[0];
   assert.equal(notes.className, "confirm-notes");
   assert.equal(notes.children.length, 2);
   assert.equal(notes.children[0].className, "confirm-warning");
-  assert.deepEqual(notes.children[0].children, ["Warning: a run still uses it (Leetcode / Solve · 2 min ago)."]);
+  assert.deepEqual(notes.children[0].children, ["Warning: a run still uses it (Demo / Build · 2 min ago)."]);
   assert.deepEqual(notes.children[1].children, ["Work that was not pushed is lost."]);
 
   box.children[2].children[0].onclick();

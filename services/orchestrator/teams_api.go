@@ -492,7 +492,8 @@ func (s *server) wakeRunningTeam(ctx context.Context, team string) {
 	if err != nil {
 		return
 	}
-	for _, t := range teams {
+	for i := range teams {
+		t := &teams[i]
 		if t.Team == team {
 			if sigErr := s.runner.SignalTeamMessage(ctx, t.WorkflowID); sigErr != nil {
 				s.logger.Warn("signaling team workflow failed", "team", team, "workflow_id", t.WorkflowID, "error", sigErr)
@@ -578,7 +579,8 @@ func (s *server) getChats(w http.ResponseWriter, r *http.Request) {
 	}
 	chats := make([]humanChatView, 0, len(teams))
 	unreadTotal := 0
-	for _, t := range teams {
+	for i := range teams {
+		t := &teams[i]
 		manifest, manErr := s.readTeamManifest(r.Context(), t.Team)
 		if manErr != nil {
 			continue

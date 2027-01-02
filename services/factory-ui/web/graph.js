@@ -31,7 +31,7 @@ const WorkflowGraph = (() => {
   const kinds = () => [...BASE_KINDS, ...L().POD_KINDS];
   const kind = (s) => (kinds().includes(s.service) ? s.service : "custom");
   const inPort = (s) => ({ x: s.position.x + TILE_W / 2, y: s.position.y });
-  const outPort = (s) => ({ x: s.position.x + TILE_W / 2, y: s.position.y + TILE_H });
+  const outPort = (s, w) => ({ x: s.position.x + TILE_W / 2, y: s.position.y + (w?.teamBoxes?.get(s.id)?.h ?? TILE_H) });
   const stepIn = (w, id) => w.steps.find((s) => s.id === id);
 
   // autoLayout gives steps without a position a row per dependency depth; siblings sit side by side.
@@ -45,6 +45,72 @@ const WorkflowGraph = (() => {
       return (depth[s.id] = deps.length ? 1 + Math.max(...deps.map((d) => depthOf(d, seen))) : 0);
     };
     for (const s of w.steps) if (!s.position) s.position = freeSlot(w, depthOf(s));
+  }
+
+  const LAYOUT_MODES = [
+    { id: "original", label: "Original" },
+    { id: "adaptive", label: "Adaptive" },
+    { id: "horizontal", label: "Horizontal" },
+    { id: "rows", label: "Rows" },
+    { id: "run-rows", label: "Run rows" },
+    { id: "layered", label: "Layered" },
+    { id: "compact", label: "Compact" },
+    { id: "spacious", label: "Spacious" },
+  ];
+  const layoutPref = name => `factory.layout.${name}`;
+  const hasTeams = w => w.steps.some(s => s.service === "team");
+  function savedLayout(name) {
+    let saved;
+    try { saved = localStorage.getItem(layoutPref(name)); } catch { /* storage unavailable */ }
+    return LAYOUT_MODES.find(m => m.id === saved) || LAYOUT_MODES.find(m => m.id === "adaptive");
+  }
+  function saveLayout(name, mode) {
+    try { localStorage.setItem(layoutPref(name), mode.id); } catch { /* storage unavailable */ }
+  }
+
+  const expandedTeams = new Set();
+  const teamsShown = w => expandedTeams.has(w.name) && hasTeams(w);
+
+  // Runs shares the editor's presets but never patches stored node positions.
+  function layoutControls(choose, refresh, extras, fitGraph) {
+    let index, workflow;
+    const prefix = extras ? "wf-layout-" : "";
+    const id = part => prefix ? prefix + part : undefined;
+    const menu = ev => openMenu(ev, [
+      ...LAYOUT_MODES.map((m, i) => [
+        `${index === i ? "✓ " : ""}${m.label}`, () => choose(i), "",
+        m.id === "original" ? "Restores the saved or manual node arrangement"
+          : m.id === "run-rows" ? "Places four steps across and one at each turn"
+          : `Applies ${m.label} layout`,
+      ]),
+      "-",
+      ...(extras ? extras() : [["Fit graph to view", fitGraph, "", "Resets pan and zoom to fit the graph"]]),
+    ]);
+    const teams = h("button", { id: id("teams"), type: "button", className: "icon-button canvas-teams",
+      "aria-label": "Expand teams", onclick: () => {
+        if (teamsShown(workflow)) expandedTeams.delete(workflow.name);
+        else expandedTeams.add(workflow.name);
+        closeTeam();
+        refresh();
+      } }, icon("team"));
+    const button = h("button", { id: id("toggle"), type: "button", className: "icon-button canvas-layout-toggle",
+      onclick: () => choose((index + 1) % LAYOUT_MODES.length) }, icon("diagram"));
+    button.addEventListener("contextmenu", menu);
+    const dropdown = h("button", { id: id("menu"), type: "button", className: "canvas-layout-menu",
+      "aria-label": "Layout tools and options", title: "Layout presets and fit view", onclick: menu }, icon("down", 13));
+    const bar = h("div", { id: id("bar"), className: "canvas-layout-bar" }, teams, button, dropdown);
+    function update(i, w) {
+      workflow = w;
+      teams.hidden = !hasTeams(w);
+      teams.title = teamsShown(w) ? "Collapse teams" : "Expand teams";
+      teams.setAttribute("aria-pressed", String(teamsShown(w)));
+      index = i;
+      const mode = LAYOUT_MODES[i], next = LAYOUT_MODES[(i + 1) % LAYOUT_MODES.length];
+      button.title = `Layout: ${mode.label} — switches to ${next.label}`;
+      button.setAttribute("aria-label", `Layout: ${mode.label}`);
+      button.setAttribute("data-layout", mode.id);
+    }
+    return { bar, update };
   }
 
   // layoutGraph computes a Sugiyama-style crossing-minimized layered layout for w.steps.
@@ -94,14 +160,14 @@ const WorkflowGraph = (() => {
         link(prev, s.id);
       }
     }
-    const posIn = (row) => new Map(layers[row].map((id, i) => [id, i]));
+    const layerPositions = (row) => new Map(layers[row].map((id, i) => [id, i]));
     const bary = (id, neighbors, idxMap, fallback) => {
       const ns = (neighbors.get(id) || []).map((n) => idxMap.get(n)).filter((v) => v !== undefined);
       return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : fallback;
     };
     const sortLayer = (row, refRow, neighbors) => {
-      const idxMap = posIn(refRow);
-      const curIdx = posIn(row);
+      const idxMap = layerPositions(refRow);
+      const curIdx = layerPositions(row);
       const score = new Map(layers[row].map((id) => [id, bary(id, neighbors, idxMap, curIdx.get(id))]));
       layers[row].sort((a, b) => (score.get(a) - score.get(b))
         || ((groupOf.get(a) ?? 1e9) - (groupOf.get(b) ?? 1e9))
@@ -113,22 +179,111 @@ const WorkflowGraph = (() => {
       for (let r = maxRow - 1; r >= 0; r--) sortLayer(r, r + 1, children);
     }
     const ranks = layers.map(ids => ids.filter(id => byId.has(id)));
-    const breadth = Math.max(...ranks.map(ids => ids.length));
     function layered(horizontal, dx = COL_W, dy = ROW_H) {
-      const out = {};
-      ranks.forEach((ids, rank) => ids.forEach((id, i) => {
-        const offset = i + (breadth - ids.length) / 2;
-        out[id] = {
-          x: Math.round((horizontal ? rank : offset) * dx),
-          y: TOP + Math.round((horizontal ? offset : rank) * dy),
-        };
-      }));
-      return out;
+      const lines = ranks.map(ids => ids.map(id => w.teamBoxes?.get(id) || { w: TILE_W, h: TILE_H }));
+      const span = line => line.reduce((n, size) => n + (horizontal ? size.h : size.w), 0)
+        + (line.length - 1) * (horizontal ? dy - TILE_H : dx - TILE_W);
+      const widest = Math.max(...lines.map(span));
+      const positions = {};
+      let origin = 0;
+      ranks.forEach((ids, rank) => {
+        const line = lines[rank];
+        let offset = (widest - span(line)) / 2;
+        ids.forEach((id, i) => {
+          const size = line[i];
+          positions[id] = {
+            x: Math.round((horizontal ? origin : offset) + (size.w - TILE_W) / 2),
+            y: TOP + Math.round(horizontal ? offset : origin),
+          };
+          offset += horizontal ? size.h + dy - TILE_H : size.w + dx - TILE_W;
+        });
+        origin += Math.max(...line.map(size => horizontal ? size.w + dx - TILE_W : size.h + dy - TILE_H));
+      });
+      return positions;
     }
     const compact = () => layered(false, Math.round(COL_W * 0.88), Math.round(ROW_H * 0.82));
     if (mode === "horizontal") return layered(true);
     if (mode === "compact") return compact();
     if (mode === "spacious") return layered(false, Math.round(COL_W * 1.2), Math.round(ROW_H * 1.15));
+    if (w.teamBoxes && ["rows", "run-rows", "adaptive"].includes(mode)) {
+      // Break at a team so its width never stretches unrelated rows. Compare the
+      // resulting arrangements using the real frames and routed connections.
+      const ids = ranks.flat();
+      const runRows = mode === "run-rows";
+      const lengths = [0];
+      let teamHeight = 0;
+      for (const id of ids) {
+        const team = w.teamBoxes.get(id);
+        if (team) {
+          teamHeight += team.h + ROW_H - TILE_H;
+          lengths.push(0);
+        } else lengths[lengths.length - 1]++;
+      }
+      // Pick the wrap width before routing. Only Adaptive needs multiple routed candidates.
+      let columns = runRows ? 4 : 1, fit = 0;
+      const longest = Math.max(...lengths);
+      for (let n = 1; !runRows && n <= longest; n++) {
+        const rows = lengths.reduce((sum, length) => sum + Math.ceil(length / n), 0);
+        const scale = Math.min((width - 2 * GRAPH_MARGIN) / Math.max(TEAM_W, (n - 1) * COL_W + TILE_W),
+          (height - 2 * GRAPH_MARGIN) / (teamHeight + rows * ROW_H - (ROW_H - TILE_H)));
+        if (scale > fit) { fit = scale; columns = n; }
+      }
+      function wrapped(n) {
+        const positions = {};
+        let y = TOP, row = [], reverse = false;
+        const flush = () => {
+          if (!row.length) return;
+          const start = (TEAM_W - TILE_W - (row.length - 1) * COL_W) / 2;
+          if (reverse) row.reverse();
+          row.forEach((id, i) => { positions[id] = { x: start + i * COL_W, y }; });
+          row = [];
+          y += ROW_H;
+          reverse = !reverse;
+        };
+        for (const id of ids) {
+          const team = w.teamBoxes.get(id);
+          if (team) {
+            flush();
+            positions[id] = { x: (team.w - TILE_W) / 2, y };
+            y += team.h + ROW_H - TILE_H;
+            reverse = false;
+          } else if (row.length === n && runRows) {
+            const last = row.at(-1);
+            flush();
+            positions[id] = { x: positions[last].x, y };
+            y += ROW_H * 2;
+          } else {
+            if (row.length === n) flush();
+            row.push(id);
+          }
+        }
+        flush();
+        return positions;
+      }
+      const rows = wrapped(columns);
+      if (mode !== "adaptive") return rows;
+      let best = -Infinity, chosen;
+      for (const positions of [layered(true), compact(), rows]) {
+        const candidate = positionTeams(w, positions);
+        const { scale } = fitView(candidate, width, { input: false, height, minScale: 0, maxScale: Infinity });
+        if (scale > best) { best = scale; chosen = positions; }
+      }
+      return chosen;
+    }
+    if (mode === "run-rows") {
+      // Four across, then one step below the end of the row. Leave a lane
+      // for long connections before starting back in the opposite direction.
+      const positions = {};
+      ranks.flat().forEach((id, i) => {
+        const row = Math.floor(i / 5), slot = i % 5;
+        const column = Math.min(slot, 3);
+        positions[id] = {
+          x: (row % 2 ? 3 - column : column) * COL_W,
+          y: TOP + (row * 3 + (slot === 4 ? 1 : 0)) * ROW_H,
+        };
+      });
+      return positions;
+    }
     if (mode !== "rows" && mode !== "adaptive") return layered(false);
 
     // Keep dependency order, reversing alternate rows so consecutive steps meet at each turn.
@@ -224,33 +379,15 @@ const WorkflowGraph = (() => {
     return `M${a.x},${a.y} C${a.x},${a.y + dy} ${b.x},${b.y - dy} ${b.x},${ty}`;
   }
 
-  // dependencyPath draws the arrow from a step to one that depends on it: down from port to
-  // port, or, for a step beside its source, from side to side (see WorkflowLogic.edgeRoute), so
-  // that no arrow runs behind a tile. It ends 9 px before the tile, where the arrowhead touches it.
+  // The fit and the renderer use the same path, including detours on reversed rows.
+  function dependencyRoute(w, from, s) {
+    return L().edgeRoute(box(w, from), box(w, s), w.steps.filter(o => o !== from && o !== s && o.position).map(o => box(w, o)), { w: TILE_W, h: TILE_H });
+  }
+
   function dependencyPath(w, from, s) {
-    const route = L().edgeRoute(from.position, s.position, w.steps.filter((o) => o !== from && o !== s && o.position).map((o) => o.position), { w: TILE_W, h: TILE_H });
-    // Adjacent columns have a clear vertical channel even when a branch goes down.
-    const adjacent = Math.abs(s.position.x - from.position.x);
-    if (route.kind === "down" && adjacent >= TILE_W + 20 && adjacent <= COL_W + 20) {
-      const d = Math.sign(s.position.x - from.position.x);
-      const x = from.position.x + (d > 0 ? TILE_W : 0), y = from.position.y + TILE_H / 2;
-      const end = s.position.x + (d > 0 ? 0 : TILE_W), mid = (x + end) / 2, ty = s.position.y + TILE_H / 2;
-      return `M${x},${y} C${mid},${y} ${mid},${ty} ${end - d * 9},${ty}`;
-    }
-    if (route.kind === "down") return edgePath(outPort(from), inPort(s), bowsLeft(w, from, s));
-    const d = route.dir;
-    const a = { x: from.position.x + (d > 0 ? TILE_W : 0), y: from.position.y + TILE_H / 2 };
-    const b = { x: s.position.x + (d > 0 ? 0 : TILE_W), y: s.position.y + TILE_H / 2 };
-    if (route.kind === "side") {
-      const dx = Math.max(16, Math.abs(b.x - a.x) / 2);
-      return `M${a.x},${a.y} C${a.x + d * dx},${a.y} ${b.x - d * dx},${b.y} ${b.x - d * 9},${b.y}`;
-    }
-    // Under the tiles in between: down the channel beside the source, along the gap under the row, up the channel beside the target.
-    // The channels sit in the middle of the 20 px gap between two columns, and the arrow leaves and
-    // enters below the tiles' middle, so it does not lie on a side-to-side arrow of the same tile.
-    const xa = a.x + d * 10, xb = b.x - d * 10, y = route.y, r = 8, ya = a.y + 14, yb = b.y + 14;
-    return `M${a.x},${ya} Q${xa},${ya} ${xa},${ya + r} L${xa},${y - r} Q${xa},${y} ${xa + d * r},${y}`
-      + ` L${xb - d * r},${y} Q${xb},${y} ${xb},${y - r} L${xb},${yb + r} Q${xb},${yb} ${b.x - d * 9},${yb}`;
+    const route = dependencyRoute(w, from, s);
+    if (route.kind === "down") return edgePath(outPort(from, w), inPort(s), bowsLeft(w, from, s));
+    return route.d;
   }
 
   // laneX is the x of the lane an arrow from port a to port b runs down, or null when it skips no row.
@@ -266,13 +403,13 @@ const WorkflowGraph = (() => {
   // bowsLeft: an arrow within the leftmost column takes the lane left of it.
   const bowsLeft = (w, from, s) => Math.min(from.position.x, s.position.x) <= Math.min(...w.steps.map((x) => x.position.x)) + 1;
 
-  // backEdge is the route of a gate's back edge to the step its rejections go to, or null for
-  // a step without one. A team's outline reaches 8 px past its box, where its stack shows.
+  // backEdge is the route of a back edge to the step that runs again, or null for
+  // a step without one.
   function backEdge(w, s) {
-    const target = s.service === "gate" && s.on_reject ? stepIn(w, s.on_reject) : null;
+    const target = s.on_reject && L().supportsBackEdge(s) ? stepIn(w, s.on_reject) : null;
     if (!target?.position || !s.position || target === s) return null;
-    return L().backEdgeRoute(s.position, target.position, w.steps.filter((o) => o !== s && o !== target && o.position).map((o) => o.position),
-      { w: TILE_W, h: TILE_H }, target.service === "team" ? 8 : 0);
+    return L().backEdgeRoute(box(w, s), box(w, target), w.steps.filter((o) => o !== s && o !== target && o.position).map((o) => box(w, o)),
+      { w: TILE_W, h: TILE_H });
   }
 
   // inputPos places the input node one row above the first steps, centred over them.
@@ -290,10 +427,10 @@ const WorkflowGraph = (() => {
   const GROUP_PAD = 16, GROUP_LABEL = 22;
   function stepGroupBoxes(w) {
     const list = (w?.groups || []).map((b, index) => {
-      const at = (b.nodes || []).map((id) => stepIn(w, id)?.position).filter(Boolean);
+      const at = (b.nodes || []).map((id) => box(w, stepIn(w, id))).filter(Boolean);
       if (!at.length) return null;
-      const minX = Math.min(...at.map((p) => p.x)), maxX = Math.max(...at.map((p) => p.x + TILE_W));
-      const minY = Math.min(...at.map((p) => p.y)), maxY = Math.max(...at.map((p) => p.y + TILE_H));
+      const minX = Math.min(...at.map((p) => p.x)), maxX = Math.max(...at.map((p) => p.x + (p.w ?? TILE_W)));
+      const minY = Math.min(...at.map((p) => p.y)), maxY = Math.max(...at.map((p) => p.y + (p.h ?? TILE_H)));
       return { index, label: b.label || "", nodes: b.nodes || [], x: minX - GROUP_PAD, y: minY - GROUP_PAD - GROUP_LABEL, w: maxX - minX + 2 * GROUP_PAD, h: maxY - minY + 2 * GROUP_PAD + GROUP_LABEL };
     }).filter(Boolean);
     // A frame that holds all the nodes of another, larger one grows by 6 px per frame inside it.
@@ -324,10 +461,16 @@ const WorkflowGraph = (() => {
   // frames of its step groups.
   function bounds(w, input = true, grid = 1) {
     const ip = input ? inputPos(w, grid) : null;
-    const boxes = [...w.steps.map((s) => ({ ...s.position, w: TILE_W, h: TILE_H })), ...(ip ? [{ ...ip, w: TILE_W, h: TILE_H }] : []), ...stepGroupBoxes(w)];
+    const boxes = [...w.steps.map((s) => ({ w: TILE_W, h: TILE_H, ...box(w, s) })), ...(ip ? [{ ...ip, w: TILE_W, h: TILE_H }] : []), ...stepGroupBoxes(w)];
     for (const s of w.steps) for (const d of s.depends_on || []) {
       const f = stepIn(w, d);
-      const x = f ? laneX(outPort(f), inPort(s), bowsLeft(w, f, s)) : null;
+      if (!f) continue;
+      const route = dependencyRoute(w, f, s);
+      if (route.points) {
+        for (const p of route.points) boxes.push({ x: p.x - 8, y: p.y - 8, w: 16, h: 16 });
+        continue;
+      }
+      const x = laneX(outPort(f, w), inPort(s), bowsLeft(w, f, s));
       if (x !== null) boxes.push({ x: x - 8, y: s.position.y, w: 16, h: TILE_H });
     }
     for (const s of w.steps) for (const p of backEdge(w, s)?.points || []) boxes.push({ x: p.x - 8, y: p.y - 8, w: 16, h: 16 });
@@ -348,6 +491,23 @@ const WorkflowGraph = (() => {
     const ox = Math.max(margin, (width - graphW * scale) / 2) - b.minX * scale;
     const oy = (height ? Math.max(margin, (height - graphH * scale) / 2) : margin) - b.minY * scale;
     return { ox, oy, scale, width: graphW * scale + 2 * margin, height: graphH * scale + 2 * margin };
+  }
+
+  // Measure in graph coordinates, independent of the current pan and zoom. This includes
+  // the actual routed paths, labels, groups and team frames, even outside the viewport.
+  function fitDrawing(root, width, height, toolbar = 0) {
+    const b = root.getBBox();
+    const scale = Math.min(width / b.width, (height - toolbar) / b.height);
+    return {
+      scale,
+      ox: (width - b.width * scale) / 2 - b.x * scale,
+      oy: toolbar + (height - toolbar - b.height * scale) / 2 - b.y * scale,
+    };
+  }
+
+  function arrowMarker(defs, prefix) {
+    const marker = el("marker", { id: `${prefix}arrow`, viewBox: "0 0 10 10", refX: 2, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
+    el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--edge)" }, marker);
   }
 
   // drawGraph draws w into svg, replacing what it held, and returns { root, defs }.
@@ -379,17 +539,42 @@ const WorkflowGraph = (() => {
     return { up, down, all };
   }
 
+  // A shared node gets one sector per cycle. The badge leaves the port underneath interactive.
+  const cycleColors = ["#187346", "#b12e3d", "#7243a5", "#9d510e", "#096970", "#99416e"];
+  function drawNumber(tile, annotation, mode, width = TILE_W) {
+    if (!annotation) return;
+    const { depth, cycles } = annotation;
+    const colored = mode === 2;
+    if (depth === null && !(colored && cycles.length)) return;
+    const label = depth === null ? "↻" : String(depth);
+    const radius = Math.max(12, label.length * 4 + 4);
+    const badge = el("g", { class: "node-number", transform: `translate(${width / 2},0)`, "aria-hidden": "true" }, tile);
+    const colors = colored ? cycles.map(i => cycleColors[i % cycleColors.length]) : [];
+    el("circle", { r: radius, stroke: colored ? "#101510" : "var(--text)", "stroke-width": 1.5,
+      fill: colors[0] || (colored ? "#285eaa" : "var(--panel)") }, badge);
+    if (colors.length > 1) colors.forEach((stroke, i) => {
+      el("circle", { r: radius / 2, fill: "none", stroke, "stroke-width": radius, pathLength: colors.length,
+        "stroke-dasharray": `1 ${colors.length - 1}`, "stroke-dashoffset": -i }, badge);
+    });
+    el("text", { "text-anchor": "middle", dy: "0.35em", fill: colored ? "white" : "var(--text)" }, badge).textContent = label;
+    const info = depth === null ? "Dependency cycle" : `Distance from Input ${depth}`;
+    const loops = colors.length ? `, cycles ${cycles.map(i => i + 1).join(", ")}` : "";
+    tile.setAttribute("aria-label", `${tile.getAttribute("aria-label")}, ${info}${loops}`);
+  }
+
   function drawGraph(svg, w, opts = {}) {
     const { subtitle = WorkflowGraph.subtitle, missing = () => "", selected = null, multiSelected = null, highlightFlow = false, stateOf = null, input = false, inputEdge = () => true } = opts;
     svg.replaceChildren();
     const defs = el("defs", {}, svg);
     const prefix = opts.idPrefix || "";
-    const marker = el("marker", { id: `${prefix}arrow`, viewBox: "0 0 10 10", refX: 2, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
-    el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--edge)" }, marker);
+    arrowMarker(defs, prefix);
     const rejectMarker = el("marker", { id: `${prefix}arrow-reject`, viewBox: "0 0 10 10", refX: 2, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
     el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--failed)" }, rejectMarker);
     if (!w || !w.steps.length) return { root: null, defs };
+    const annotations = opts.numberMode ? L().nodeAnnotations(w.steps) : null;
     const flow = highlightFlow && selected ? flowSets(w, selected) : null;
+    const incoming = (from, to) => stateOf && ACTIVE_STATES.includes(stateOf(to)) && (stateOf(from) || "idle") !== "idle"
+      ? { "data-incoming": to } : {};
     const edgeFlow = (fromId, toId) => !flow ? null : ((flow.up.has(fromId) && flow.up.has(toId)) || (flow.down.has(fromId) && flow.down.has(toId))) ? "lit" : "dim";
     const view = opts.view || fitView(w, svg.parentElement?.clientWidth || 600, { input });
     const root = el("g", { class: "graph", transform: `translate(${view.ox},${view.oy}) scale(${view.scale})` }, svg);
@@ -415,12 +600,12 @@ const WorkflowGraph = (() => {
         if (opts.edgeTitle) el("title", {}, g).textContent = opts.edgeTitle(s, d);
         const path = dependencyPath(w, from, s);
         el("path", { d: path, class: "edge-hit" }, g);
-        el("path", { d: path, class: "edge", "marker-end": `url(#${prefix}arrow)` }, g);
+        el("path", { d: path, class: "edge", ...incoming(d, s.id), "marker-end": `url(#${prefix}arrow)` }, g);
         opts.onEdge?.(g, s, d);
       }
     }
 
-    // A gate's back edge: where its rejections go. Dashed, in the failed colour, around the tiles.
+    // Back edges for gate rejections and command failures. Dashed, in the failed colour, around the tiles.
     for (const s of w.steps) {
       const route = backEdge(w, s);
       if (!route) continue;
@@ -430,7 +615,7 @@ const WorkflowGraph = (() => {
       const g = el("g", gAttrs, root);
       el("title", {}, g).textContent = L().backEdgeTip(s, stepIn(w, s.on_reject), titleCase);
       el("path", { d: route.d, class: "edge-hit" }, g);
-      el("path", { d: route.d, class: "back-edge", "marker-end": `url(#${prefix}arrow-reject)` }, g);
+      el("path", { d: route.d, class: "back-edge", ...incoming(s.id, s.on_reject), "marker-end": `url(#${prefix}arrow-reject)` }, g);
       opts.onBackEdge?.(g, s);
     }
 
@@ -449,32 +634,90 @@ const WorkflowGraph = (() => {
       ic.innerHTML = ICONS.run;
       el("text", { x: 34, y: 37, class: "name" }, g).textContent = "Input";
       el("circle", { class: "port", cx: TILE_W / 2, cy: TILE_H, r: 5 }, g);
+      if (annotations) drawNumber(g, { depth: 0, cycles: [] }, opts.numberMode);
       opts.onInput?.(g);
     }
 
-    w.steps.forEach((s, i) => drawTile(root, defs, s, i, { subtitle, missing, selected, multiSelected, dimmed: !!flow && !flow.all.has(s.id), stateOf, prefix, onTile: opts.onTile }));
+    w.steps.forEach((s, i) => {
+      const team = w.teamBoxes?.get(s.id);
+      const dimmed = !!flow && !flow.all.has(s.id);
+      const tile = drawTile(root, defs, s, i, { metrics: opts.metrics, subtitle, missing, selected, multiSelected, dimmed, stateOf, prefix, team,
+        describe: opts.describe, annotation: annotations?.get(s.id), numberMode: opts.numberMode, onTile: opts.onTile });
+      if (!team) return;
+      const ring = el("g", { class: "inline-team run-detail-graph", transform: `translate(${team.x},${team.y + TILE_H})`,
+        role: "group", "aria-label": `${titleCase(s.id)} members`, opacity: dimmed ? .28 : 1 }, root);
+      const update = drawMembers(ring, defs, s, team, prefix, (member, parts) => opts.onMember?.(s, member, parts), opts.metrics);
+      const status = tile.querySelector(".state-word");
+      const refresh = () => {
+        const { teams, active, error } = teamActivity(w, s, opts.trace);
+        update(active);
+        // Team polling can arrive before the full run detail, including on a later pass.
+        if (!status || !opts.trace) return;
+        const state = stateOf(s.id) || "idle";
+        const live = teams.length > 0 && !teamsState.activityError;
+        const current = live ? "running" : state;
+        tile.classList.toggle("active", ACTIVE_STATES.includes(current));
+        tile.classList.toggle("state-running", current === "running");
+        if (state !== "running") tile.classList.toggle(`state-${state}`, !live);
+        const word = STATE_WORD[current] || current;
+        status.textContent = error && current === "running" ? `${word} · Member activity unavailable` : word;
+        tile.setAttribute("aria-label", `Step ${titleCase(s.id)}, ${status.textContent}`);
+      };
+      memberUpdates.set(ring, refresh);
+      refresh();
+    });
     return { root, defs };
   }
 
-  function drawTile(root, defs, s, i, { subtitle, missing, selected, multiSelected, dimmed, stateOf, prefix, onTile }) {
-    const W = TILE_W, H = TILE_H;
+  // Update the open dialog in place so new readings do not interrupt hover or activity.
+  const metricUpdates = new WeakMap();
+  function refreshMetrics(root, metrics) {
+    if (!metrics) return;
+    for (const group of root.querySelectorAll(".agent-stats")) metricUpdates.get(group)(metrics);
+  }
+  function drawMetrics(g, step, member, metrics) {
+    const group = el("g", { class: "agent-stats" }, g);
+    const values = ["Tokens", "Runtime", "Token/s"].map((label, i) => {
+      const y = 20 + i * 15;
+      el("text", { x: 122, y }, group).textContent = label + ":";
+      const value = el("text", { x: TILE_W - 9, y, "text-anchor": "end" }, group);
+      value.textContent = "—";
+      return value;
+    });
+    let current;
+    const update = read => {
+      current = read;
+      const show = rows => {
+        if (read !== current) return;
+        values.forEach((value, i) => { value.textContent = rows?.[i] ?? "—"; });
+      };
+      const rows = read(step, member);
+      if (member) rows.then(show); else show(rows);
+    };
+    metricUpdates.set(group, update);
+    update(metrics);
+  }
+
+  function drawTile(root, defs, s, i, { metrics, subtitle, missing, selected, multiSelected, dimmed, stateOf, prefix, team, member, describe, annotation, numberMode, onTile }) {
+    const W = team?.w ?? TILE_W, H = team?.h ?? TILE_H;
     const gone = missing(s);
     const state = stateOf ? stateOf(s.id) || "idle" : "";
     const isMulti = !!multiSelected?.has(s.id);
     const g = el("g", {
       class: `tile kind-${kind(s)}${selected === s.id ? " selected" : ""}${isMulti ? " multi-selected" : ""}${dimmed ? " flow-dim" : ""}${gone ? " missing" : ""}${state ? ` state-${state}` : ""}`,
-      transform: `translate(${s.position.x},${s.position.y})`,
-      tabindex: 0, role: "button", "data-step": s.id,
+      transform: `translate(${team?.x ?? s.position.x},${s.position.y})`,
+      tabindex: 0, role: "button", ...(member ? { "data-member": s.id } : { "data-step": s.id }),
       "aria-label": `Step ${titleCase(s.id)}:${subtitle(s) ? " " + subtitle(s) : ""}${state ? `, ${STATE_WORD[state] || state}` : ""}`,
     }, root);
+    const stacked = s.service === "team" && !team;
     // Every kind of step has its own outline, all inside the same box so ports and arrows stay put.
     // The keyboard's focus ring: 4 px outside the tile, apart from its selection outline.
-    el("rect", { class: "focus-ring", x: -4, y: s.service === "team" ? -12 : -4, width: W + (s.service === "team" ? 16 : 8), height: H + (s.service === "team" ? 16 : 8), rx: 11, "aria-hidden": "true" }, g);
+    el("rect", { class: "focus-ring", x: -4, y: stacked ? -12 : -4, width: W + (stacked ? 16 : 8), height: H + (stacked ? 16 : 8), rx: 11, "aria-hidden": "true" }, g);
     const outline = L().tileOutline(kind(s), W, H);
     const clip = el("clipPath", { id: `${prefix}tile-clip-${i}` }, defs);
     el("path", { d: outline }, clip);
     // A team is a stack of tiles: two more outlines show behind the front one.
-    if (s.service === "team") for (const d of [8, 4]) el("rect", { class: "stack", x: d, y: -d, width: W, height: H, rx: 8 }, g);
+    if (stacked) for (const d of [8, 4]) el("rect", { class: "stack", x: d, y: -d, width: W, height: H, rx: 8 }, g);
     const body = el("path", { class: "body", d: outline }, g);
     // A workflow node has a band down each side, the flowchart sign for a process defined elsewhere:
     // it holds a whole workflow. Its icon and text move in by the band, as they do by a slanted edge.
@@ -491,10 +734,24 @@ const WorkflowGraph = (() => {
     // In a run, the second line is the step's state: a dot and a word, never colour alone.
     const second = state ? STATE_WORD[state] || state : sub;
     if (!second) ic.setAttribute("transform", `translate(${12 + pad},24)`); // a one-line tile centres its name
-    const shownName = fit(titleCase(s.id), W - 46 - 2 * pad, 8), shownSub = second ? fit(second, W - 24 - 2 * pad - (state ? 12 : 0)) : "";
-    // A tooltip only when the tile cuts its name or second line off, or hides its subtitle for its state.
-    if (gone) el("title", {}, g).textContent = `${titleCase(s.id)}: ${gone} no longer exists`; // the reason, always
-    else if (shownName !== titleCase(s.id) || shownSub !== second || (state && sub)) el("title", {}, g).textContent = sub ? `${titleCase(s.id)}: ${sub}` : titleCase(s.id);
+    const stats = metrics && s.service === "agent";
+    const textWidth = stats ? 126 : W;
+    const shownName = fit(titleCase(s.id), textWidth - 46 - 2 * pad, 8), shownSub = second ? fit(second, textWidth - 24 - 2 * pad - (state ? 12 : 0)) : "";
+    if (stats) drawMetrics(g, member || s.id, member ? s.id : null, metrics);
+    const clipped = shownName !== titleCase(s.id) || shownSub !== second || (state && sub);
+    const warning = gone ? `${titleCase(s.id)}: ${gone} no longer exists` : "";
+    const detail = clipped && !gone ? (sub ? `${titleCase(s.id)}: ${sub}` : titleCase(s.id)) : "";
+    let title;
+    function updateTitle() {
+      const tip = describe ? describe(s) : [detail, stepDescription(s)].filter(Boolean).join("\n");
+      const text = [warning, tip].filter(Boolean).join("\n");
+      if (text) {
+        title ||= el("title", {}, g);
+        title.textContent = text;
+      }
+    }
+    updateTitle();
+    const pending = gone ? null : loadDescription(s, !!describe)?.then(updateTitle);
     el("text", { x: 34 + pad, y: second ? 26 : 37, class: "name" }, g).textContent = shownName;
     if (state) {
       el("circle", { class: `state-dot${state === "blocked" ? " hollow" : ""}`, cx: 16 + pad, cy: 46, r: 4, "aria-hidden": "true" }, g);
@@ -503,37 +760,261 @@ const WorkflowGraph = (() => {
     const inPortEl = el("circle", { class: "port", cx: W / 2, cy: 0, r: 5 }, g);
     // Nothing may depend on a route step, so it has no output port.
     const out = s.service !== "route" ? el("circle", { class: "port", cx: W / 2, cy: H, r: 6 }, g) : null;
-    // A gate has a second output port, Rejected, on its right edge below the corner: clear of
+    // Gates and commands have a second output on their right edge below the corner, clear of
     // the output port at the bottom and of the arrows that enter a tile's side at its middle.
-    const rejected = s.service === "gate" ? el("circle", { class: "port port-reject", cx: W, cy: L().REJECT_PORT_Y, r: 5 }, g) : null;
-    onTile?.(s, { g, body, inPort: inPortEl, out, rejected });
+    const rejected = L().supportsBackEdge(s) && !s.allow_failure ? el("circle", { class: "port port-reject", cx: W, cy: L().REJECT_PORT_Y, r: 5 }, g) : null;
+    drawNumber(g, annotation, numberMode, W);
+    onTile?.(s, { g, body, title, pending, inPort: inPortEl, out, rejected });
+    return g;
   }
 
   // ---- The read-only viewer: one component for the Runs detail and the Workflows page ----
 
-  // A step's description for its tooltip in the enlarged graph: its name and what it runs or
-  // asks, then the description of its agent version (read once per version).
-  const agentDescriptions = new Map(); // "name@vN" -> description, "" when it has none or is gone
-  async function loadDescriptions(def) {
-    const refs = [...new Set((def?.steps || []).map((s) => s.agent).filter((ref) => ref && !agentDescriptions.has(ref)))];
-    await Promise.all(refs.map(async (ref) => {
-      const at = ref.lastIndexOf("@");
-      let text = "";
+  // Reuse the editor's version loaders, including any requests already in flight.
+  const descriptions = new Map();
+  let loadAgent, loadWorkflow;
+  function setDescriptionLoaders(agent, workflow) {
+    loadAgent = agent;
+    loadWorkflow = workflow;
+  }
+  function shortDescription(text) {
+    const chars = Array.from((text || "").trim().replace(/\s+/g, " "));
+    return chars.length > 64 ? chars.slice(0, 63).join("") + "…" : chars.join("");
+  }
+  function setWorkflowDescription(name, version, text) {
+    descriptions.set(`workflow:${WorkflowRef.format(name, version)}`, { text: shortDescription(text) });
+  }
+  function descriptionKey(s, large) {
+    if (s.service === "workflow" && s.workflow) return `workflow:${s.workflow}`;
+    if ((s.service === "agent" || large) && s.agent) return `agent:${s.agent}`;
+    return "";
+  }
+  function inheritedDescription(s, large = false) {
+    return descriptions.get(descriptionKey(s, large))?.text || "";
+  }
+  function stepDescription(s, large = false) {
+    return s.description?.trim() || inheritedDescription(s, large);
+  }
+  function loadDescription(s, large = false) {
+    const key = descriptionKey(s, large);
+    if (!key || s.description?.trim() || !loadAgent) return;
+    if (descriptions.has(key)) return descriptions.get(key).pending;
+    const entry = {};
+    descriptions.set(key, entry);
+    entry.pending = (async () => {
       try {
-        if (at > 0) {
-          const stored = await api("GET", `/api/agents/agents/${encodeURIComponent(ref.slice(0, at))}/${encodeURIComponent(ref.slice(at + 1))}`);
+        let text;
+        if (s.service === "workflow") {
+          const { name, version } = WorkflowRef.parse(s.workflow);
+          text = (await loadWorkflow(name, version)).description;
+        } else {
+          const stored = await loadAgent(s.agent);
           let config = stored?.files?.["agent.json"];
           if (typeof config === "string") config = JSON.parse(config);
           text = typeof config?.description === "string" ? config.description : "";
         }
-      } catch { /* an agent that is gone has no description to show */ }
-      agentDescriptions.set(ref, text);
-    }));
+        entry.text = shortDescription(text);
+      } catch (error) {
+        if (error.status !== 404) notify(`Cannot load description for ${key}: ${error.message}`, "error");
+      } finally {
+        delete entry.pending;
+      }
+    })();
+    return entry.pending;
+  }
+  function loadDescriptions(def) {
+    return Promise.all(def.steps.map((s) => loadDescription(s)));
   }
   function describeStep(s) {
     const sub = subtitle(s);
-    const text = (typeof s.description === "string" && s.description) || agentDescriptions.get(s.agent) || "";
-    return [`${titleCase(s.id)}${sub ? `: ${sub}` : ""}`, text].filter(Boolean).join("\n");
+    return [`${titleCase(s.id)}${sub ? `: ${sub}` : ""}`, stepDescription(s, true)].filter(Boolean).join("\n");
+  }
+
+  // Expanded teams keep their step and ports. Only the drawing gets the larger boxes.
+  const TEAM_W = 800;
+  function teamSize(step) {
+    const members = L().teamMembers(step);
+    const { at, height } = L().teamPlacement(step, members);
+    const spacing = members.length <= 4 ? 1.5 : 2;
+    return { members, at, spacing, w: TEAM_W, h: TILE_H + height * spacing + 24 };
+  }
+  function positionTeams(w, positions) {
+    const teamBoxes = new Map();
+    const steps = w.steps.map(s => {
+      const position = positions[s.id], team = w.teamBoxes.get(s.id);
+      if (team) teamBoxes.set(s.id, { ...team, x: position.x - (team.w - TILE_W) / 2, y: position.y });
+      return { ...s, position };
+    });
+    return { ...w, steps, teamBoxes };
+  }
+
+  function withTeams(w, mode, size) {
+    // Original keeps the manual arrangement and widens occupied columns and rows.
+    const teamBoxes = new Map(), columns = new Set(), rows = new Map();
+    const extra = (TEAM_W - TILE_W) / 2;
+    for (const s of w.steps) if (s.service === "team") {
+      const team = teamSize(s);
+      teamBoxes.set(s.id, team);
+      columns.add(s.position.x);
+      rows.set(s.position.y, Math.max(rows.get(s.position.y) || 0, team.h - TILE_H));
+    }
+    if (mode && mode !== "original") {
+      const graph = { ...w, teamBoxes };
+      return positionTeams(graph, layoutGraph(graph, mode, size));
+    }
+    const positions = {};
+    for (const s of w.steps) {
+      let { x, y } = s.position;
+      for (const column of columns) x += Math.sign(s.position.x - column) * extra;
+      for (const [row, height] of rows) if (s.position.y >= row + TILE_H) y += height;
+      positions[s.id] = { x, y };
+    }
+    return positionTeams({ ...w, teamBoxes }, positions);
+  }
+  const box = (w, s) => w.teamBoxes?.get(s?.id) || s?.position;
+
+  const memberUpdates = new WeakMap();
+  function refreshTeam() {
+    expanded?.render();
+    for (const ring of document.querySelectorAll(".inline-team")) memberUpdates.get(ring)?.();
+  }
+  function drawMembers(ring, defs, step, team, prefix, onMember, metrics) {
+    const points = new Map(team.members.map(m => {
+      const p = team.at.get(m.name);
+      return [m.name, { x: 12 + p.x * (TEAM_W - 24) / 100, y: 12 + team.spacing * p.y }];
+    }));
+    // A two-way channel is one segment with two arrowheads, including group links.
+    const marker = `url(#${prefix}arrow)`;
+    const links = memberGraph(step).steps;
+    const channels = [], tiles = [];
+    for (const target of links) for (const source of target.depends_on) {
+      const both = links.find(s => s.id === source).depends_on.includes(target.id);
+      if (both && source > target.id) continue;
+      const a = points.get(source), b = points.get(target.id);
+      const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+      if (!length) continue;
+      const inset = Math.min(TILE_W / 2 / Math.abs(dx), TILE_H / 2 / Math.abs(dy)) + 11 / length;
+      if (inset >= 0.5) continue;
+      const line = el("line", { class: "inline-channel", x1: a.x + dx * inset, y1: a.y + dy * inset,
+        x2: b.x - dx * inset, y2: b.y - dy * inset, "marker-end": marker, ...(both ? { "marker-start": marker } : {}) }, ring);
+      channels.push({ line, source, target: target.id, both });
+    }
+    for (const [i, m] of team.members.entries()) {
+      const p = points.get(m.name);
+      const role = m.lead ? "Lead" : titleCase(m.kind);
+      const node = { id: m.name, service: m.kind === "human" ? "interactive" : m.kind,
+        agent: m.kind === "agent" ? m.ref : "", workflow: m.kind === "workflow" ? m.ref : "",
+        position: { x: p.x - TILE_W / 2, y: p.y - TILE_H / 2 } };
+      drawTile(ring, defs, node, i, {
+        prefix: `${prefix}member-${step.id}-`, member: step.id, metrics, subtitle: () => role, missing: () => "",
+        describe: describeStep, stateOf: () => "idle",
+        onTile: (_, parts) => {
+          const { g } = parts;
+          if (!onMember) { g.setAttribute("role", "img"); g.removeAttribute("tabindex"); }
+          tiles.push({ g, name: m.name, role, label: g.querySelector(".state-word") });
+          onMember?.(m, parts);
+        },
+      });
+    }
+    return active => {
+      for (const { g, name, role, label } of tiles) {
+        const running = active.has(name);
+        g.classList.toggle("active", running);
+        g.classList.toggle("state-running", running);
+        g.classList.toggle("state-idle", !running);
+        label.textContent = running ? `${role} · Running` : role;
+        g.setAttribute("aria-label", `${titleCase(name)}, ${label.textContent}`);
+      }
+      for (const { line, source, target, both } of channels) {
+        const reverse = both && active.has(source) && !active.has(target);
+        if (active.has(target) || reverse) line.setAttribute("data-incoming", reverse ? source : target);
+        else line.removeAttribute("data-incoming");
+        line.style.animationDirection = reverse ? "reverse" : "normal";
+      }
+    };
+  }
+
+  // Project configured channels onto the same directed graph used for workflow steps.
+  function memberGraph(team) {
+    const members = L().teamMembers(team);
+    const steps = members.map(m => ({ id: m.name, depends_on: [] }));
+    const byName = new Map(steps.map(s => [s.id, s]));
+    const connect = (a, b) => {
+      const target = byName.get(b);
+      if (target && a !== b && byName.has(a) && !target.depends_on.includes(a)) target.depends_on.push(a);
+    };
+    const { pairs, groups = [] } = L().teamChannels(team);
+    for (const pair of pairs) {
+      connect(pair[0], pair[1]);
+      if (!L().channelSender(pair)) connect(pair[1], pair[0]);
+    }
+    for (const group of groups) {
+      for (const sender of group.senders || group.members) for (const member of group.members) connect(sender, member);
+    }
+    return { steps };
+  }
+
+  function matchingTeams(teams, def, step, trace) {
+    return teams.filter(t => t.step === step && (trace
+      ? t.trace_id === trace && (t.team === `teams/${trace}/${step}` || t.team.startsWith(`teams/${trace}/${step}.pass-`))
+      : t.workflow === def.name && t.workflow_version === def.version));
+  }
+
+  function teamActivity(def, step, trace) {
+    const teams = matchingTeams(teamsState.running, def, step.id, trace);
+    const error = teamsState.activityError || teams.find(t => t.activity_error)?.activity_error
+      || (teams.some(t => !Array.isArray(t.active_members)) ? "The team did not report active members" : "");
+    const active = new Set(teamsState.activityError ? [] : teams.flatMap(t => t.active_members || []));
+    return { teams, active, error };
+  }
+
+  // Keep the open team across the run detail's periodic replacement of its SVG.
+  let expanded = null;
+  function closeTeam() { expanded?.close(); }
+  function expandTeam(host, def, step, { key, trace, edit, metrics } = {}) {
+    closeTeam();
+    const status = h("span", { className: "muted", role: "status" });
+    const svg = el("svg", { class: "run-detail-graph team-activity", role: "group", "aria-label": "Team members and channels" });
+    const close = h("button", { type: "button", className: "small", onclick: closeTeam }, "Collapse");
+    const panel = h("section", { className: "expanded-team" },
+      h("div", { className: "row" }, h("strong", {}, titleCase(step.id)), status,
+        edit ? h("button", { type: "button", className: "small", onclick: () => { closeTeam(); edit(); } }, "Edit team") : null, close),
+      svg);
+    panel.addEventListener("keydown", ev => {
+      if (ev.key === "Escape") { ev.stopPropagation(); ev.preventDefault(); closeTeam(); }
+    });
+    let previous;
+    const render = () => {
+      if (edit && (!def.steps.includes(step) || step.service !== "team")) { closeTeam(); return; }
+      const { teams, active, error } = teamActivity(def, step, trace);
+      status.textContent = error ? "Activity unavailable" : !teams.length ? "No active run"
+        : `${active.size} active${teams.length > 1 ? ` across ${teams.length} teams` : ""}`;
+      status.title = error || "";
+      const key = JSON.stringify([step, [...active]]);
+      if (previous === key) return;
+      previous = key;
+      const team = teamSize(step);
+      svg.replaceChildren();
+      if (!team.members.length) { status.textContent = "No members"; return; }
+      svg.setAttribute("viewBox", `0 0 ${TEAM_W} ${team.h - TILE_H}`);
+      const defs = el("defs", {}, svg);
+      arrowMarker(defs, "members-");
+      const now = performance.now();
+      motionStart ??= now;
+      svg.style.setProperty("--run-phase", `${motionStart - now}ms`);
+      const update = drawMembers(svg, defs, step, team, "members-", null, metrics);
+      update(active);
+    };
+    const timer = trace ? null : setInterval(refreshTeams, 3000);
+    expanded = { panel, key, render, setMetrics(read) { metrics = read; refreshMetrics(panel, read); }, close() {
+      if (timer) clearInterval(timer);
+      panel.remove();
+      expanded = null;
+    } };
+    host.append(panel);
+    render();
+    close.focus({ preventScroll: true });
+    if (!trace) refreshTeams();
   }
 
   // viewer draws def read-only in a box that pans (a drag) and zooms (the wheel, around the
@@ -547,17 +1028,29 @@ const WorkflowGraph = (() => {
   //   describe(s): each tile's tooltip; graph: further options of drawGraph (subtitle, missing)
   const views = new Map(); // viewKey -> { ox, oy, scale }
   let panning = false; // a pan in progress: the pages do not redraw the graph under the pointer
+  let motionStart;
   const ACTIVE_STATES = ["running", "waiting"];
   const VIEW_MIN_SCALE = 0.15, VIEW_MAX_SCALE = 2.5;
   function viewer(def, opts = {}) {
     if (!def?.steps?.length) return null;
     const { viewKey = "", large = false, stateOf = null, selected = null, onTile = () => {}, onEnlarge = null, onOpen = null, describe = null } = opts;
-    const w = { ...def, steps: def.steps.map((s) => ({ ...s, position: s.position ? { ...s.position } : undefined })) };
+    let w = { ...def, steps: def.steps.map((s) => ({ ...s, position: s.position ? { ...s.position } : undefined })) };
     autoLayout(w);
     const width = opts.width || 600, maxHeight = opts.height || 360;
-    const fitting = { input: false, minScale: large ? VIEW_MIN_SCALE : 0.35, maxScale: large ? 1 : 0.8, margin: 16 };
+    const trace = opts.graph?.trace;
+    const mode = trace && (w.steps.length > 1 || hasTeams(w)) ? savedLayout(w.name) : null;
+    const toolbar = mode ? 48 : 0;
+    const size = { width, height: maxHeight - toolbar };
+    if ((mode || large) && teamsShown(w)) w = withTeams(w, mode?.id || opts.graph?.layout, size);
+    else if (mode && mode.id !== "original") {
+      const positions = layoutGraph(w, mode.id, size);
+      for (const step of w.steps) step.position = positions[step.id];
+    }
+    const fitting = { input: false, minScale: mode ? 0 : large ? VIEW_MIN_SCALE : 0.35, maxScale: large ? 1 : 0.8, margin: 16 };
     let view = fitView(w, width, fitting);
-    if (view.height > maxHeight) view = fitView(w, width, { ...fitting, height: maxHeight });
+    if (view.height > maxHeight - toolbar) view = fitView(w, width, { ...fitting, height: maxHeight - toolbar });
+    view.oy += toolbar;
+    view.height += toolbar;
     const height = large ? maxHeight : Math.min(maxHeight, Math.ceil(view.height));
     const kept = viewKey ? views.get(viewKey) : null;
     if (kept) view = { ...view, ...kept };
@@ -565,28 +1058,82 @@ const WorkflowGraph = (() => {
     svg.setAttribute("class", `run-graph run-detail-graph${large ? " large" : ""}`);
     svg.setAttribute("role", "group");
     svg.setAttribute("aria-label", opts.label || "Workflow graph");
+    // Run details redraw every three seconds. Keep the same phase across replacement SVGs.
+    if (stateOf) {
+      const now = performance.now();
+      motionStart ??= now;
+      svg.style.setProperty("--run-phase", `${motionStart - now}ms`);
+    }
     svg.setAttribute("width", width);
     svg.setAttribute("height", height);
     let moved = false; // the pointer went far enough to pan: the click that ends it does nothing
     const wrap = h("div", { className: "run-graph-wrap pannable" }, svg,
       onEnlarge ? iconButton("expand", "Enlarge graph", () => onEnlarge(), { className: "icon-button graph-enlarge" }) : null);
+    if (mode) {
+      const refresh = () => {
+        views.delete(`${trace}|small`);
+        views.delete(`${trace}|large`);
+        opts.graph.onLayout();
+      };
+      const controls = layoutControls(index => {
+        saveLayout(w.name, LAYOUT_MODES[index]);
+        refresh();
+      }, refresh, null, () => {
+        Object.assign(view, fitDrawing(root, svg.clientWidth, svg.clientHeight, toolbar));
+        apply();
+        keep();
+      });
+      controls.update(LAYOUT_MODES.indexOf(mode), w);
+      wrap.append(controls.bar);
+    }
+    const tip = large && describe ? h("div", { id: "graph-tip", className: "focus-tip", role: "tooltip", hidden: true }) : null;
+    let activeTile;
+    if (tip) wrap.append(tip);
     const drawn = drawGraph(svg, w, {
-      ...(opts.graph || {}), view, stateOf, selected, idPrefix: opts.idPrefix || "view-",
-      onTile: (s, { g }) => {
-        if (stateOf && ACTIVE_STATES.includes(stateOf(s.id))) g.classList.add("active");
-        const tip = describe?.(s);
-        if (tip) {
-          g.querySelector("title")?.remove();
-          const title = document.createElementNS(SVG_NS, "title");
-          title.textContent = tip;
-          g.prepend(title);
+      ...(opts.graph || {}), view, stateOf, selected, describe, idPrefix: opts.idPrefix || "view-",
+      onMember: (s, member, parts) => bindTile(s, parts, true),
+      onTile: bindTile,
+    });
+    function bindTile(s, { g, title, pending }, member = false) {
+        if (tip && title) {
+          // The SVG title still receives lazy descriptions. Show it ourselves in the dialog.
+          title.remove();
+          const show = () => {
+            if (panning) return;
+            activeTile?.removeAttribute("aria-describedby");
+            activeTile = g;
+            g.setAttribute("aria-describedby", tip.id);
+            tip.textContent = title.textContent;
+            tip.hidden = false;
+            const r = g.getBoundingClientRect();
+            tip.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - tip.offsetWidth - 8))}px`;
+            tip.style.top = `${r.bottom + tip.offsetHeight + 12 > window.innerHeight ? Math.max(8, r.top - tip.offsetHeight - 4) : r.bottom + 4}px`;
+          };
+          const hide = () => {
+            if (activeTile !== g) return;
+            g.removeAttribute("aria-describedby");
+            activeTile = null;
+            tip.hidden = true;
+          };
+          g.addEventListener("pointerenter", show);
+          g.addEventListener("pointerleave", hide);
+          g.addEventListener("focus", show);
+          g.addEventListener("blur", hide);
+          g.addEventListener("pointerdown", hide);
+          pending?.then(() => { if (activeTile === g) show(); });
         }
-        g.addEventListener("click", () => onTile(s.id));
+        if (!member && stateOf && ACTIVE_STATES.includes(stateOf(s.id))) g.classList.add("active");
+        const select = () => {
+          if (s.service === "team" && !w.teamBoxes) {
+            if (!large) onTile(s.id);
+            expandTeam(wrap, w, s, { key: viewKey, trace: opts.graph?.trace, metrics: opts.graph?.metrics });
+          } else onTile(s.id);
+        };
+        g.addEventListener("click", select);
         // A double-click opens the step where it is defined (the Runs detail: on the Workflows page).
         if (onOpen) g.addEventListener("dblclick", (ev) => { ev.stopPropagation(); onOpen(s.id); });
-        g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onTile(s.id); } });
-      },
-    });
+        g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(); } });
+    }
     const root = drawn.root;
     const apply = () => root?.setAttribute("transform", `translate(${view.ox},${view.oy}) scale(${view.scale})`);
     const keep = () => { if (viewKey) views.set(viewKey, { ox: view.ox, oy: view.oy, scale: view.scale }); };
@@ -622,7 +1169,7 @@ const WorkflowGraph = (() => {
       ev.preventDefault();
       const r = svg.getBoundingClientRect();
       const cx = ev.clientX - r.left, cy = ev.clientY - r.top;
-      const next = Math.min(VIEW_MAX_SCALE, Math.max(VIEW_MIN_SCALE, view.scale * Math.exp(-ev.deltaY * 0.0015)));
+      const next = Math.min(Math.max(VIEW_MAX_SCALE, view.scale), Math.max(Math.min(VIEW_MIN_SCALE, view.scale), view.scale * Math.exp(-ev.deltaY * 0.0015)));
       const k = next / view.scale;
       view.ox = cx - (cx - view.ox) * k;
       view.oy = cy - (cy - view.oy) * k;
@@ -630,6 +1177,11 @@ const WorkflowGraph = (() => {
       apply();
       keep();
     }, { passive: false });
+    if (expanded && expanded.key === viewKey) {
+      expanded.setMetrics(opts.graph?.metrics);
+      wrap.append(expanded.panel);
+      expanded.panel.classList.add("restored");
+    }
     return wrap;
   }
 
@@ -645,14 +1197,19 @@ const WorkflowGraph = (() => {
       title, body: holder, width: 4000,
       // onOpen adds a button beside Close that leaves for where the graph is defined.
       footer: [onOpen ? h("button", { type: "button", title: openTip, onclick: () => onOpen() }, openLabel) : null, h("button", { type: "button", onclick: () => dlg.close() }, "Close")],
-      onClose: () => { largeView = null; },
+      onClose: () => { closeTeam(); largeView = null; },
     });
     dlg.box.classList.add("graph-dialog");
     dlg.box.parentElement.classList.add("graph-backdrop");
     let shown = "";
-    const redraw = (d, states = null) => {
+    const redraw = (d, states = null, metrics = graph.metrics) => {
+      graph.metrics = metrics;
       const key = JSON.stringify([d.steps.map((s) => [s.id, states?.(s.id), describeStep(s)]), d.groups, holder.clientWidth, holder.clientHeight]);
-      if (key === shown || panning) return; // a redraw would drop the tooltip under the pointer
+      if (key === shown || panning) {
+        refreshMetrics(holder, metrics);
+        if (expanded?.key === `${viewKey}|large`) expanded.setMetrics(metrics);
+        return;
+      }
       shown = key;
       holder.replaceChildren(viewer(d, {
         viewKey: viewKey ? `${viewKey}|large` : "", large: true, stateOf: states, describe: describeStep, label, graph, idPrefix: "large-",
@@ -660,15 +1217,16 @@ const WorkflowGraph = (() => {
         width: Math.max(320, holder.clientWidth), height: Math.max(240, holder.clientHeight),
       }));
     };
-    largeView = { key: viewKey, redraw, close: () => dlg.close() };
+    largeView = { key: viewKey, redraw, refit: () => { shown = ""; }, close: () => dlg.close() };
     requestAnimationFrame(() => redraw(def, stateOf)); // once the dialog has its size
-    loadDescriptions(def).then(() => { if (largeView?.key === viewKey) redraw(def, stateOf); });
     return largeView;
   }
 
   return {
-    viewer, openLarge, describeStep, loadDescriptions, dragging: () => panning, large: () => largeView,
+    LAYOUT_MODES, layoutControls, layoutPref, savedLayout, saveLayout, hasTeams, teamsShown, withTeams,
+    expandTeam, closeTeam, memberGraph, matchingTeams, refreshTeam,
+    viewer, openLarge, describeStep, loadDescriptions, inheritedDescription, setDescriptionLoaders, setWorkflowDescription, dragging: () => panning, large: () => largeView,
     SVG_NS, TILE_W, TILE_H, BAND_W, TOP, ROW_H, COL_W, GRAPH_MARGIN, KIND_ICON, TYPE_ICON, STATE_WORD,
-    el, kind, subtitle, autoLayout, layoutGraph, freeSlot, inPort, outPort, fit, edgePath, laneX, bowsLeft, dependencyPath, backEdge, inputPos, stepGroupBoxes, bounds, fitView, drawGraph,
+    el, kind, subtitle, autoLayout, layoutGraph, freeSlot, inPort, outPort, fit, edgePath, laneX, bowsLeft, dependencyPath, backEdge, inputPos, stepGroupBoxes, bounds, fitView, fitDrawing, drawGraph,
   };
 })();

@@ -57,8 +57,8 @@ def test_skill_tools_have_system_arguments_and_forward_the_contract(tools: Modul
         "checkout",
         "operation",
     ]
-    assert tools.read_skill("", "course/builder@v2", "run-1", "v3", "git") == "text"
-    tools.run_skill_script("pod1", "course/builder@v2", "run-1", "v3", "git", "release/scripts/tag.sh", ["1.4.0"], 300)
+    assert tools.read_skill("", "test/builder@v2", "run-1", "v3", "git") == "text"
+    tools.run_skill_script("pod1", "test/builder@v2", "run-1", "v3", "git", "release/scripts/tag.sh", ["1.4.0"], 300)
     operation_id = calls[1][1].pop("operation_id")
     assert isinstance(operation_id, str) and len(operation_id) == 64
     assert calls == [
@@ -67,7 +67,7 @@ def test_skill_tools_have_system_arguments_and_forward_the_contract(tools: Modul
             {
                 "tool": "read_skill",
                 "pod": "",
-                "agent": "course/builder@v2",
+                "agent": "test/builder@v2",
                 "run": "run-1",
                 "version": "v3",
                 "skill": "git",
@@ -79,7 +79,7 @@ def test_skill_tools_have_system_arguments_and_forward_the_contract(tools: Modul
             {
                 "tool": "run_skill_script",
                 "pod": "pod1",
-                "agent": "course/builder@v2",
+                "agent": "test/builder@v2",
                 "run": "run-1",
                 "version": "v3",
                 "skill": "git",

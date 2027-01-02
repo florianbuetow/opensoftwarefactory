@@ -96,8 +96,8 @@ test("a saved repository sends the contract's fields, and the token only when on
   assert.equal(repositoryBody({ ...form, timeoutMode: "after_start" }).timeout_mode, "after_start");
   assert.equal("timeout_mode" in repositoryBody({ ...form, timeoutMode: "" }), false, "empty timeout_mode lets server config apply");
   assert.equal(repositoryBody({ ...form, kind: "other" }).kind, "plain");
-  assert.equal(repositoryBody({ ...form, kind: "github", url: "florianbuetow/touchtask" }).url, "https://github.com/florianbuetow/touchtask");
-  assert.equal(repositoryBody({ ...form, kind: "github", url: "github.com/florianbuetow/touchtask.git" }).url, "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(repositoryBody({ ...form, kind: "github", url: "acme/sampleapp" }).url, "https://github.com/acme/sampleapp");
+  assert.equal(repositoryBody({ ...form, kind: "github", url: "github.com/acme/sampleapp.git" }).url, "https://github.com/acme/sampleapp.git");
   assert.equal(repositoryBody({ ...form, kind: "github", url: "git@github.com:acme/site.git" }).url, "git@github.com:acme/site.git");
   assert.equal(repositoryBody({ ...form, kind: "plain", url: "owner/repo" }).url, "owner/repo", "plain repositories are not rewritten");
 });
@@ -133,23 +133,23 @@ test("provider discovery keeps capabilities and never copies credentials", () =>
 
 test("GitHub URLs accept complete and partial forms and derive a valid lowercase name", () => {
   const { normalizeGitHubURL, githubRepoName } = logic();
-  assert.equal(normalizeGitHubURL("https://github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
-  assert.equal(normalizeGitHubURL("https://github.com/florianbuetow/touchtask/", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
-  assert.equal(normalizeGitHubURL("https://www.github.com/florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
-  assert.equal(normalizeGitHubURL("http://github.com/florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
-  assert.equal(normalizeGitHubURL("github.com/florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
-  assert.equal(normalizeGitHubURL("www.github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
-  assert.equal(normalizeGitHubURL("florianbuetow/touchtask", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask");
-  assert.equal(normalizeGitHubURL("/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
-  assert.equal(normalizeGitHubURL("git@github.com:florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
-  assert.equal(normalizeGitHubURL("ssh://git@github.com/florianbuetow/touchtask.git", { httpsOnly: true }), "https://github.com/florianbuetow/touchtask.git");
+  assert.equal(normalizeGitHubURL("https://github.com/acme/sampleapp.git", { httpsOnly: true }), "https://github.com/acme/sampleapp.git");
+  assert.equal(normalizeGitHubURL("https://github.com/acme/sampleapp/", { httpsOnly: true }), "https://github.com/acme/sampleapp");
+  assert.equal(normalizeGitHubURL("https://www.github.com/acme/sampleapp", { httpsOnly: true }), "https://github.com/acme/sampleapp");
+  assert.equal(normalizeGitHubURL("http://github.com/acme/sampleapp", { httpsOnly: true }), "https://github.com/acme/sampleapp");
+  assert.equal(normalizeGitHubURL("github.com/acme/sampleapp", { httpsOnly: true }), "https://github.com/acme/sampleapp");
+  assert.equal(normalizeGitHubURL("www.github.com/acme/sampleapp.git", { httpsOnly: true }), "https://github.com/acme/sampleapp.git");
+  assert.equal(normalizeGitHubURL("acme/sampleapp", { httpsOnly: true }), "https://github.com/acme/sampleapp");
+  assert.equal(normalizeGitHubURL("/acme/sampleapp.git", { httpsOnly: true }), "https://github.com/acme/sampleapp.git");
+  assert.equal(normalizeGitHubURL("git@github.com:acme/sampleapp.git", { httpsOnly: true }), "https://github.com/acme/sampleapp.git");
+  assert.equal(normalizeGitHubURL("ssh://git@github.com/acme/sampleapp.git", { httpsOnly: true }), "https://github.com/acme/sampleapp.git");
   // Invalid or non-GitHub inputs pass through unchanged for backend validation.
   assert.equal(normalizeGitHubURL("only-owner", { httpsOnly: true }), "only-owner");
   assert.equal(normalizeGitHubURL("https://gitlab.com/acme/repo", { httpsOnly: true }), "https://gitlab.com/acme/repo");
   assert.equal(normalizeGitHubURL("https://github.com/acme/repo?x=1", { httpsOnly: true }), "https://github.com/acme/repo?x=1");
   // Derived names are lowercased and sanitized.
-  assert.equal(githubRepoName("https://github.com/florianbuetow/TouchTask.git"), "touchtask");
-  assert.equal(githubRepoName("florianbuetow/My_Repo"), "my-repo");
+  assert.equal(githubRepoName("https://github.com/acme/SampleApp.git"), "sampleapp");
+  assert.equal(githubRepoName("acme/My_Repo"), "my-repo");
   assert.equal(githubRepoName("only-owner"), "");
 });
 
@@ -781,16 +781,16 @@ test("Existing GitHub App installation and public GitHub import work through Con
   assert.equal(partialDlg.title, "Import public GitHub repository");
   const partialName = find(partialDlg.body, (n) => n.id === "gh-public-name");
   const partialUrl = find(partialDlg.body, (n) => n.id === "gh-public-url");
-  partialUrl.value = "florianbuetow/TouchTask";
+  partialUrl.value = "acme/SampleApp";
   await fire(partialUrl, "input");
-  assert.equal(partialName.value, "touchtask", "auto-fills a lowercase name from a partial URL");
+  assert.equal(partialName.value, "sampleapp", "auto-fills a lowercase name from a partial URL");
   await partialDlg.footer[1].onclick();
   await settle();
   assert.equal(partialDlg.closed, true);
   assert.deepEqual(ghCalls.filter((c) => c.method === "POST").at(-1), {
     method: "POST",
     path: "/api/connectors/git/github/public",
-    body: { name: "touchtask", url: "https://github.com/florianbuetow/TouchTask", default_branch: "", setup_command: "", timeout_mode: "since_last_usage" },
+    body: { name: "sampleapp", url: "https://github.com/acme/SampleApp", default_branch: "", setup_command: "", timeout_mode: "since_last_usage" },
   });
 
   const completeDlg = await openImport();
@@ -798,7 +798,7 @@ test("Existing GitHub App installation and public GitHub import work through Con
   const completeUrl = find(completeDlg.body, (n) => n.id === "gh-public-url");
   completeName.value = "custom-name";
   await fire(completeName, "input");
-  completeUrl.value = "github.com/florianbuetow/touchtask.git";
+  completeUrl.value = "github.com/acme/sampleapp.git";
   await fire(completeUrl, "input");
   assert.equal(completeName.value, "custom-name", "manual name is preserved when URL changes");
   await completeDlg.footer[1].onclick();
@@ -807,7 +807,7 @@ test("Existing GitHub App installation and public GitHub import work through Con
   assert.deepEqual(ghCalls.filter((c) => c.method === "POST").at(-1), {
     method: "POST",
     path: "/api/connectors/git/github/public",
-    body: { name: "custom-name", url: "https://github.com/florianbuetow/touchtask.git", default_branch: "", setup_command: "", timeout_mode: "since_last_usage" },
+    body: { name: "custom-name", url: "https://github.com/acme/sampleapp.git", default_branch: "", setup_command: "", timeout_mode: "since_last_usage" },
   });
 });
 
@@ -854,7 +854,7 @@ test("repository and public GitHub import dialogs require confirmation before cl
   assert.equal(ui.questions.at(-1), "Close without saving? [Close]");
   assert.equal(await repoDlg.beforeClose("cancel"), true, "Cancel on untouched form closes without asking");
 
-  ui.field("Name").value = "touchtask";
+  ui.field("Name").value = "sampleapp";
   assert.equal(await repoDlg.beforeClose("cancel"), false, "Cancel on dirty form asks before discarding");
   assert.equal(ui.questions.at(-1), "Discard your unsaved changes? [Discard]");
   ui.answers.confirm = true;
@@ -870,7 +870,7 @@ test("repository and public GitHub import dialogs require confirmation before cl
   ui.answers.confirm = false;
   assert.equal(await importDlg.beforeClose("backdrop"), false);
   assert.equal(ui.questions.at(-1), "Close without saving? [Close]");
-  find(importDlg.body, (n) => n.id === "gh-public-url").value = "florianbuetow/touchtask";
+  find(importDlg.body, (n) => n.id === "gh-public-url").value = "acme/sampleapp";
   assert.equal(await importDlg.beforeClose("backdrop"), false);
   assert.equal(ui.questions.at(-1), "Discard your unsaved changes? [Discard]");
   ui.answers.confirm = true;

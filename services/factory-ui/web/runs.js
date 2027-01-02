@@ -262,6 +262,11 @@ const RunsLogic = (() => {
     try { raw = JSON.parse(text); } catch { return null; }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const word = (value) => (typeof value === "string" ? value : "");
+    if (service === "gate") {
+      if (raw.decision !== "approved" || raw.publish) return null;
+      const reviewer = word(raw.decided_by).trim();
+      return { lines: [reviewer ? `Passed human review gate · Approved by ${reviewer}` : "Passed human review gate"], command: "", output: "" };
+    }
     if (service === "devpod") {
       if (raw.checkouts?.length) return {
         lines: raw.checkouts.map(c => [c.alias, c.path, c.provider, c.instance, c.remote_id, c.repository, c.source_branch, c.source_commit, c.work_branch, c.read_only ? "Read only" : "Writable"].filter(Boolean).join(" · ")),
@@ -298,7 +303,77 @@ const RunsLogic = (() => {
     return found.size ? [...found].sort((x, y) => x - y).map((pass) => ({ team: `${base}.pass-${pass}`, pass })) : [{ team: base, pass: 0 }];
   }
 
-  return { isNode, nodeView, countdown, nodeLines, nodeState, forwardedBy, passSource, passRows, stepLabel, recordKey, teamPaths, roundRows, runEndLine, pullRequest, stepDocument };
+  function metricRows(tokens, ms) {
+    const known = n => Number.isFinite(n) && n >= 0;
+    const compact = n => {
+      if (!known(n)) return "—";
+      let unit = 0;
+      while (Math.round(n) >= 1000 && unit < 3) { n /= 1000; unit++; }
+      return Math.round(n) + ["", "k", "m", "b"][unit];
+    };
+    let runtime = "—";
+    if (known(ms)) {
+      const seconds = Math.round(ms / 1000), minutes = Math.round(ms / 60000);
+      if (ms > 0 && ms < 1000) runtime = "<1s";
+      else if (seconds < 60) runtime = `${seconds}s`;
+      else if (minutes < 60) runtime = `${ms % 60000 ? "~" : ""}${minutes}m`;
+      else runtime = `${Math.floor(minutes / 60)}h${minutes % 60 ? minutes % 60 + "m" : ""}`;
+    }
+    const rate = known(tokens) && known(ms) && ms > 0 ? Math.round(tokens * 1000 / ms) : null;
+    return [compact(tokens), runtime, rate != null && rate < 1e6 ? String(rate) : compact(rate)];
+  }
+
+  function reportedTokens({ usage }) {
+    const input = usage?.prompt_tokens ?? usage?.input_tokens;
+    const output = usage?.completion_tokens ?? usage?.output_tokens;
+    return Number.isFinite(input) && Number.isFinite(output) ? input + output : usage?.total_tokens;
+  }
+
+  // The last prompt already contains all earlier turns and tool results.
+  function chatTokens(log) {
+    const last = log.events?.findLast(e => e.kind === "model_call");
+    if (last) return reportedTokens(last);
+    return log.model_calls > 1 ? null : reportedTokens(log);
+  }
+
+  // Never present a partial total as complete.
+  function total(items, value) {
+    if (!items.length) return null;
+    let sum = 0;
+    for (const item of items) {
+      const n = value(item);
+      if (!Number.isFinite(n) || n < 0) return null;
+      sum += n;
+    }
+    return sum;
+  }
+
+  function agentMetrics(records, final, now = Date.now()) {
+    const groups = new Map(), stats = new Map();
+    for (const { step, attempts } of records) {
+      const id = stepPass(step).step;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(...(attempts || []));
+    }
+    for (const [id, attempts] of groups) {
+      const tokens = total(attempts, chatTokens);
+      const ms = total(attempts, a => {
+        if (a.processing_time_ms != null) return a.processing_time_ms;
+        const end = a.status === "running" && !final ? now : Date.parse(a.finished);
+        return end - Date.parse(a.started);
+      });
+      stats.set(id, metricRows(tokens, ms));
+    }
+    return stats;
+  }
+
+  function memberMetrics(logs) {
+    const tokens = total(logs, chatTokens);
+    const ms = total(logs.flatMap(log => log.events || []), e => Date.parse(e.finished) - Date.parse(e.started));
+    return metricRows(tokens, ms);
+  }
+
+  return { agentMetrics, memberMetrics, metricRows, isNode, nodeView, countdown, nodeLines, nodeState, forwardedBy, passSource, passRows, stepLabel, recordKey, teamPaths, roundRows, runEndLine, pullRequest, stepDocument };
 })();
 
 (() => {
@@ -831,6 +906,38 @@ const RunsLogic = (() => {
 
   let focusedStep = { trace: "", id: "" }; // the step picked out by a click on its tile
 
+  function refreshRunLayout() {
+    WorkflowGraph.large()?.refit();
+    renderDetail();
+  }
+
+  // The trace listing supplies the exact member log revisions. Cache only the small
+  // readings for the selected run, never the transcripts or their messages.
+  const memberReadings = new Map();
+  function graphMetrics(st, records) {
+    const agents = RunsLogic.agentMetrics(records, st.status !== "Running");
+    const logs = st.memberRecords || new Map();
+    for (const key of memberReadings.keys()) if (!logs.has(key)) memberReadings.delete(key);
+    return (id, member) => {
+      if (!member) return agents.get(id);
+      const key = `${id}/${member}`;
+      const files = logs.get(key);
+      if (!files) return Promise.resolve(null);
+      const version = JSON.stringify(files.map(f => [f.id, f.revision, f.created, f.size]));
+      const cached = memberReadings.get(key);
+      if (cached?.version === version) return cached.rows;
+      const rows = Promise.all(files.map(async f => JSON.parse((await loadBlob(f.id)).text)))
+        .then(RunsLogic.memberMetrics)
+        .catch(error => {
+          if (memberReadings.get(key)?.rows === rows) memberReadings.delete(key);
+          notify(`Cannot load metrics for ${key}: ${error.message}`, "error");
+          return null;
+        });
+      memberReadings.set(key, { version, rows });
+      return rows;
+    };
+  }
+
   // runGraph draws a run's workflow version read-only (see WorkflowGraph.drawGraph), each tile
   // in the state stateOf gives its step, fitted to the detail's width and at most 360 px high.
   // onTile(id) answers a click or Enter on a tile. null for a definition without steps.
@@ -840,7 +947,7 @@ const RunsLogic = (() => {
   // click on the empty graph and the Enlarge button.
   function runGraph(def, stateOf, onTile, selected = null, opts = {}) {
     const wrap = WorkflowGraph.viewer(def, {
-      viewKey: opts.trace ? `${opts.trace}|small` : "", stateOf, selected, onTile, onEnlarge: opts.onEnlarge, onOpen: opts.onOpen,
+      graph: { trace: opts.trace, metrics: opts.metrics, onLayout: refreshRunLayout }, viewKey: opts.trace ? `${opts.trace}|small` : "", stateOf, selected, onTile, onEnlarge: opts.onEnlarge, onOpen: opts.onOpen,
       width: Math.max(320, (detail.clientWidth || 640) - 50), height: 360, idPrefix: "run-", label: "Workflow graph of this run",
     });
     return wrap ? h("div", { className: "section" }, wrap) : null;
@@ -849,9 +956,9 @@ const RunsLogic = (() => {
   // enlargeGraph opens a run's graph nearly full screen, to pan and zoom: every tile says what
   // its step is on hover, and a click or Enter on a tile opens that step on the Workflows page,
   // in the version the run used. It follows the run's states while it is open.
-  function enlargeGraph(trace, def, stateOf, workflow, version) {
+  function enlargeGraph(trace, def, stateOf, workflow, version, metrics) {
     WorkflowGraph.openLarge({
-      title: `${titleCase(workflow)}${version ? ` v${version}` : ""}`, def, stateOf, viewKey: trace, label: "Workflow graph of this run",
+      graph: { trace, metrics, onLayout: refreshRunLayout }, title: `${titleCase(workflow)}${version ? ` v${version}` : ""}`, def, stateOf, viewKey: trace, label: "Workflow graph of this run",
       onTile: (id) => { location.hash = WorkflowLogic.formatHash({ workflow, step: id, version: version || 0 }); },
       onOpen: workflow ? () => { location.hash = WorkflowLogic.formatHash({ workflow, version: version || 0 }); } : null,
       openLabel: "Open workflow", openTip: "Opens this version of the workflow on Workflows",
@@ -1248,15 +1355,23 @@ const RunsLogic = (() => {
       return "idle";
     };
     const final = st.status !== "Running";
+    const gateDocs = new Map();
     const [agents, records, known, telemetry, sessions, docs, live, pullText] = await Promise.all([
       Promise.all(rows.map(({ id }) => agentOf(trace, st, def, id, id.includes("/") ? definedStep(id) : null))),
       Promise.all([...(st.records || [])].map(async (step) => ({ step, attempts: await executionRecords(trace, st, step) }))),
       existingAgents(),
       telemetryWarning(),
       sessionFolders(trace, st, def),
-      // A dev pod, command or stop step shows its output document under its name.
+      // A gate can have a separate decision for each pass or round.
       Promise.all(rows.map(async ({ id }) => {
         const service = definedStep(id)?.service;
+        if (service === "gate") {
+          const outputs = [artifactOf(id), ...(st.passes?.[id] || []).map(p => p.artifact), ...(st.rounds?.[id] || []).map(r => r.artifact)];
+          await Promise.all([...new Set(outputs.filter(Boolean))].map(async (key) => {
+            gateDocs.set(key, RunsLogic.stepDocument("gate", await stored(key, final)));
+          }));
+          return null;
+        }
         return ["devpod", "command", "devpod-stop"].includes(service) && artifactOf(id) ? RunsLogic.stepDocument(service, await stored(artifactOf(id), final)) : null;
       })),
       st.devPod ? livePods() : null,
@@ -1281,6 +1396,7 @@ const RunsLogic = (() => {
     // The run leads to its workflow: the version it used, on the Workflows page, at a step when one is named.
     const workflowName = graphDef?.name || r?.workflow || st.workflow || "";
     const workflowHash = (step = "") => WorkflowLogic.formatHash({ workflow: workflowName, step, version: version || 0 });
+    const metrics = graphMetrics(st, records);
     const graph = runGraph(graphDef, stepState, (id) => {
       const gate = waitingGateOf(id);
       if (gate) { location.hash = `#decisions/${encodeURIComponent(`p:${gate.workflow_id}|${gate.step}`)}`; return; }
@@ -1291,9 +1407,9 @@ const RunsLogic = (() => {
       row?.scrollIntoView({ block: "nearest" });
       for (const t of detail.querySelectorAll(".run-graph .tile")) t.classList.toggle("selected", t.dataset.step === id);
     }, focusedStep.trace === trace ? focusedStep.id : null,
-    { trace, onEnlarge: () => enlargeGraph(trace, graphDef, stepState, workflowName, version), onOpen: workflowName ? (id) => { location.hash = workflowHash(id); } : null });
+    { trace, metrics, onEnlarge: () => enlargeGraph(trace, graphDef, stepState, workflowName, version, metrics), onOpen: workflowName ? (id) => { location.hash = workflowHash(id); } : null });
     if (WorkflowGraph.dragging()) return; // a pan is in progress: the next poll redraws
-    if (WorkflowGraph.large()?.key === trace && graphDef?.steps?.length) WorkflowGraph.large().redraw(graphDef, stepState);
+    if (WorkflowGraph.large()?.key === trace && graphDef?.steps?.length) WorkflowGraph.large().redraw(graphDef, stepState, metrics);
     const inputArtifact = r?.input_artifact || metadata?.input_artifact || st.inputArtifact || "";
     const inputRow = inputArtifact
       ? h("li", { className: "no-agent step-input" },
@@ -1379,6 +1495,7 @@ const RunsLogic = (() => {
             // A step that ran again after a rejection has one entry per round under it; the
             // newest round carries the step's own link.
             const rounds = passes.length ? [] : RunsLogic.roundRows(st.rounds?.[id], st.roundCounts?.[id], failedAt(id) ? artifactOf(id) || "" : "");
+            const approval = !passes.length && !rounds.length && !waitingGateOf(id) ? gateDocs.get(artifactOf(id)) : null;
             const ownLink = stepLink(id);
             const link = rounds.length ? null : ownLink;
             // A step without an agent or a link gives its name those columns (see .step-list).
@@ -1404,18 +1521,19 @@ const RunsLogic = (() => {
               notes.length || failureNote ? h("span", { className: "step-notes" },
                 failureNote ? h("span", { className: "step-note error-line" }, failureNote) : null,
                 ...notes.map((line) => h("span", { className: "step-note" }, line))) : null,
-              stepDoc(docs[i], `${trace}/${id}`));
+              stepDoc(approval || docs[i], `${trace}/${id}`));
             // A step after a merge or batch has one entry per pass, indented under it.
             return [row, ...passes.map((p) => {
               const link = passLink(p);
               return h("li", { className: `no-agent step-child step-pass${link ? "" : " no-link"}`, style: `--step-depth:${depth + 1}` }, statusChip(p.state),
-                h("span", { className: "step-name" }, `Pass ${p.pass}`), link);
+                h("span", { className: "step-name" }, `Pass ${p.pass}`), link, p.gate ? null : stepDoc(gateDocs.get(p.artifact), p.artifact));
             }), ...rounds.map((r) => {
               // An earlier round links to what it left, kept as <step>.round-<n>.
               const link = r.current ? ownLink
                 : r.artifact ? h("a", { className: "step-output", href: `#artifacts?trace=${encodeURIComponent(trace)}&object=${encodeURIComponent(r.artifact)}` }, "View output") : null;
+              const output = r.current ? (failedAt(id) || waitingGateOf(id) ? "" : artifactOf(id)) : r.artifact;
               return h("li", { className: `no-agent step-child step-pass step-round${link ? "" : " no-link"}`, style: `--step-depth:${depth + 1}` }, statusChip(r.current ? stepState(id) : "done"),
-                h("span", { className: "step-name" }, `Round ${r.round}`), link);
+                h("span", { className: "step-name" }, `Round ${r.round}`), link, stepDoc(gateDocs.get(output), output));
             })];
           }), runEnd))));
   }
@@ -1459,6 +1577,7 @@ const RunsLogic = (() => {
       const first = !state.timer;
       state.workflow = params.get("workflow") || "";
       state.status = params.get("status") || "";
+      if (state.selected !== path.replace(/^\/+/, "")) WorkflowGraph.closeTeam();
       state.selected = path.replace(/^\/+/, "");
       renderFilters();
       renderTable();
@@ -1466,6 +1585,7 @@ const RunsLogic = (() => {
       if (first) { state.definitions = null; refresh(true); startPolling(); }
     },
     hide() {
+      WorkflowGraph.closeTeam();
       clearInterval(state.timer);
       state.timer = null;
     },

@@ -307,7 +307,7 @@ const factoryWeek = (_, route) => {
   if (route.includes("metric=cost")) return { series: [], coverage: { known: 0, missing: 15 } };
   if (route.includes("metric=input_tokens")) return { series: [{ key: "<nil>", points: [point(567), point(11833)] }], coverage: { known: 2, missing: 9 } };
   if (route.includes("metric=output_tokens")) return { series: [{ key: "<nil>", points: [point(100)] }], coverage: { known: 1, missing: 0 } };
-  return { series: [{ key: "default/workflow-1", points: [point(21270)] }, { key: "egm/full", points: [point(30621)] }], coverage: { known: 2, missing: 0 }, projection: { status: "refreshing" } };
+  return { series: [{ key: "default/workflow-1", points: [point(21270)] }, { key: "qa/QA-intake", points: [point(30621)] }], coverage: { known: 2, missing: 0 }, projection: { status: "refreshing" } };
 };
 
 test("metrics leads with the totals of the period, each with its unit, and says Unknown instead of zero", async () => {
@@ -321,7 +321,7 @@ test("metrics leads with the totals of the period, each with its unit, and says 
 test("metrics compares the groups as ranked bars and draws no trend from single points", async () => {
   const f = setup("metrics", factoryWeek);
   f.context.tabs.metrics.show(); await settle();
-  assert.deepEqual(f.nodes.filter(n => n.className === "metric-bar-row").map(textOf), ["Title(egm/full) 30.6 s", "Title(default/workflow-1) 21.3 s"]);
+  assert.deepEqual(f.nodes.filter(n => n.className === "metric-bar-row").map(textOf), ["Title(qa/QA-intake) 30.6 s", "Title(default/workflow-1) 21.3 s"]);
   assert.ok(f.nodes.some(n => n.tag === "h2" && n.textContent === "Runtime by workflow"));
   const bars = f.nodes.filter(n => n.className === "metric-bar").map(n => n.style);
   assert.equal(bars[0], "width:100%"); assert.ok(parseFloat(bars[1].slice(6)) < 100);
@@ -345,7 +345,7 @@ test("the metrics status line names only what is still counting or missing", asy
 
 test("the metrics trend has day ticks and values with units on the axis and in the hover text", async () => {
   const points = [{ time: "2026-11-21T10:00:00Z", value: 30621 }, { time: "2026-11-24T10:00:00Z", value: 12000 }];
-  const f = setup("metrics", (_, route) => route.includes("/series?") ? { series: [{ key: "egm/full", points }], coverage: { known: 2, missing: 0 } } : { items: [] });
+  const f = setup("metrics", (_, route) => route.includes("/series?") ? { series: [{ key: "qa/QA-intake", points }], coverage: { known: 2, missing: 0 } } : { items: [] });
   f.context.tabs.metrics.show(); await settle();
   const range = f.elements.get("metric-range"); range.value = "custom"; range.onchange();
   f.elements.get("metric-from").value = "2026-11-20T00:00"; f.elements.get("metric-to").value = "2026-11-27T00:00";
@@ -357,7 +357,7 @@ test("the metrics trend has day ticks and values with units on the axis and in t
   assert.ok(labels.every(label => !/\d\d:\d\d:\d\d/.test(label)), "no seconds on the time axis");
   assert.ok(labels.includes("0.0 s") && labels.includes("40.0 s"), "the value axis carries the unit");
   const hover = f.nodes.filter(n => n.tag === "title").map(n => n.textContent);
-  assert.ok(hover.some(text => text.startsWith("Title(egm/full): 30.6 s · ")));
+  assert.ok(hover.some(text => text.startsWith("Title(qa/QA-intake): 30.6 s · ")));
 });
 
 test("Graphs and Prices are named by their tab alone", () => {

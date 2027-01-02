@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // namePattern matches workflow names and step IDs: letters, digits, and dashes. A word may be in
@@ -13,7 +14,7 @@ var namePattern = regexp.MustCompile(`^` + nameSegmentExpr + `$`)
 
 const nameSegmentExpr = `[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?`
 
-// workflowNameExpr is a workflow name: a name in up to three groups, such as ecc/ECC-plan,
+// workflowNameExpr is a workflow name: a name in up to three groups, such as test/Sample-A,
 // each segment as namePattern.
 const workflowNameExpr = nameSegmentExpr + `(/` + nameSegmentExpr + `){0,3}`
 
@@ -47,6 +48,11 @@ func ValidWorkflowName(name string) bool {
 // agentRefPattern matches a pinned agent reference such as intake@v3 or, for an
 // agent in a folder, translation/en-2-de@v1.
 var agentRefPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?){0,3}@v[1-9][0-9]*$`)
+
+// DescriptionHasLineBreaks checks workflow and step descriptions for line separators.
+func DescriptionHasLineBreaks(description string) bool {
+	return strings.ContainsAny(description, "\r\n\v\f\u0085\u2028\u2029")
+}
 
 // Validate checks a definition: valid unique names, known dependencies,
 // an acyclic graph, and the fields each kind of step requires. Any step may
@@ -90,6 +96,9 @@ func validate(d *Definition, limits *OperationalLimits, inherited []WorkspacePod
 		}
 		if s.Service == "" {
 			return fmt.Errorf("workflow %q: step %q needs a service", d.Name, s.ID)
+		}
+		if DescriptionHasLineBreaks(s.Description) || utf8.RuneCountInString(s.Description) > 64 {
+			return fmt.Errorf("workflow %q: step %q description must be a single line of at most 64 characters", d.Name, s.ID)
 		}
 		if s.MaxAttempts < 0 {
 			return fmt.Errorf("workflow %q: step %q max_attempts must not be negative", d.Name, s.ID)
@@ -172,17 +181,17 @@ func validate(d *Definition, limits *OperationalLimits, inherited []WorkspacePod
 		if s.Service != FunctionService && (s.Function != "" || len(s.Params) > 0 || len(s.Files) > 0) {
 			return fmt.Errorf("workflow %q: step %q sets function, params, or files, which only a function step can have", d.Name, s.ID)
 		}
-		if s.MaxRejections != 0 && (s.Service != GateService || s.OnReject == "") {
-			return fmt.Errorf("workflow %q: step %q sets max_rejections, which only a gate step with on_reject can have", d.Name, s.ID)
+		if s.MaxRejections != 0 && ((s.Service != GateService && s.Service != CommandService) || s.OnReject == "") {
+			return fmt.Errorf("workflow %q: step %q sets max_rejections, which only a gate step with on_reject or a command step with on_reject can have", d.Name, s.ID)
 		}
 		if s.MaxRejections < 0 {
-			return fmt.Errorf("workflow %q: gate %q max_rejections must be a positive whole number", d.Name, s.ID)
+			return fmt.Errorf("workflow %q: step %q max_rejections must be a positive whole number", d.Name, s.ID)
 		}
 		if !s.IsNode() && (s.Capacity != 0 || s.Size != 0 || s.InputTimeout != 0) {
 			return fmt.Errorf("workflow %q: step %q sets capacity, size, or input_timeout, which only a merge or batch step can have", d.Name, s.ID)
 		}
-		if s.OnReject != "" && s.Service != GateService {
-			return fmt.Errorf("workflow %q: step %q sets on_reject, which only a gate step can have", d.Name, s.ID)
+		if s.OnReject != "" && s.Service != GateService && s.Service != CommandService {
+			return fmt.Errorf("workflow %q: step %q sets on_reject, which only a gate step or command step can have", d.Name, s.ID)
 		}
 		steps[s.ID] = s
 		seen[strings.ToLower(s.ID)] = true
@@ -235,6 +244,21 @@ func validate(d *Definition, limits *OperationalLimits, inherited []WorkspacePod
 			continue
 		}
 		target, ok := steps[s.OnReject]
+		if s.Service == CommandService {
+			if s.AllowFailure {
+				return fmt.Errorf("workflow %q: command %q cannot combine allow_failure with on_reject", d.Name, s.ID)
+			}
+			if !ok || target.Service != AgentService || !contains(s.DependsOn, target.ID) {
+				return fmt.Errorf("workflow %q: command %q on_reject must name a direct agent dependency", d.Name, s.ID)
+			}
+			for j := range d.Steps {
+				other := &d.Steps[j]
+				if other.ID != s.ID && contains(other.DependsOn, target.ID) {
+					return fmt.Errorf("workflow %q: command %q cannot send work back to %q because %q also depends on it", d.Name, s.ID, target.ID, other.ID)
+				}
+			}
+			continue
+		}
 		if !ok || !target.takesRejections() || s.OnReject == s.ID || !dependents(d, s.OnReject)[s.ID] {
 			return fmt.Errorf("workflow %q: gate %q on_reject must name an agent, interactive, team, or workflow step the gate depends on, not %q", d.Name, s.ID, s.OnReject)
 		}

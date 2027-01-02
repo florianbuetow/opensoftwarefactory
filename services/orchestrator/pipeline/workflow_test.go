@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
+	"go.yaml.in/yaml/v3"
 )
 
 func testOperationalLimits() OperationalLimits {
@@ -717,6 +718,42 @@ func TestStepActivityLoadsInputsAndStoresOutput(t *testing.T) {
 	}
 	if _, err = act(context.Background(), StepRequest{Inputs: []Item{{Source: "x", Artifact: "runs/t/missing", Round: 1}}, OutputArtifact: "runs/t/d"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing input error %v", err)
+	}
+}
+
+func TestStepDescription(t *testing.T) {
+	d := Definition{Name: "test/review", Steps: []Step{{ID: "review", Service: "s"}}}
+	limit := strings.Repeat("😀", 64)
+	for _, text := range []string{"", limit} {
+		d.Steps[0].Description = text
+		if err := Validate(&d); err != nil {
+			t.Fatal(err)
+		}
+		for _, codec := range []struct {
+			marshal   func(any) ([]byte, error)
+			unmarshal func([]byte, any) error
+		}{{json.Marshal, json.Unmarshal}, {yaml.Marshal, yaml.Unmarshal}} {
+			data, err := codec.marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text == "" && strings.Contains(string(data), "description") {
+				t.Fatalf("empty description persisted in %s", data)
+			}
+			var got Definition
+			if err := codec.unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Steps[0].Description != text {
+				t.Fatalf("description changed in %s", data)
+			}
+		}
+	}
+	for _, text := range []string{limit + "a", "a\nb", "a\rb", "a\u2028b"} {
+		d.Steps[0].Description = text
+		if err := Validate(&d); err == nil || !strings.Contains(err.Error(), `step "review" description`) {
+			t.Errorf("description %q: got %v", text, err)
+		}
 	}
 }
 

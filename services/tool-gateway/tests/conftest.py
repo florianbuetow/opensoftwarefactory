@@ -33,7 +33,7 @@ def granted_calls(monkeypatch: pytest.MonkeyPatch) -> None:
         return httpx.Response(
             200,
             json={
-                "agent": "course/builder@v1",
+                "agent": "test/builder@v1",
                 "trace": "run-1",
                 "pod": "pod1",
                 "execution": "e1",

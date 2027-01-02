@@ -344,9 +344,64 @@ test("a failed merge reads as a sentence in the page's words", () => {
 test("Runs draws a node's lines under its name and one entry per pass under a step", () => {
   assert.match(runs, /const notes = RunsLogic\.nodeLines\(nodeOf\(id\), now, titleCase\);/);
   assert.match(runs, /h\("span", \{ className: "step-notes" \}/);
-  assert.match(runs, /h\("span", \{ className: "step-name" \}, `Pass \$\{p\.pass\}`\), link\)/);
+  assert.match(runs, /h\("span", \{ className: "step-name" \}, `Pass \$\{p\.pass\}`\), link, p\.gate \? null : stepDoc\(gateDocs\.get\(p\.artifact\), p\.artifact\)\)/);
   assert.match(runs, /if \(passes\.length\) return null; \/\/ every pass links to its own decision, session, team or output below/);
   // The run status is read through the adapter only.
   assert.equal(runs.split(".nodes").length, 2, "status.nodes is read in nodeView alone");
   assert.match(style, /\.step-list li > \.step-notes \{ grid-column: 2 \/ -1;/);
+});
+
+test("node tokens and rate use reads plus writes when the reported total disagrees", () => {
+  const { agentMetrics, memberMetrics } = runsLogic();
+  const usage = { prompt_tokens: 300, completion_tokens: 112, total_tokens: 112 };
+  const attempt = { usage, processing_time_ms: 2000 };
+  const stats = agentMetrics([{ step: "answer", attempts: [attempt] }], true);
+  assert.deepEqual([...stats.get("answer")], ["412", "2s", "206"]);
+  const call = { kind: "model_call", started: new Date(0).toISOString(), finished: new Date(2000).toISOString(),
+    usage: { input_tokens: 300, output_tokens: 112, total_tokens: 112 } };
+  assert.deepEqual([...memberMetrics([{ events: [call] }])], ["412", "2s", "206"]);
+});
+
+test("a growing chat counts earlier messages once, including across tool calls", () => {
+  const { agentMetrics } = runsLogic();
+  const attempt = { processing_time_ms: 2000, usage: { total_tokens: 650 }, events: [
+    { kind: "model_call", usage: { prompt_tokens: 100, completion_tokens: 50 } },
+    { kind: "tool_call" },
+    { kind: "model_call", usage: { prompt_tokens: 420, completion_tokens: 80 } },
+  ] };
+  const rows = () => [...agentMetrics([{ step: "answer", attempts: [attempt] }], true).get("answer")];
+  assert.deepEqual(rows(), ["500", "2s", "250"]);
+  delete attempt.events[2].usage;
+  assert.deepEqual(rows(), ["—", "2s", "—"]);
+});
+
+test("agent metrics count reported usage once across attempts, passes and rounds", () => {
+  const { agentMetrics } = runsLogic();
+  const records = [
+    { step: "answer.pass-1.round-1", attempts: [
+      { usage: { prompt_tokens: 300, completion_tokens: 112 }, processing_time_ms: 1000 },
+      { usage: { total_tokens: 2000 }, processing_time_ms: 4000, events: [{ kind: "model_call", usage: { total_tokens: 2000 } }] },
+    ] },
+    { step: "answer.pass-2", attempts: [{ usage: { total_tokens: 708 }, processing_time_ms: 5000 }] },
+    { step: "child/answer", attempts: [{ usage: { total_tokens: 1 }, processing_time_ms: 1000 }] },
+  ];
+  const stats = agentMetrics(records, true);
+  assert.deepEqual([...stats.get("answer")], ["3k", "10s", "312"]);
+  assert.deepEqual([...stats.get("child/answer")], ["1", "1s", "1"]);
+});
+
+test("node metrics use unrounded totals, distinguish missing data and exclude team idle time", () => {
+  const { metricRows, memberMetrics } = runsLogic();
+  assert.deepEqual([...metricRows(412, 30000)], ["412", "30s", "14"]);
+  assert.deepEqual([...metricRows(1000000, 237000)], ["1m", "~4m", "4219"]);
+  assert.deepEqual([...metricRows(2000000000, 7380000)], ["2b", "2h3m", "271003"]);
+  assert.deepEqual([...metricRows(null, 0)], ["—", "0s", "—"]);
+  assert.deepEqual([...metricRows(0, 500)], ["0", "<1s", "0"]);
+  const event = (kind, start, end, usage) => ({ kind, started: new Date(start).toISOString(), finished: new Date(end).toISOString(), usage });
+  const events = [event("model_call", 0, 1000, { input_tokens: 300, output_tokens: 100 }),
+    event("tool_call", 1000, 2000), event("model_call", 90000, 92000, { total_tokens: 400 })];
+  assert.deepEqual([...memberMetrics([{ events }])], ["400", "4s", "100"]);
+  const next = event("model_call", 95000, 96000, { total_tokens: 200 });
+  assert.deepEqual([...memberMetrics([{ events }, { events: [next] }])], ["600", "5s", "120"]);
+  assert.deepEqual([...memberMetrics([])], ["—", "—", "—"]);
 });

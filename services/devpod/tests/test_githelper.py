@@ -84,7 +84,7 @@ class HelperCase(unittest.TestCase):
             "url": self.origin,
             "source_branch": "main",
             "work_branch": "agent/work-1",
-            "author_name": "course/feature-builder@v2",
+            "author_name": "test/builder@v2",
             "author_email": "agent@opensoftwarefactory.local",
         }
         body.update(changes)
@@ -136,7 +136,7 @@ class CloneTest(HelperCase):
         self.assertEqual(result["start_commit"], self.first)
         self.assertFalse(result["work_branch_existed"])
         self.assertEqual(run("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=self.workspace), "agent/work-1")
-        self.assertEqual(run("git", "config", "user.name", cwd=self.workspace), "course/feature-builder@v2")
+        self.assertEqual(run("git", "config", "user.name", cwd=self.workspace), "test/builder@v2")
         self.assertEqual(run("git", "config", "user.email", cwd=self.workspace), "agent@opensoftwarefactory.local")
         self.assertTrue(os.path.exists(os.path.join(self.workspace, "src", "panel.py")))
 
@@ -144,7 +144,7 @@ class CloneTest(HelperCase):
         self.clone()
         self.commit()
         self.assertEqual(
-            run("git", "log", "-1", "--format=%an <%ae>", cwd=self.workspace), "course/feature-builder@v2 <agent@opensoftwarefactory.local>"
+            run("git", "log", "-1", "--format=%an <%ae>", cwd=self.workspace), "test/builder@v2 <agent@opensoftwarefactory.local>"
         )
 
     def test_clone_continues_a_work_branch_that_exists_in_the_repository(self):
@@ -454,7 +454,7 @@ class PatchAndViewTest(HelperCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual([item["hash"] for item in result["commits"]], [first, second])
         self.assertEqual(result["commits"][0]["subject"], "Show the payment date")
-        self.assertEqual(result["commits"][0]["author"], "course/feature-builder@v2")
+        self.assertEqual(result["commits"][0]["author"], "test/builder@v2")
         fresh = os.path.join(self.base, "fresh")
         run("git", "clone", "-q", self.origin, fresh, cwd=self.base)
         patch_file = os.path.join(self.base, "work.patch")

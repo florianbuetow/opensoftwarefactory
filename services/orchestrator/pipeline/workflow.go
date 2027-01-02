@@ -86,6 +86,8 @@ type Step struct {
 	Agent      string         `yaml:"agent,omitempty" json:"agent,omitempty"`
 	Agents     []string       `yaml:"agents,omitempty" json:"agents,omitempty"`
 	Question   string         `yaml:"question,omitempty" json:"question,omitempty"`
+	// Description overrides the referenced agent or workflow description on the canvas.
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 	// Workflow names the workflow version a workflow step runs as a child run, such as build@v2.
 	Workflow string `yaml:"workflow,omitempty" json:"workflow,omitempty"`
 	// Workflows, Channels, Human, EntryChannel, and MaxTurns configure a team step; Agent is its
@@ -96,8 +98,8 @@ type Step struct {
 	// MemberPositions keeps where the editor shows the members of a team step, by member name:
 	// x in percent of the panel width, y in pixels. It has no effect on a run.
 	MemberPositions map[string]Point `yaml:"member_positions,omitempty" json:"member_positions,omitempty"`
-	// OnReject names the agent, interactive, team, or workflow step a gate sends its
-	// rejections back to; that step and the steps between it and the gate then run again.
+	// OnReject names the target of a gate rejection or the direct agent dependency
+	// that receives a command’s nonzero exit and runs again before the command.
 	OnReject string `yaml:"on_reject,omitempty" json:"on_reject,omitempty"`
 	// Repository, SourceBranch, SourceCommit, WorkBranch, Name, Protected, and Rules configure a
 	// devpod step. The work branch may hold {trace_id}, the full trace ID. A name reuses the
@@ -634,7 +636,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 	sessions := map[string]PendingSession{}
 	completing := map[string]bool{}
 	teams := map[string]PendingTeam{}
-	// rounds counts the rejections a gate with on_reject has sent back; rejections holds the
+	// rounds counts the rejections each gate or command has sent back; rejections holds the
 	// rejection a team step receives when it runs again.
 	rounds := map[string]int{}
 	rejections := map[string]*TeamRejection{}
@@ -994,6 +996,121 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 		}
 	})
 
+	rejectionLimit := func(s *Step) int {
+		if s.MaxRejections != 0 {
+			return s.MaxRejections
+		}
+		return limits.MaxRejections
+	}
+	rerun := func(again []string, target string, feedback Item, reviewed []Item) {
+		// What a finished step stored is kept as <step>.round-<n> before it runs
+		// again. A team keeps its own history in its channels and files.
+		var keep []KeptStep
+		moved := map[string]KeptStep{}
+		for _, id := range again {
+			items, finished := outputs[id]
+			// A failed command stored evidence but delivered nothing downstream.
+			if id == feedback.Source && kinds[id] == CommandService {
+				items, finished = []Item{{Artifact: feedback.Artifact}}, true
+				feedback.Round = kept[id] + 1
+				feedback.Artifact = fmt.Sprintf("%s.round-%d", feedback.Artifact, feedback.Round)
+			}
+			if !finished || kinds[id] == TeamService {
+				continue
+			}
+			step := KeptStep{Base: ArtifactID(in.Prefix, nameOf(id)), Round: kept[id] + 1}
+			for _, item := range items {
+				step.Keep = append(step.Keep, item.Artifact)
+			}
+			keep = append(keep, step)
+			moved[id] = step
+		}
+		for _, id := range again {
+			delete(extra, id)
+		}
+		if kinds[target] != TeamService {
+			// The target's next run receives, after its normal inputs: the rejection,
+			// its own previous output and any documents reviewed at a gate.
+			items := []Item{feedback}
+			if step, ok := moved[target]; ok {
+				for _, item := range outputs[target] {
+					if id, ok := roundID(item.Artifact, step.Base, step.Round); ok {
+						items = append(items, Item{Source: target, Artifact: id, Round: step.Round, Kind: KindPrevious})
+					}
+				}
+			}
+			for _, item := range reviewed {
+				if item.Source == target {
+					continue
+				}
+				artifact := item.Artifact
+				if step, ok := moved[item.Source]; ok {
+					if id, ok := roundID(artifact, step.Base, step.Round); ok {
+						artifact = id
+					}
+				}
+				items = append(items, Item{Source: item.Source, Artifact: artifact, Round: feedback.Round, Kind: KindReviewed})
+			}
+			extra[target] = items
+		}
+		for id := range moved {
+			kept[id]++
+		}
+		if len(keep) > 0 {
+			for _, id := range again {
+				holds[id]++
+			}
+			pending++
+			request := KeepRoundsRequest{TraceID: in.TraceID, Steps: keep}
+			selector.AddFuture(workflow.ExecuteActivity(ownCtx, KeepRoundsActivity, request), func(f workflow.Future) {
+				pending--
+				for _, id := range again {
+					holds[id]--
+				}
+				if err := f.Get(ctx, nil); err != nil && failure == nil {
+					failure = fmt.Errorf("keeping the results of round %d failed: %w", feedback.Round, err)
+				}
+			})
+		}
+		for _, id := range again {
+			gen[id]++
+			for key, open := range gates {
+				if open.Publish != nil && open.Publish.Step == id {
+					delete(gates, key)
+					delete(publishNext, key)
+					pending--
+					started[id] = false
+				}
+			}
+			if _, waiting := gates[id]; waiting {
+				delete(gates, id)
+				pending--
+				started[id] = false
+			}
+			if _, open := sessions[id]; open && !completing[id] {
+				delete(sessions, id)
+				pending--
+				started[id] = false
+			}
+			if cancelStep := cancels[id]; cancelStep != nil {
+				cancelStep()
+			}
+			for key := range res.Artifacts {
+				if key == id || strings.HasPrefix(key, id+"/") || strings.HasPrefix(key, id+".") {
+					delete(res.Artifacts, key)
+				}
+			}
+			if items, finished := outputs[id]; finished {
+				if id == final {
+					res.Final = res.Final[:len(res.Final)-len(items)]
+				}
+				delete(outputs, id)
+				started[id] = false
+			}
+		}
+		started[feedback.Source] = false
+	}
+
 	decisions := workflow.GetSignalChannel(ctx, DecisionSignal)
 	selector.AddReceive(decisions, func(c workflow.ReceiveChannel, _ bool) {
 		var d Decision
@@ -1104,107 +1221,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 							rejections[target] = rejection
 						}
 					}
-					// What a finished step stored is kept as <step>.round-<n> before it runs
-					// again. A team keeps its own history in its channels and files.
-					var keep []KeptStep
-					moved := map[string]KeptStep{}
-					for _, id := range again {
-						items, finished := outputs[id]
-						if !finished || kinds[id] == TeamService {
-							continue
-						}
-						step := KeptStep{Base: ArtifactID(in.Prefix, nameOf(id)), Round: kept[id] + 1}
-						for _, item := range items {
-							step.Keep = append(step.Keep, item.Artifact)
-						}
-						keep = append(keep, step)
-						moved[id] = step
-					}
-					for _, id := range again {
-						delete(extra, id)
-					}
-					if kinds[target] != TeamService {
-						// The target's next run receives, after its normal inputs: the decision
-						// record with the reason, its own previous output, and the documents
-						// the person was shown, as they were in this round.
-						items := []Item{{Source: gate.Step, Artifact: record.Artifact, Round: gate.Round, Kind: KindRejection}}
-						if step, ok := moved[target]; ok {
-							for _, item := range outputs[target] {
-								if id, ok := roundID(item.Artifact, step.Base, step.Round); ok {
-									items = append(items, Item{Source: target, Artifact: id, Round: step.Round, Kind: KindPrevious})
-								}
-							}
-						}
-						for _, item := range gate.Inputs {
-							if item.Source == target {
-								continue
-							}
-							artifact := item.Artifact
-							if step, ok := moved[item.Source]; ok {
-								if id, ok := roundID(artifact, step.Base, step.Round); ok {
-									artifact = id
-								}
-							}
-							items = append(items, Item{Source: item.Source, Artifact: artifact, Round: gate.Round, Kind: KindReviewed})
-						}
-						extra[target] = items
-					}
-					for id := range moved {
-						kept[id]++
-					}
-					if len(keep) > 0 {
-						for _, id := range again {
-							holds[id]++
-						}
-						pending++
-						request := KeepRoundsRequest{TraceID: in.TraceID, Steps: keep}
-						selector.AddFuture(workflow.ExecuteActivity(ownCtx, KeepRoundsActivity, request), func(f workflow.Future) {
-							pending--
-							for _, id := range again {
-								holds[id]--
-							}
-							if err := f.Get(ctx, nil); err != nil && failure == nil {
-								failure = fmt.Errorf("keeping the results of round %d failed: %w", gate.Round, err)
-							}
-						})
-					}
-					for _, id := range again {
-						gen[id]++
-						for key, open := range gates {
-							if open.Publish != nil && open.Publish.Step == id {
-								delete(gates, key)
-								delete(publishNext, key)
-								pending--
-								started[id] = false
-							}
-						}
-						if _, waiting := gates[id]; waiting {
-							delete(gates, id)
-							pending--
-							started[id] = false
-						}
-						if _, open := sessions[id]; open && !completing[id] {
-							delete(sessions, id)
-							pending--
-							started[id] = false
-						}
-						if cancelStep := cancels[id]; cancelStep != nil {
-							cancelStep()
-						}
-						for key := range res.Artifacts {
-							if key == id || strings.HasPrefix(key, id+"/") || strings.HasPrefix(key, id+".") {
-								delete(res.Artifacts, key)
-							}
-						}
-						if items, finished := outputs[id]; finished {
-							if id == final {
-								res.Final = res.Final[:len(res.Final)-len(items)]
-							}
-							delete(outputs, id)
-							started[id] = false
-						}
-					}
-					started[gate.Step] = false
+					rerun(again, target, Item{Source: gate.Step, Artifact: record.Artifact, Round: gate.Round, Kind: KindRejection}, gate.Inputs)
 					return
 				}
 				if failure == nil && gate.OnReject != "" {
@@ -1338,10 +1355,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 					OnReject: s.OnReject, Round: rounds[s.ID] + 1, Pass: passes[s.ID],
 				}
 				if s.OnReject != "" {
-					gate.MaxRejections = s.MaxRejections
-					if gate.MaxRejections == 0 {
-						gate.MaxRejections = limits.MaxRejections
-					}
+					gate.MaxRejections = rejectionLimit(s)
 				}
 				gates[s.ID] = gate
 				continue
@@ -1452,6 +1466,12 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 					}
 					var out StepResult
 					if err := f.Get(ctx, &out); err != nil {
+						var appErr *temporal.ApplicationError
+						if failure == nil && s.OnReject != "" && rounds[s.ID] < rejectionLimit(s) && errors.As(err, &appErr) && appErr.Type() == "CommandFailed" {
+							rounds[s.ID]++
+							rerun([]string{s.OnReject, s.ID}, s.OnReject, Item{Source: s.ID, Artifact: output, Kind: KindRejection}, nil)
+							return
+						}
 						if failure == nil {
 							failure = fmt.Errorf("step %q failed: %w", s.ID, err)
 						}
@@ -1609,7 +1629,7 @@ func runPipeline(ctx workflow.Context, in *Input, limits *OperationalLimits, hel
 				})
 				continue
 			case TeamService:
-				team := PendingTeam{Step: s.ID, Team: TeamPath(in.Prefix, name), Pass: passes[s.ID]}
+				team := PendingTeam{Step: s.ID, Team: TeamPath(in.Prefix, name), Pass: passes[s.ID], WorkflowVersion: DefinitionVersion(&in.Definition)}
 				teams[s.ID] = team
 				teamIn := TeamInput{
 					ExecutionID: in.ExecutionID, Generation: g + 1,

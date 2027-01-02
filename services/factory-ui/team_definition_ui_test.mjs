@@ -41,17 +41,17 @@ const serialized = (value) => JSON.stringify(value, (key, child) => key === "par
 test("the selected pinned agent definition is appended beneath files", async () => {
   const filesBox = node("aside", {}, node("div", {}, "Files"));
   const { definition, calls } = setup(async () => ({ files: {
-    "systemprompt.md": "# Foreman\n\nCoordinate the team.",
+    "systemprompt.md": "# Lead\n\nCoordinate the team.",
     "agent.json": { models: ["qwen"] },
   } }));
-  await definition.show(filesBox, { name: "foreman", kind: "agent", ref: "leetcode/foreman@v6" });
+  await definition.show(filesBox, { name: "lead", kind: "agent", ref: "demo/lead@v6" });
   assert.equal(filesBox.children.length, 2, "the Files content stays in place");
   const section = filesBox.children[1];
   assert.equal(section.hidden, false);
-  assert.deepEqual(calls, [["GET", "/api/agents/agents/leetcode/foreman/v6"]]);
+  assert.deepEqual(calls, [["GET", "/api/agents/agents/demo/lead/v6"]]);
   assert.match(serialized(section), /Coordinate the team/);
   assert.match(serialized(section), /qwen/);
-  assert.match(serialized(section), /#agents\/leetcode\/foreman\/v6/);
+  assert.match(serialized(section), /#agents\/demo\/lead\/v6/);
 });
 
 test("a later selection wins when an earlier definition finishes loading last", async () => {

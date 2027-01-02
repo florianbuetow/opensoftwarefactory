@@ -53,6 +53,8 @@ const NAV_GROUPS = [
 
 // Icons: 16px, 1.5px stroke, currentColor. Static markup only.
 const ICONS = {
+  team: '<circle cx="8" cy="3" r="2"/><circle cx="3" cy="12" r="2"/><circle cx="13" cy="12" r="2"/><path d="M7 5l-3 5m5-5 3 5M5 12h6"/>',
+  numbers: '<path d="M6 2 4 14M12 2l-2 12M2 6h12M2 10h12"/>',
   metrics: '<path d="M2 2v12h12M5 11V8M9 11V5M13 11V2"/>',
   diagram: '<rect x="2" y="3" width="4" height="4" rx="1"/><rect x="10" y="3" width="4" height="4" rx="1"/><rect x="6" y="10" width="4" height="4" rx="1"/><path d="M6 5h4M4 7v2l4 1M12 7v2l-4 1"/>',
   workflow: '<rect x="2" y="2" width="5" height="4" rx="1"/><rect x="9" y="10" width="5" height="4" rx="1"/><path d="M4.5 6v2.5a1.5 1.5 0 0 0 1.5 1.5h3"/>',
@@ -750,9 +752,9 @@ setInterval(() => {
 }, 30000);
 
 // titleCase shows an identifier such as "small-fix" or "step_1" as "Small Fix" / "Step 1"; a
-// grouped name shows its groups before it ("ecc/ECC-plan" as "ECC / ECC Plan").
-// The factory's acronyms stay in capitals ("ECC Plan", "LLM Gateway"), however the ID was typed.
-const titleCase = (id) => String(id || "").split("/").map((part) => part.split(/[-_\s]+/).filter(Boolean).map((p) => (/^(ai|api|ci|cli|css|ecc|egm|html|http|id|json|llm|mcp|pr|qa|sql|ui|url|uuid|yaml)$/i.test(p) ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1))).join(" ")).filter(Boolean).join(" / ");
+// grouped name shows its groups before it ("api/API-plan" as "API / API Plan").
+// The factory's acronyms stay in capitals ("API Plan", "LLM Gateway"), however the ID was typed.
+const titleCase = (id) => String(id || "").split("/").map((part) => part.split(/[-_\s]+/).filter(Boolean).map((p) => (/^(ai|api|ci|cli|css|html|http|id|json|llm|mcp|pr|qa|sql|ui|url|uuid|yaml)$/i.test(p) ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1))).join(" ")).filter(Boolean).join(" / ");
 
 // midTruncate shortens a long id in the middle, keeping its start and end readable.
 function midTruncate(text, max = 40) {
@@ -1079,7 +1081,7 @@ function createTree(container, { onSelect = () => {}, onContext = null } = {}) {
 }
 
 
-// ---- Groups: names that are paths, such as "ecc/ECC-plan" (ECC-plan in the group ecc) ----
+// ---- Groups: names that are paths, such as "api/API-plan" (API-plan in the group api) ----
 // The sidebars of Workflows, Agents and Policies show them as a tree of groups.
 
 const groupOf = (path) => String(path).split("/").slice(0, -1).join("/");
@@ -1488,6 +1490,7 @@ const runIndex = {
       entry.nestedArtifacts = out.nestedArtifacts;
       entry.records = out.records;
       entry.attemptRecords = out.attemptRecords;
+      entry.memberRecords = out.memberRecords;
       entry.passes = out.passes;
       entry.rounds = out.rounds; // the kept rounds of the steps that ran again after a rejection
       entry.metadata = out.metadata; // whether runs/<trace>/metadata.json exists
@@ -1499,7 +1502,7 @@ const runIndex = {
   },
 
   async outputs(trace, listing) {
-    const prefix = `runs/${trace}/`;
+    const prefix = `runs/${trace}/`, memberRecords = new Map();
     const artifacts = {}, created = {}, nested = new Set(), records = new Set(), attemptRecords = new Map(), nestedArtifacts = {}, passes = {}, rounds = {};
     let failed = false, metadata = false, inputArtifact = "";
     // roundOf finds the entry of one kept round of a step ("build.round-1", also of a pass or
@@ -1533,6 +1536,15 @@ const runIndex = {
     try {
       const t = await traceListings.ask(trace, listing);
       for (const o of t.objects || []) {
+        if (o.id.startsWith(`teams/${trace}/`)) {
+          const member = /^teams\/[^/]+\/([^/]+)\/members\/([^/]+)\.json$/.exec(o.id);
+          if (member) {
+            const key = `${stepPass(member[1]).step}/${member[2]}`;
+            if (!memberRecords.has(key)) memberRecords.set(key, []);
+            memberRecords.get(key).push(o);
+          }
+          continue;
+        }
         if (!o.id.startsWith(prefix)) continue;
         const rest = o.id.slice(prefix.length);
         const step = rest.split("/")[0];
@@ -1577,7 +1589,7 @@ const runIndex = {
     const order = Object.keys(created).sort((a, b) => String(created[a]).localeCompare(String(created[b])));
     for (const ids of attemptRecords.values()) ids.sort((a, b) => Number(/\.attempt-([0-9]+)\.run\.json$/.exec(a)?.[1] || 0) - Number(/\.attempt-([0-9]+)\.run\.json$/.exec(b)?.[1] || 0));
     for (const list of Object.values(rounds)) list.sort((a, b) => a.round - b.round);
-    return { artifacts, order, nested, records, attemptRecords, nestedArtifacts, passes, rounds, failed, metadata, inputArtifact };
+    return { artifacts, order, nested, records, attemptRecords, memberRecords, nestedArtifacts, passes, rounds, failed, metadata, inputArtifact };
   },
 
   // name is what sidebars and tables call a run: its workflow; a run without one is named
@@ -1747,7 +1759,7 @@ function serviceStates(deployments) {
 
 // runWorkflow loads the workflow version a run used, for its graph, once per version; null when
 // it cannot. A run from before its workflow moved into a group names it without the group
-// ("ECC-review" for ecc/ECC-review): the stored workflow of that name in a group stands in.
+// ("API-review" for api/API-review): the stored workflow of that name in a group stands in.
 const runWorkflowCache = new Map();
 function runWorkflow(name, version) {
   const key = `${name}@${version || 0}`;

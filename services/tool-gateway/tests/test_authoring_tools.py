@@ -202,33 +202,33 @@ def test_workflow_create_update_start_and_status(tools: ModuleType, monkeypatch:
     v1_def = {"description": "first", "steps": [{"id": "plan", "service": "agent", "agent": "intake@v1"}]}
     v2_def = {"description": "second", "steps": [{"id": "plan", "service": "agent", "agent": "intake@v2"}]}
 
-    created = tools.workflow_create("ecc/ECC-plan", v1_def)
-    assert created == {"name": "ecc/ECC-plan", "version": 1}
-    assert requests[0].url.raw_path == b"/api/workflows/ecc%2FECC-plan/versions?create=true"
+    created = tools.workflow_create("test/Sample-A", v1_def)
+    assert created == {"name": "test/Sample-A", "version": 1}
+    assert requests[0].url.raw_path == b"/api/workflows/test%2FSample-A/versions?create=true"
     assert requests[0].headers["X-Creator"] == "tool-gateway"
 
     with pytest.raises(ValueError, match="already exists"):
-        tools.workflow_create("ecc/ECC-plan", v1_def)
+        tools.workflow_create("test/Sample-A", v1_def)
 
     with pytest.raises(ValueError, match="unknown workflow"):
         tools.workflow_update("missing", 1, v1_def)
 
-    updated = tools.workflow_update("ecc/ECC-plan", 1, v2_def)
-    assert updated == {"name": "ecc/ECC-plan", "version": 2}
-    assert store["ecc/ECC-plan"][1] == v1_def
-    assert store["ecc/ECC-plan"][2] == v2_def
+    updated = tools.workflow_update("test/Sample-A", 1, v2_def)
+    assert updated == {"name": "test/Sample-A", "version": 2}
+    assert store["test/Sample-A"][1] == v1_def
+    assert store["test/Sample-A"][2] == v2_def
 
     with pytest.raises(ValueError, match="is at version 2, not 1"):
-        tools.workflow_update("ecc/ECC-plan", 1, v2_def)
+        tools.workflow_update("test/Sample-A", 1, v2_def)
 
     with pytest.raises(ValueError, match="at least one step"):
-        tools.workflow_update("ecc/ECC-plan", 2, {"steps": []})
+        tools.workflow_update("test/Sample-A", 2, {"steps": []})
 
-    started = tools.workflow_start("ecc/ECC-plan", 2, "tasks/spec.md")
+    started = tools.workflow_start("test/Sample-A", 2, "tasks/spec.md")
     assert started == {"trace_id": TRACE, "execution_id": "exec-1"}
 
     with pytest.raises(ValueError, match="not found"):
-        tools.workflow_start("ecc/ECC-plan", 2, "tasks/missing.md")
+        tools.workflow_start("test/Sample-A", 2, "tasks/missing.md")
 
     status = tools.workflow_get_status(TRACE)
     assert status["trace_id"] == TRACE
@@ -249,9 +249,9 @@ def test_list_workflow_traces(tools: ModuleType, monkeypatch: pytest.MonkeyPatch
         )
 
     monkeypatch.setattr(tools, "evidence", factory.TraceEvidence("http://evaluation", httpx.MockTransport(handle)))
-    result = tools.list_workflow_traces("ecc/ECC-plan", 2)
+    result = tools.list_workflow_traces("test/Sample-A", 2)
     assert seen[0].url.path == "/api/evidence/traces"
-    assert seen[0].url.params["workflow"] == "ecc/ECC-plan"
+    assert seen[0].url.params["workflow"] == "test/Sample-A"
     assert seen[0].url.params["workflow_version"] == "2"
     assert result == {"traces": [{"trace_id": TRACE, "execution_id": "exec-1", "input_artifact_id": f"runs/{TRACE}/input"}]}
 

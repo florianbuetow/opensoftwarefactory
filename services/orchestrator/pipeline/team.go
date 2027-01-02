@@ -207,6 +207,9 @@ func (l *OperationalLimits) Validate() error {
 // TeamWorkflowName is the registered Temporal workflow type of the team loop.
 const TeamWorkflowName = "Team"
 
+// ActiveMembersQuery reports the names of all in-flight turns in a team workflow.
+const ActiveMembersQuery = "active_members"
+
 // TeamTurnActivity is the agent service's activity that runs one turn of a team member.
 const TeamTurnActivity = "TeamTurn"
 
@@ -337,9 +340,10 @@ type TeamOutput struct {
 // PendingTeam describes a team step that is running. Team is the blob prefix of the team.
 // Pass is the pass of a team that runs after a merge or batch.
 type PendingTeam struct {
-	Step string `json:"step"`
-	Team string `json:"team"`
-	Pass int    `json:"pass,omitempty"`
+	Step            string `json:"step"`
+	Team            string `json:"team"`
+	WorkflowVersion int    `json:"workflow_version"`
+	Pass            int    `json:"pass,omitempty"`
 }
 
 // TeamRejection is the gate rejection a team receives when it runs again.
@@ -663,6 +667,13 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 	}
 	lead := MemberName(in.Step.Agent)
 
+	running := map[string]bool{}
+	if err := workflow.SetQueryHandler(ctx, ActiveMembersQuery, func() ([]string, error) {
+		return workflow.DeterministicKeys(running), nil
+	}); err != nil {
+		return StepResult{}, err
+	}
+
 	open := OpenTeamRequest{TraceID: in.TraceID, Team: in.Team, Step: in.Step, Inputs: in.Inputs, Run: in.Run, Rejection: in.Rejection}
 	var opened OpenTeamResult
 	if err := workflow.ExecuteActivity(ownCtx, OpenTeamActivity, open).Get(ctx, &opened); err != nil {
@@ -681,7 +692,6 @@ func Team(ctx workflow.Context, in *TeamInput) (StepResult, error) {
 	coopShutdown := false
 	coopWrapSent := false
 	forceShutdown := false
-	running := map[string]bool{}
 	agentSettings := map[string]AgentExecutionSettings{}
 	if in.ResolveAgentSettings {
 		for _, m := range in.Step.TeamMembers() {

@@ -944,3 +944,70 @@ test("the team viewer sidebar marks workflow members with a Workflow label and d
   assert.equal(byName["broken-flow"].className, "teamview-member-workflow teamview-member-failed");
   assert.deepEqual(plain(byName["broken-flow"].children.map((c) => c.textContent)), ["broken-flow", "Workflow", "Failed"]);
 });
+
+function activityPolls() {
+  const requests = [], updates = [];
+  const context = {
+    api: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+    WorkflowGraph: { refreshTeam: () => updates.push(plain(context.state)) },
+  };
+  vm.runInNewContext(`${teams}\nglobalThis.state = teamsState;`, context);
+  const poll = () => context.refreshTeams();
+  const reply = (index, members) => requests[index].resolve({
+    teams: members === null ? [] : [{ team: "teams/test/dispatch", active_members: members }],
+  });
+  return { poll, requests, reply, updates };
+}
+
+test("late team responses cannot replace a newer handoff or clear its animation", async () => {
+  const { poll, requests, reply, updates } = activityPolls();
+  const first = poll(), second = poll(), handoff = poll();
+  reply(2, ["subagent"]);
+  await handoff;
+  reply(0, ["foreman"]);
+  requests[1].reject(new Error("older poll failed"));
+  await Promise.all([first, second]);
+  assert.equal(updates.length, 1);
+  assert.deepEqual(updates[0].running[0].active_members, ["subagent"]);
+  assert.equal(updates[0].activityError, "");
+});
+
+test("one empty team snapshot during a turn change never clears the highlight, confirmed idle does", async () => {
+  for (const gap of [[], null]) {
+    const { poll, reply, requests, updates } = activityPolls();
+    const start = poll();
+    reply(0, ["foreman"]);
+    await start;
+    const handoff = poll();
+    reply(1, gap);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 3);
+    assert.equal(updates.length, 1);
+    reply(2, ["subagent"]);
+    await handoff;
+    assert.deepEqual(updates[1].running[0].active_members, ["subagent"]);
+    const finish = poll();
+    reply(3, gap);
+    await new Promise(resolve => setImmediate(resolve));
+    reply(4, gap);
+    await finish;
+    assert.deepEqual(updates[2].running.flatMap(t => t.active_members), []);
+    assert.equal(requests.length, 5);
+  }
+});
+
+test("a delayed idle confirmation cannot erase activity from a newer poll", async () => {
+  const { poll, reply, updates } = activityPolls();
+  const start = poll();
+  reply(0, ["foreman"]);
+  await start;
+  const idle = poll();
+  reply(1, []);
+  await new Promise(resolve => setImmediate(resolve));
+  const next = poll();
+  reply(3, ["subagent"]);
+  await next;
+  reply(2, []);
+  await idle;
+  assert.deepEqual(updates.map(update => update.running[0].active_members), [["foreman"], ["subagent"]]);
+});

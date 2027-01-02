@@ -16,7 +16,7 @@ import (
 import "opensoftwarefactory/orchestrator/pipeline"
 
 // Workflows live in the blobstore, one object per version:
-// workflows/<name>/v<N>/workflow.json, where the name may hold groups (ecc/ECC-plan). A
+// workflows/<name>/v<N>/workflow.json, where the name may hold groups (test/Sample-A). A
 // directory that holds version directories is a workflow; any other directory is a group.
 const (
 	workflowPrefix       = "workflows"

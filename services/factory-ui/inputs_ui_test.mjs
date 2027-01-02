@@ -64,8 +64,8 @@ test("a run from the editor names the version on the canvas; without one it runs
   await Inputs.runAgain("team demo");
   assert.equal(calls[1][1], "/api/orchestrator/workflows/team%20demo/runs");
   // A grouped name is one part of the path.
-  await Inputs.runAgain("ecc/ECC-plan", 3);
-  assert.equal(calls[2][1], "/api/orchestrator/workflows/ecc%2FECC-plan/runs?version=3");
+  await Inputs.runAgain("api/API-plan", 3);
+  assert.equal(calls[2][1], "/api/orchestrator/workflows/api%2FAPI-plan/runs?version=3");
 });
 
 test("a run is refused while the editor has unsaved edits", async () => {
@@ -87,7 +87,7 @@ test("the Text input takes a file from the file dialog or a drop, and only a tex
 
 test("a started run opens on Runs, as whatever is created opens", async () => {
   const { Inputs, context } = setup();
-  await Inputs.runAgain("ecc/ECC-plan", 3);
+  await Inputs.runAgain("api/API-plan", 3);
   assert.equal(context.error, undefined);
   assert.equal(context.location.hash, "#runs/t1", "the new run, by the trace ID the orchestrator returned");
   assert.match(source, /location\.hash = started === 1 && last \? `#runs\/\$\{encodeURIComponent\(last\)\}` : `#runs\?workflow=\$\{encodeURIComponent\(workflow\)\}`;/, "several runs open as the workflow's runs");

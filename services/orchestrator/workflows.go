@@ -106,10 +106,6 @@ func (s *server) getWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c.view(&def))
 }
 
-func descriptionHasLineBreaks(description string) bool {
-	return strings.ContainsAny(description, "\r\n\v\f\u0085\u2028\u2029")
-}
-
 // patchWorkflowDescription updates only the description of one stored workflow version.
 // Descriptions are version-specific, but editing one does not create a new workflow version.
 func (s *server) patchWorkflowDescription(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +131,7 @@ func (s *server) patchWorkflowDescription(w http.ResponseWriter, r *http.Request
 		s.fail(w, http.StatusBadRequest, errors.New("description is required"))
 		return
 	}
-	if descriptionHasLineBreaks(*body.Description) {
+	if pipeline.DescriptionHasLineBreaks(*body.Description) {
 		s.fail(w, http.StatusBadRequest, errors.New("description must not contain line breaks"))
 		return
 	}
@@ -297,7 +293,7 @@ func (s *server) postWorkflowVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	def := body.Definition
-	if descriptionHasLineBreaks(def.Description) {
+	if pipeline.DescriptionHasLineBreaks(def.Description) {
 		s.fail(w, http.StatusBadRequest, errors.New("description must not contain line breaks"))
 		return
 	}

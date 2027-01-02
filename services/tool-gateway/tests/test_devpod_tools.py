@@ -27,7 +27,7 @@ DEVPOD_TOOLS = [
     "get_pull_request",
     "comment_on_pull_request",
 ]
-WHO = ("pod1", "course/builder@v1", "run-1")
+WHO = ("pod1", "test/builder@v1", "run-1")
 
 # The calls a fake connector service received: the URL path and the JSON body of each.
 type Calls = list[tuple[str, dict[str, Any]]]
@@ -86,7 +86,7 @@ def test_each_tool_forwards_its_arguments_with_pod_agent_and_run(tools: ModuleTy
     tools.get_pull_request(*WHO)
     tools.comment_on_pull_request(*WHO, body="Checks pass.")
     assert {path for path, _ in calls} == {"/api/devpods/pod1/tool"}
-    assert all(body["agent"] == "course/builder@v1" and body["run"] == "run-1" for _, body in calls)
+    assert all(body["agent"] == "test/builder@v1" and body["run"] == "run-1" for _, body in calls)
     assert [(body["tool"], body["args"]) for _, body in calls] == [
         ("list_files", {"path": "."}),
         ("list_files", {"path": "src"}),
@@ -174,7 +174,7 @@ def test_a_run_without_a_dev_pod_is_told_so_and_nothing_is_sent(tools: ModuleTyp
     monkeypatch.setattr(tools, "connectors", fake_connectors({"ok": True, "result": "x"}, calls))
     for pod in ("", "../other", "a/b"):
         with pytest.raises(ValueError, match="this run has no dev pod"):
-            tools.read_file(pod, "course/builder@v1", "run-1", path="a.py")
+            tools.read_file(pod, "test/builder@v1", "run-1", path="a.py")
     assert calls == []
 
 
@@ -215,7 +215,7 @@ def test_a_long_refusal_reaches_the_model_whole(monkeypatch: pytest.MonkeyPatch)
                 "method": "tools/call",
                 "params": {
                     "name": "run_command",
-                    "arguments": {"pod": "pod1", "agent": "course/builder@v1", "run": "run-1", "command": "a; b"},
+                    "arguments": {"pod": "pod1", "agent": "test/builder@v1", "run": "run-1", "command": "a; b"},
                 },
             },
         ).json()["result"]

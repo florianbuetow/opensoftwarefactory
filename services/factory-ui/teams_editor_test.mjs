@@ -164,48 +164,48 @@ test("a renamed workflow is followed by workflow nodes, teams, and channels", ()
 
 test("a grouped workflow member is named by the last part of its name, as the orchestrator names it", () => {
   const { memberName, teamMembers, removeMember, teamProblems, defaultChannels } = logic();
-  assert.equal(memberName("ecc/ECC-plan@v1"), "ECC-plan");
-  assert.equal(memberName("ecc/review/code-review"), "code-review");
-  const s = { id: "team", service: "team", agent: "ecc/planner@v1", agents: ["ecc/coder@v1"], workflows: ["ecc/ECC-plan@v1", "ops/deploy@v3"] };
+  assert.equal(memberName("api/API-plan@v1"), "API-plan");
+  assert.equal(memberName("api/review/code-review"), "code-review");
+  const s = { id: "team", service: "team", agent: "api/planner@v1", agents: ["api/coder@v1"], workflows: ["api/API-plan@v1", "ops/deploy@v3"] };
   assert.deepEqual(plain(teamMembers(s).map((m) => [m.name, m.kind, m.ref])), [
-    ["planner", "agent", "ecc/planner@v1"], ["coder", "agent", "ecc/coder@v1"], ["ECC-plan", "workflow", "ecc/ECC-plan@v1"], ["deploy", "workflow", "ops/deploy@v3"],
+    ["planner", "agent", "api/planner@v1"], ["coder", "agent", "api/coder@v1"], ["API-plan", "workflow", "api/API-plan@v1"], ["deploy", "workflow", "ops/deploy@v3"],
   ]);
-  assert.deepEqual(plain(defaultChannels(s)), [["planner", "coder"], ["planner", "ECC-plan"], ["planner", "deploy"]]);
-  assert.deepEqual(plain(removeMember(s, "ECC-plan")), { agents: ["ecc/coder@v1"], workflows: ["ops/deploy@v3"] });
+  assert.deepEqual(plain(defaultChannels(s)), [["planner", "coder"], ["planner", "API-plan"], ["planner", "deploy"]]);
+  assert.deepEqual(plain(removeMember(s, "API-plan")), { agents: ["api/coder@v1"], workflows: ["ops/deploy@v3"] });
   // Two workflows of one name in different groups would be one member.
-  assert.deepEqual(plain(teamProblems({ ...s, workflows: ["ecc/deploy@v1", "ops/deploy@v3"] })), ["Two members would be named deploy: ecc/deploy@v1 and ops/deploy@v3"]);
+  assert.deepEqual(plain(teamProblems({ ...s, workflows: ["api/deploy@v1", "ops/deploy@v3"] })), ["Two members would be named deploy: api/deploy@v1 and ops/deploy@v3"]);
 });
 
 test("a workflow moved to another group keeps its channels and places; a new last part renames them", () => {
   const { renameWorkflowRefs } = logic();
-  const team = () => ({ id: "t", service: "team", agent: "demo/lead@v1", workflows: ["ecc/ECC-plan@v2"], channels: [["lead", "ECC-plan"]], member_positions: { "ECC-plan": { x: 20, y: 90 } } });
-  const moved = [{ name: "root", steps: [{ id: "n", service: "workflow", workflow: "ecc/ECC-plan@v2" }, team()] }];
-  renameWorkflowRefs(moved, "ecc/ECC-plan", "plans/ECC-plan");
-  assert.equal(moved[0].steps[0].workflow, "plans/ECC-plan@v2");
-  assert.deepEqual(plain(moved[0].steps[1].workflows), ["plans/ECC-plan@v2"]);
-  assert.deepEqual(plain(moved[0].steps[1].channels), [["lead", "ECC-plan"]], "the member keeps its name");
-  assert.deepEqual(plain(moved[0].steps[1].member_positions), { "ECC-plan": { x: 20, y: 90 } });
+  const team = () => ({ id: "t", service: "team", agent: "demo/lead@v1", workflows: ["api/API-plan@v2"], channels: [["lead", "API-plan"]], member_positions: { "API-plan": { x: 20, y: 90 } } });
+  const moved = [{ name: "root", steps: [{ id: "n", service: "workflow", workflow: "api/API-plan@v2" }, team()] }];
+  renameWorkflowRefs(moved, "api/API-plan", "plans/API-plan");
+  assert.equal(moved[0].steps[0].workflow, "plans/API-plan@v2");
+  assert.deepEqual(plain(moved[0].steps[1].workflows), ["plans/API-plan@v2"]);
+  assert.deepEqual(plain(moved[0].steps[1].channels), [["lead", "API-plan"]], "the member keeps its name");
+  assert.deepEqual(plain(moved[0].steps[1].member_positions), { "API-plan": { x: 20, y: 90 } });
   const renamed = [{ name: "root", steps: [team()] }];
-  renameWorkflowRefs(renamed, "ecc/ECC-plan", "ecc/plan");
-  assert.deepEqual(plain(renamed[0].steps[0].workflows), ["ecc/plan@v2"]);
+  renameWorkflowRefs(renamed, "api/API-plan", "api/plan");
+  assert.deepEqual(plain(renamed[0].steps[0].workflows), ["api/plan@v2"]);
   assert.deepEqual(plain(renamed[0].steps[0].channels), [["lead", "plan"]]);
   assert.deepEqual(plain(renamed[0].steps[0].member_positions), { plan: { x: 20, y: 90 } });
 });
 
 test("a grouped workflow travels in the hash as one part and comes back from it", () => {
   const { parseHash, formatHash } = logic();
-  assert.equal(formatHash({ workflow: "ecc/ECC-plan", step: "plan" }), "#workflows/ecc%2FECC-plan/plan");
-  assert.equal(formatHash({ workflow: "ecc/ECC-plan", version: 2, path: ["ops/deploy@v1"] }), "#workflows/ecc%2FECC-plan?version=2&path=ops%2Fdeploy%40v1");
-  for (const value of [{ workflow: "ecc/review/code-review", step: "plan", version: 2, path: ["ecc/ECC-plan@v1", "root"] }, { workflow: "ecc/ECC-plan", step: "", version: 0, path: [] }]) {
+  assert.equal(formatHash({ workflow: "api/API-plan", step: "plan" }), "#workflows/api%2FAPI-plan/plan");
+  assert.equal(formatHash({ workflow: "api/API-plan", version: 2, path: ["ops/deploy@v1"] }), "#workflows/api%2FAPI-plan?version=2&path=ops%2Fdeploy%40v1");
+  for (const value of [{ workflow: "api/review/code-review", step: "plan", version: 2, path: ["api/API-plan@v1", "root"] }, { workflow: "api/API-plan", step: "", version: 0, path: [] }]) {
     assert.deepEqual(plain(parseHash(formatHash(value).slice("#workflows".length))), value);
   }
   // A link typed with plain slashes is read by the names there are.
-  const names = ["ecc/ECC-plan", "ecc/review/code-review", "demo"];
-  assert.deepEqual(plain(parseHash("/ecc/ECC-plan/plan", names)), { workflow: "ecc/ECC-plan", step: "plan", version: 0, path: [] });
-  assert.deepEqual(plain(parseHash("/ecc/review/code-review", names)), { workflow: "ecc/review/code-review", step: "", version: 0, path: [] });
+  const names = ["api/API-plan", "api/review/code-review", "demo"];
+  assert.deepEqual(plain(parseHash("/api/API-plan/plan", names)), { workflow: "api/API-plan", step: "plan", version: 0, path: [] });
+  assert.deepEqual(plain(parseHash("/api/review/code-review", names)), { workflow: "api/review/code-review", step: "", version: 0, path: [] });
   assert.deepEqual(plain(parseHash("/demo/plan", names)), { workflow: "demo", step: "plan", version: 0, path: [] });
-  assert.deepEqual(plain(parseHash("/ecc%2FECC-plan/plan", names)), { workflow: "ecc/ECC-plan", step: "plan", version: 0, path: [] });
-  assert.deepEqual(plain(parseHash("/ecc/ECC-plan/plan")), { workflow: "ecc", step: "ECC-plan", version: 0, path: [] }, "without the names, the first part is the workflow");
+  assert.deepEqual(plain(parseHash("/api%2FAPI-plan/plan", names)), { workflow: "api/API-plan", step: "plan", version: 0, path: [] });
+  assert.deepEqual(plain(parseHash("/api/API-plan/plan")), { workflow: "api", step: "API-plan", version: 0, path: [] }, "without the names, the first part is the workflow");
 });
 
 test("a workflow reference pins a version; a bare name means the newest", () => {
@@ -505,28 +505,33 @@ test("every member tile has a port; a drag from it onto another member adds thei
   assert.match(style, /\.team-port \{/);
 });
 
-test("an arrow to a step beside its source runs from side to side, and under the tiles in between", () => {
+test("dependencies leave the bottom or right and enter the top or left, even across a reversed row", () => {
   const { edgeRoute } = logic();
   const size = { w: 220, h: 64 }, col = 268, row = 136;
   const at = (c, r) => ({ x: c * col, y: 40 + r * row });
-  // Below the source: from the bottom port to the top port, as before, however many rows down or columns aside.
-  assert.deepEqual(plain(edgeRoute(at(0, 0), at(0, 1), [], size)), { kind: "down" });
-  assert.deepEqual(plain(edgeRoute(at(0, 0), at(2, 1), [at(1, 0)], size)), { kind: "down" });
-  assert.deepEqual(plain(edgeRoute(at(1, 0), at(0, 3), [], size)), { kind: "down" });
-  // Beside it in the same row: out of the facing side, to the right or to the left.
-  assert.deepEqual(plain(edgeRoute(at(0, 0), at(1, 0), [at(2, 0), at(0, 1)], size)), { kind: "side", dir: 1 });
-  assert.deepEqual(plain(edgeRoute(at(1, 0), at(0, 0), [], size)), { kind: "side", dir: -1 });
-  // A tile dragged a little up or down is still beside its source; one that overlaps it sideways is not.
-  assert.deepEqual(plain(edgeRoute(at(0, 0), { x: col, y: 40 + 30 }, [], size)), { kind: "side", dir: 1 });
-  assert.deepEqual(plain(edgeRoute(at(0, 0), { x: col, y: 40 - 50 }, [], size)), { kind: "side", dir: 1 });
-  assert.deepEqual(plain(edgeRoute(at(0, 0), { x: 100, y: 40 }, [], size)), { kind: "down" });
-  // Other tiles in between: under them, along the gap below the row (24 px under the lowest tile).
-  assert.deepEqual(plain(edgeRoute(at(0, 0), at(2, 0), [at(1, 0)], size)), { kind: "under", dir: 1, y: 40 + 64 + 24 });
-  assert.deepEqual(plain(edgeRoute(at(3, 0), at(0, 0), [at(1, 0), { x: 2 * col, y: 40 + 10 }, at(1, 1)], size)), { kind: "under", dir: -1, y: 50 + 64 + 24 });
-  assert.deepEqual(plain(edgeRoute(at(0, 0), at(2, 0), [at(1, 1), at(3, 0)], size)), { kind: "side", dir: 1 }, "tiles of other rows or beyond the target are not in the way");
+  const route = (from, to, others = []) => plain(edgeRoute(from, to, others, size));
+  assert.deepEqual(route(at(0, 0), at(0, 1)), { kind: "down" });
+  assert.deepEqual(route(at(0, 0), at(2, 1), [at(1, 0)]), { kind: "down" });
+  assert.deepEqual(route(at(1, 0), at(0, 3)), { kind: "down" });
+  assert.deepEqual(route(at(0, 0), at(1, 0)).points, [{ x: 220, y: 72 }, { x: 259, y: 72 }]);
+  const reverse = route(at(1, 0), at(0, 0));
+  assert.equal(reverse.clear, true);
+  assert.deepEqual(reverse.points[0], { x: 378, y: 104 });
+  assert.deepEqual(reverse.points.at(-1), { x: 110, y: 26 });
+  for (const [from, to, others] of [
+    [at(0, 0), at(2, 0), [at(1, 0)]],
+    [at(3, 0), at(0, 0), [at(1, 0), { x: 2 * col, y: 50 }, at(1, 1)]],
+    [at(0, 0), { x: col, y: 70 }, []],
+    [at(1, 2), at(1, 0), [at(1, 1)]],
+  ]) {
+    const path = route(from, to, others);
+    assert.equal(path.clear, true);
+    assert.deepEqual(path.points[0], { x: from.x + size.w, y: from.y + size.h / 2 });
+    assert.deepEqual(path.points.at(-1), { x: to.x - 9, y: to.y + size.h / 2 });
+  }
   // The canvas draws every dependency by this decision.
   assert.match(source, /const path = dependencyPath\(w, from, s\);/);
-  assert.match(source, /if \(route\.kind === "down"\) return edgePath\(outPort\(from\), inPort\(s\), bowsLeft\(w, from, s\)\);/);
+  assert.match(source, /if \(route\.kind === "down"\) return edgePath\(outPort\(from, w\), inPort\(s\), bowsLeft\(w, from, s\)\);/);
 });
 
 test("a channel's direction is stored as its sender first and one-way third", () => {

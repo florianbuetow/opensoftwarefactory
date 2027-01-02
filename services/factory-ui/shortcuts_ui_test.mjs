@@ -110,10 +110,10 @@ test("names keep the factory's acronyms in capitals, the Agents tree reads in ti
   const app = read("app.js"), registry = read("registry.js"), runs = read("runs.js"), workflows = read("workflows.js");
   const context = {};
   vm.runInNewContext(`${app.slice(app.indexOf("const titleCase"), app.indexOf("// midTruncate"))}\nglobalThis.t = titleCase;`, context);
-  assert.equal(context.t("ecc/ECC-plan"), "ECC / ECC Plan", "one form for a group and a name");
+  assert.equal(context.t("api/API-plan"), "API / API Plan", "one form for a group and a name");
   assert.equal(context.t("llm-gateway"), "LLM Gateway");
   assert.equal(context.t("api-review"), "API Review");
-  assert.equal(context.t("egm/EGM-goldfish-style"), "EGM / EGM Goldfish Style");
+  assert.equal(context.t("qa/QA-intake-check"), "QA / QA Intake Check");
   assert.equal(context.t("small-fix"), "Small Fix");
   assert.equal(context.t("review-elephant"), "Review Elephant");
   assert.match(runs, /return text\.replace\(\/\^\[A-Za-z\]\+\/, \(word\) => titleCase\(word\)\);/, '"LLM gateway: 404", never "Llm"');

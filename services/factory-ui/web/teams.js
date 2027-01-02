@@ -419,11 +419,38 @@ const TeamsLogic = (() => {
 
 const teamsState = { running: [], loaded: false };
 
+let teamPoll = 0, appliedTeamPoll = 0;
 async function refreshTeams() {
+  const poll = ++teamPoll;
+  const read = async () => {
+    const { teams } = await api("GET", "/api/orchestrator/teams");
+    if (!Array.isArray(teams)) throw new Error("Missing team list");
+    return teams;
+  };
   try {
-    teamsState.running = (await api("GET", "/api/orchestrator/teams")).teams || [];
+    let teams = await read();
+    if (poll < appliedTeamPoll) return;
+    // A turn can finish between the orchestrator's team and member queries.
+    // Confirm a disappearance once, before publishing an empty frame to the graph.
+    const byPath = new Map(teams.map(t => [t.team, t]));
+    const dropped = teamsState.running.some(previous => {
+      if (!previous.active_members?.length) return false;
+      const next = byPath.get(previous.team);
+      return !next || (!next.activity_error && next.active_members?.length === 0);
+    });
+    if (dropped) {
+      teams = await read();
+      if (poll < appliedTeamPoll) return;
+    }
+    teamsState.running = teams;
     teamsState.loaded = true;
-  } catch { /* the last answer stays; a team that is not listed is shown as not running */ }
+    teamsState.activityError = "";
+  } catch (error) {
+    if (poll < appliedTeamPoll) return;
+    teamsState.activityError = error.message;
+  }
+  appliedTeamPoll = poll;
+  WorkflowGraph.refreshTeam();
 }
 const teamRunning = (team) => teamsState.running.some((t) => t.team === team);
 

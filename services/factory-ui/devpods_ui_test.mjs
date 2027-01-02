@@ -300,11 +300,10 @@ test("a back edge leaves the Rejected port and runs up the channel beside the co
   const gate = at(0, 3), target = at(0, 1), others = [at(0, 0), at(0, 2), at(1, 2)];
   const route = backEdgeRoute(gate, target, others, SIZE);
   assert.equal(route.clear, true);
-  assert.deepEqual(plain(route.points), [{ x: 220, y: 468 }, { x: 248, y: 468 }, { x: 248, y: 196 }, { x: 229, y: 196 }], "it ends 9 px before the tile, where the arrowhead touches it");
-  assert.equal(route.d, "M220,468 L240,468 Q248,468 248,460 L248,204 Q248,196 240,196 L229,196");
+  assert.deepEqual(plain(route.points), [{ x: 220, y: 468 }, { x: 244, y: 468 }, { x: 244, y: 424 },
+    { x: -24, y: 424 }, { x: -24, y: 196 }, { x: -9, y: 196 }], "the arrowhead meets the target on its input side");
+  assert.match(route.d, /^M220,468 L236,468 Q244,468 244,460 .* L-9,196$/);
   assert.deepEqual(crossings(route, gate, target, others), []);
-  // A team's stack reaches 8 px past its box: the edge ends before it.
-  assert.equal(backEdgeRoute(gate, target, others, SIZE, 8).points.at(-1).x, 237);
 });
 
 test("a back edge to a step in another column goes through the gap between two rows, never across a tile", () => {
@@ -314,7 +313,7 @@ test("a back edge to a step in another column goes through the gap between two r
   const route = backEdgeRoute(gate, target, others, SIZE);
   assert.equal(route.clear, true);
   assert.deepEqual(crossings(route, gate, target, others), []);
-  assert.deepEqual(plain(route.points.at(-1)), { x: 229, y: 60 }, "into the target's right side");
+  assert.deepEqual(plain(route.points.at(-1)), { x: -9, y: 60 }, "into the target's left side");
   assert.ok(route.points.length > 4, "it turns through a gap between rows");
   // A target right of the gate is entered from its left side.
   const left = backEdgeRoute(at(0, 2), at(2, 0), [at(1, 0), at(1, 1), at(0, 1), at(1, 2)], SIZE);
@@ -336,11 +335,11 @@ test("on the editor's grid a back edge never crosses or touches a tile, wherever
     if (cells.length < 2) continue;
     const g = cells.splice(random(cells.length), 1)[0], t = cells.splice(random(cells.length), 1)[0];
     const gate = at(...g), target = at(...t), others = cells.map((c) => at(...c));
-    const route = backEdgeRoute(gate, target, others, SIZE, round % 5 ? 0 : 8);
+    const route = backEdgeRoute(gate, target, others, SIZE);
     assert.equal(route.clear, true, `gate ${g} target ${t} tiles ${JSON.stringify(cells)}`);
     assert.deepEqual(crossings(route, gate, target, others), [], `gate ${g} target ${t} tiles ${JSON.stringify(cells)}`);
     assert.deepEqual(plain(route.points[0]), { x: gate.x + W, y: gate.y + 20 }, "from the Rejected port");
-    assert.equal(route.points.at(-1).y, target.y + 20);
+    assert.deepEqual(plain(route.points.at(-1)), { x: target.x - 9, y: target.y + 20 });
   }
 });
 
@@ -356,7 +355,7 @@ test("where tiles leave no way, the back edge still runs: around everything, and
 
 test("the editor draws the back edge dashed in the failed colour and the Rejected port on the gate", () => {
   assert.match(style, /\.back-edge \{ stroke: var\(--failed\); stroke-width: 1\.5; stroke-dasharray: 6 4; fill: none; \}/);
-  assert.match(workflows, /el\("path", \{ d: route\.d, class: "back-edge", "marker-end": `url\(#\$\{prefix\}arrow-reject\)` \}, g\);/);
+  assert.match(workflows, /el\("path", \{ d: route\.d, class: "back-edge", \.\.\.incoming\(s\.id, s\.on_reject\), "marker-end": `url\(#\$\{prefix\}arrow-reject\)` \}, g\);/);
   assert.match(workflows, /el\("circle", \{ class: "port port-reject", cx: W, cy: L\(\)\.REJECT_PORT_Y, r: 5 \}, g\)/);
   assert.match(workflows, /g\.onclick = \(\) => removeBackEdge\(s\);/);
   assert.match(workflows, /const refusal = L\.rejectRefusal\(workflow\(\), d\.from, target\.id, titleCase\);\n\s+if \(refusal\) setStatus\(refusal, "error"\);/);
@@ -469,7 +468,7 @@ test("the rounds of a step are listed oldest first, the newest with the step's o
     { round: 1, artifact: "runs/t/review", current: false }, { round: 2, artifact: "", current: true },
   ], "the failed round is the newest, the result before it round 1");
   assert.deepEqual(plain(roundRows([kept[0]], 3, "runs/t/build")).map((r) => r.round), [1, 2, 3]);
-  assert.match(runs, /h\("span", \{ className: "step-name" \}, `Round \$\{r\.round\}`\), link\)/);
+  assert.match(runs, /h\("span", \{ className: "step-name" \}, `Round \$\{r\.round\}`\), link, stepDoc\(gateDocs\.get\(output\), output\)\)/);
 });
 
 test("a failed step is never shown completed, and a run that failed outside its steps says so last", () => {
@@ -491,10 +490,10 @@ test("a failed step is never shown completed, and a run that failed outside its 
 test("a pull request record is read in one place", () => {
   const { pullRequest } = runsLogic();
   const record = { repository: "claims-build", source_branch: "main", work_branch: "agent/pay-1a2b3c4d", title: "Show the payment date", body: "Adds the date.",
-    commits: [{ hash: "0123456789abcdef", subject: "Show the payment date", author: "course/feature-builder@v3" }, null], patch: "runs/t/pull-request.patch", pushed: true, created: "2026-11-17T10:00:00Z", created_by_agent: "x" };
+    commits: [{ hash: "0123456789abcdef", subject: "Show the payment date", author: "demo/coder@v3" }, null], patch: "runs/t/pull-request.patch", pushed: true, created: "2026-11-17T10:00:00Z", created_by_agent: "x" };
   assert.deepEqual(plain(pullRequest(JSON.stringify(record))), {
     repository: "claims-build", sourceBranch: "main", workBranch: "agent/pay-1a2b3c4d", title: "Show the payment date", body: "Adds the date.",
-    commits: [{ hash: "0123456789abcdef", subject: "Show the payment date", author: "course/feature-builder@v3" }], patch: "runs/t/pull-request.patch", pushed: true, url: "",
+    commits: [{ hash: "0123456789abcdef", subject: "Show the payment date", author: "demo/coder@v3" }], patch: "runs/t/pull-request.patch", pushed: true, url: "",
   });
   assert.equal(pullRequest(JSON.stringify({ ...record, url: "https://github.com/acme/site/pull/7" })).url, "https://github.com/acme/site/pull/7");
   assert.equal(pullRequest(JSON.stringify({ ...record, url: "/git/browse/claims-build.git?view=pull&pr=2" })).url, "/git/browse/claims-build.git?view=pull&pr=2");

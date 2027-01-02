@@ -341,7 +341,7 @@ func TestRenameMovesAWorkflowBetweenGroups(t *testing.T) {
 		t.Errorf("read by grouped name: %d %+v", code, view)
 	}
 	var refused map[string]string
-	if code := send(t, http.MethodPost, srv.URL+"/api/workflows/mid/rename", "", `{"name":"ecc/v2"}`, &refused); code != http.StatusUnprocessableEntity {
+	if code := send(t, http.MethodPost, srv.URL+"/api/workflows/mid/rename", "", `{"name":"test/v2"}`, &refused); code != http.StatusUnprocessableEntity {
 		t.Errorf("a version-like segment: %d", code)
 	}
 }

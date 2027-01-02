@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"strings"
 	"syscall"
 	"time"
@@ -457,7 +458,16 @@ func (r temporalRunner) Teams(ctx context.Context) ([]RunningTeam, error) {
 				return nil, err
 			}
 			for _, team := range state.Teams {
-				out = append(out, RunningTeam{WorkflowID: id, TraceID: state.TraceID, Workflow: state.Workflow, PendingTeam: team})
+				item := RunningTeam{WorkflowID: id, TraceID: state.TraceID, Workflow: state.Workflow, PendingTeam: team, ActiveMembers: []string{}}
+				// The child uses the pass-qualified step name at the end of the team path.
+				members, queryErr := r.activeTeamMembers(ctx, id+"/"+path.Base(team.Team))
+				if queryErr != nil {
+					item.ActivityError = queryErr.Error()
+					slog.Warn("querying active team members", "team", team.Team, "error", queryErr)
+				} else if members != nil {
+					item.ActiveMembers = members
+				}
+				out = append(out, item)
 			}
 		}
 		token = page.GetNextPageToken()
@@ -465,6 +475,27 @@ func (r temporalRunner) Teams(ctx context.Context) ([]RunningTeam, error) {
 			return out, nil
 		}
 	}
+}
+
+// The parent can list a team just before the child starts or just after it finishes.
+// Never report the last running turns of a closed child, even if its ID is reused.
+func (r temporalRunner) activeTeamMembers(ctx context.Context, id string) ([]string, error) {
+	answer, err := r.c.QueryWorkflowWithOptions(ctx, &client.QueryWorkflowWithOptionsRequest{
+		WorkflowID: id, QueryType: pipeline.ActiveMembersQuery,
+		QueryRejectCondition: enumspb.QUERY_REJECT_CONDITION_NOT_OPEN,
+	})
+	var missing *serviceerror.NotFound
+	if errors.As(err, &missing) || (err == nil && answer.QueryRejected != nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	if err := answer.QueryResult.Get(&names); err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // Complete signals the workflow that holds the interactive step.

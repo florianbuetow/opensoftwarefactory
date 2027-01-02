@@ -16,18 +16,18 @@ func TestParseWorkflowRef(t *testing.T) {
 		version int
 		ok      bool
 	}{
-		"team-build@v2":   {"team-build", 2, true},
-		"team-build":      {"team-build", 0, true},
-		"API-review@v1":   {"API-review", 1, true},
-		"x@v0":            {"", 0, false},
-		"x@2":             {"", 0, false},
-		"x@v":             {"", 0, false},
-		"ecc/ECC-plan@v1": {"ecc/ECC-plan", 1, true},
-		"a/b/c/d":         {"a/b/c/d", 0, true},
-		"a/b/c/d/e@v1":    {"", 0, false},
-		"a//b@v1":         {"", 0, false},
-		"/a@v1":           {"", 0, false},
-		"":                {"", 0, false},
+		"team-build@v2":    {"team-build", 2, true},
+		"team-build":       {"team-build", 0, true},
+		"API-review@v1":    {"API-review", 1, true},
+		"x@v0":             {"", 0, false},
+		"x@2":              {"", 0, false},
+		"x@v":              {"", 0, false},
+		"test/Sample-A@v1": {"test/Sample-A", 1, true},
+		"a/b/c/d":          {"a/b/c/d", 0, true},
+		"a/b/c/d/e@v1":     {"", 0, false},
+		"a//b@v1":          {"", 0, false},
+		"/a@v1":            {"", 0, false},
+		"":                 {"", 0, false},
 	} {
 		name, version, ok := ParseWorkflowRef(ref)
 		if name != want.name || version != want.version || ok != want.ok {
@@ -41,8 +41,8 @@ func TestParseWorkflowRef(t *testing.T) {
 
 func TestValidWorkflowName(t *testing.T) {
 	for name, want := range map[string]bool{
-		"sample": true, "ecc/ECC-plan": true, "a/b/c/d": true,
-		"a/b/c/d/e": false, "a//b": false, "a/": false, "/a": false, "ecc/v2": false, "v1": false, "a b": false,
+		"sample": true, "test/Sample-A": true, "a/b/c/d": true,
+		"a/b/c/d/e": false, "a//b": false, "a/": false, "/a": false, "test/v2": false, "v1": false, "a b": false,
 	} {
 		if got := ValidWorkflowName(name); got != want {
 			t.Errorf("%q: %v", name, got)

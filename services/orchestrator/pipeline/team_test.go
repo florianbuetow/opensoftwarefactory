@@ -933,3 +933,52 @@ func TestOneWayChannel(t *testing.T) {
 		t.Error("both members send on a two-way channel")
 	}
 }
+
+func TestTeamQueryShowsConcurrentTurnsAndDropsCompletedMembers(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterActivityWithOptions(func(OpenTeamRequest) (OpenTeamResult, error) {
+		return OpenTeamResult{}, nil
+	}, activity.RegisterOptions{Name: OpenTeamActivity})
+	first := true
+	env.RegisterActivityWithOptions(func(TeamStateRequest) (TeamStateResult, error) {
+		if first {
+			first = false
+			return TeamStateResult{Unread: []string{"lead", coderMember}}, nil
+		}
+		return TeamStateResult{Finished: true}, nil
+	}, activity.RegisterOptions{Name: TeamStateActivity})
+	env.RegisterActivityWithOptions(func(PrepareTeamTurnRequest) (PrepareTeamTurnResult, error) {
+		return PrepareTeamTurnResult{}, nil
+	}, activity.RegisterOptions{Name: PrepareTeamTurnActivity})
+	env.RegisterActivityWithOptions(func(WriteTeamOutputRequest) (StepResult, error) {
+		return StepResult{}, nil
+	}, activity.RegisterOptions{Name: WriteTeamOutputActivity})
+
+	// Both turns are scheduled before the first preparation, then the selector
+	// processes them one by one and asks for the team state after each.
+	var snapshots []string
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name != TeamStateActivity && !(info.ActivityType.Name == PrepareTeamTurnActivity && len(snapshots) == 1) {
+			return
+		}
+		value, err := env.QueryWorkflow(ActiveMembersQuery)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var names []string
+		if err := value.Get(&names); err != nil {
+			t.Error(err)
+		}
+		snapshots = append(snapshots, strings.Join(names, ","))
+	})
+	env.ExecuteWorkflow(Team, &TeamInput{Step: teamStep(), Limits: testOperationalLimits()})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 4 || snapshots[0] != "" || snapshots[1] != "coder,lead" ||
+		(snapshots[2] != "lead" && snapshots[2] != coderMember) || snapshots[3] != "" {
+		t.Fatalf("active members at startup, parallel turns and each completion: %q", snapshots)
+	}
+}

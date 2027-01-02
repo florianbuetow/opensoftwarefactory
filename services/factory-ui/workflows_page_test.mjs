@@ -22,7 +22,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 class FakeNode {
   constructor(tag) {
-    this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.style = {}; this.dataset = {};
+    this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.style = { setProperty(k, v) { this[k] = v; } }; this.dataset = {};
     this.hidden = false; this.value = ""; this.text = "";
     const names = new Set();
     this.classList = {
@@ -40,7 +40,7 @@ class FakeNode {
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  querySelector() { return null; }
+  querySelector(selector) { return selector === ".state-word" ? find(this, n => n.attrs.class === "sub state-word") : null; }
   querySelectorAll() { return []; }
   closest() { return null; }
   contains(node) { return node === this || this.children.some((child) => child instanceof FakeNode && child.contains(node)); }
@@ -164,6 +164,7 @@ function page() {
   };
   const context = {
     console, setTimeout, clearTimeout, structuredClone, h, $: byId,
+    teamsState: { running: [] }, refreshTeams() {}, setInterval: () => 1, clearInterval() {}, performance,
     document: {
       querySelector: (selector) => { if (!selectors.has(selector)) selectors.set(selector, new FakeNode("div")); return selectors.get(selector); },
       createElementNS: (_ns, name) => new FakeNode(name), addEventListener() {}, dispatchEvent() {}, activeElement: null,
@@ -676,22 +677,22 @@ test("rename, duplicate and delete go to the orchestrator", async () => {
   assert.equal(ui.field("wf-name-name").value, "Inner");
   await ui.submit({ "wf-name-name": "Core" });
   assert.equal(find(ui.dialog().body, (n) => n.className === "error-text" && n.textContent).textContent, "Enter a group.", "Rename needs a group as well");
-  await ui.submit({ "wf-name-group": "Ecc", "wf-name-name": "Core" });
+  await ui.submit({ "wf-name-group": "Api", "wf-name-name": "Core" });
   const rename = ui.posts().at(-1);
   assert.equal(rename.path, "/api/orchestrator/workflows/inner/rename");
-  assert.deepEqual(rename.body, { name: "ecc/core" });
+  assert.deepEqual(rename.body, { name: "api/core" });
   assert.equal(ui.dialog(), undefined);
-  assert.deepEqual(ui.names(), ["ECC", "Core", "Demo", "Demo Copy"]);
+  assert.deepEqual(ui.names(), ["API", "Core", "Demo", "Demo Copy"]);
   assert.equal(ui.selectedRow(), "Core");
   assert.equal(ui.notices.at(-1).text, "Renamed");
   // A name taken already is refused under the field, names that differ only in case included.
   await ui.run("Rename workflow…", ui.row("Demo Copy"));
-  await ui.submit({ "wf-name-group": "ECC", "wf-name-name": "core" });
-  assert.equal(find(ui.dialog().body, (n) => n.className === "error-text" && n.textContent).textContent, "There is already a workflow named ECC / Core.");
+  await ui.submit({ "wf-name-group": "API", "wf-name-name": "core" });
+  assert.equal(find(ui.dialog().body, (n) => n.className === "error-text" && n.textContent).textContent, "There is already a workflow named API / Core.");
   ui.dialog().close();
   await fire(ui.row("Demo"), "click");
   const build = find(ui.byId("canvas"), (n) => n.attrs["data-step"] === "build");
-  assert.equal(build.attrs["aria-label"], "Step Build: ECC / Core v1", "the node follows the new name and keeps its version");
+  assert.equal(build.attrs["aria-label"], "Step Build: API / Core v1", "the node follows the new name and keeps its version");
   assert.equal(ui.save().disabled, true, "following a rename is no unsaved edit");
   // Delete asks first, then removes every version; the next workflow in its group takes its place.
   ui.answers.confirm = false;
@@ -702,19 +703,19 @@ test("rename, duplicate and delete go to the orchestrator", async () => {
   await ui.run("Delete workflow");
   assert.equal(ui.posts().at(-1).method, "DELETE");
   assert.equal(ui.posts().at(-1).path, "/api/orchestrator/workflows/demo");
-  assert.deepEqual(ui.names(), ["ECC", "Core", "Demo Copy"]);
+  assert.deepEqual(ui.names(), ["API", "Core", "Demo Copy"]);
   assert.equal(ui.selectedRow(), "Demo Copy");
   assert.equal(ui.notices.at(-1).text, "Deleted");
   // A duplicate stays in the group of its original.
   await ui.run("Duplicate workflow", ui.row("Core"));
-  assert.equal(ui.posts().at(-1).path, "/api/orchestrator/workflows/ecc%2Fcore-copy/versions");
-  assert.equal(ui.posts().at(-1).body.name, "ecc/core-copy");
-  assert.deepEqual(ui.names(), ["ECC", "Core", "Core Copy", "Demo Copy"]);
+  assert.equal(ui.posts().at(-1).path, "/api/orchestrator/workflows/api%2Fcore-copy/versions");
+  assert.equal(ui.posts().at(-1).body.name, "api/core-copy");
+  assert.deepEqual(ui.names(), ["API", "Core", "Core Copy", "Demo Copy"]);
   assert.equal(ui.selectedRow(), "Core Copy");
   // Delete group asks first and deletes every workflow in it; the workflow after the group takes its place.
-  await ui.run("Delete group", ui.row("ECC"));
-  assert.equal(ui.questions.at(-1), "Delete ECC with its 2 workflows and all their versions? [Delete]");
-  assert.deepEqual(ui.posts().filter((c) => c.method === "DELETE").slice(-2).map((c) => c.path).sort(), ["/api/orchestrator/workflows/ecc%2Fcore", "/api/orchestrator/workflows/ecc%2Fcore-copy"]);
+  await ui.run("Delete group", ui.row("API"));
+  assert.equal(ui.questions.at(-1), "Delete API with its 2 workflows and all their versions? [Delete]");
+  assert.deepEqual(ui.posts().filter((c) => c.method === "DELETE").slice(-2).map((c) => c.path).sort(), ["/api/orchestrator/workflows/api%2Fcore", "/api/orchestrator/workflows/api%2Fcore-copy"]);
   assert.deepEqual(ui.names(), ["Demo Copy"]);
   assert.equal(ui.selectedRow(), "Demo Copy");
   assert.deepEqual(Object.keys(ui.server.store).sort(), ["demo-copy"]);
@@ -724,16 +725,16 @@ test("rename, duplicate and delete go to the orchestrator", async () => {
 test("the sidebar is a tree of groups whose folders start closed, but the group of the workflow shown opens", async () => {
   const ui = page();
   const flow = (name) => [{ name, version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [{ id: "plan", service: "agent", agent: "demo/coder@v1", position: { x: 0, y: 40 } }] }];
-  for (const name of ["ecc/ECC-plan", "ecc/review/code-review", "ops/deploy"]) ui.server.store[name] = flow(name);
-  await ui.open("/ecc%2Freview%2Fcode-review/plan");
+  for (const name of ["api/API-plan", "api/review/code-review", "ops/deploy"]) ui.server.store[name] = flow(name);
+  await ui.open("/api%2Freview%2Fcode-review/plan");
   // In every group its subgroups first, then its workflows; a row shows the last part in title case.
-  assert.deepEqual(ui.names(), ["ECC", "Review", "Code Review", "ECC Plan", "Ops", "Demo", "Inner"]);
+  assert.deepEqual(ui.names(), ["API", "Review", "Code Review", "API Plan", "Ops", "Demo", "Inner"]);
   assert.equal(ui.selectedRow(), "Code Review");
-  assert.equal(ui.context.location.hash, "#workflows/ecc%2Freview%2Fcode-review/plan");
-  assert.deepEqual(ui.rows().filter((r) => ["true", "false"].includes(r.attrs["aria-expanded"])).map((r) => [r.textContent, r.attrs["aria-expanded"]]), [["ECC", "true"], ["Review", "true"], ["Ops", "false"]], "every group has a triangle");
+  assert.equal(ui.context.location.hash, "#workflows/api%2Freview%2Fcode-review/plan");
+  assert.deepEqual(ui.rows().filter((r) => ["true", "false"].includes(r.attrs["aria-expanded"])).map((r) => [r.textContent, r.attrs["aria-expanded"]]), [["API", "true"], ["Review", "true"], ["Ops", "false"]], "every group has a triangle");
   // A click on a group opens it and keeps the workflow on the canvas.
   await fire(ui.row("Ops"), "click");
-  assert.deepEqual(ui.names(), ["ECC", "Review", "Code Review", "ECC Plan", "Ops", "Deploy", "Demo", "Inner"]);
+  assert.deepEqual(ui.names(), ["API", "Review", "Code Review", "API Plan", "Ops", "Deploy", "Demo", "Inner"]);
   assert.equal(ui.selectedRow(), "Ops");
   await ui.run("Add agent");
   assert.equal(ui.selectedRow(), "Ops", "an edit leaves the group picked");
@@ -745,27 +746,27 @@ test("the sidebar is a tree of groups whose folders start closed, but the group 
   assert.equal(ui.context.location.hash, "#workflows/ops%2Fdeploy/plan");
   assert.equal(ui.selectedRow(), "Deploy");
   // A link typed with plain slashes finds the grouped name as well.
-  await ui.open("/ecc/ECC-plan/plan");
-  assert.equal(ui.selectedRow(), "ECC Plan");
-  assert.equal(ui.context.location.hash, "#workflows/ecc%2FECC-plan/plan");
+  await ui.open("/api/API-plan/plan");
+  assert.equal(ui.selectedRow(), "API Plan");
+  assert.equal(ui.context.location.hash, "#workflows/api%2FAPI-plan/plan");
   // New group… adds an empty group in this visit; it is stored once it holds a workflow.
-  await ui.run("New group…", ui.row("ECC"));
+  await ui.run("New group…", ui.row("API"));
   assert.equal(ui.dialog().title, "New group");
   ui.field("wf-group-name").value = "Plans";
   await fire(ui.dialog().footer.find((b) => b.className === "primary"), "click");
   assert.equal(ui.selectedRow(), "Plans");
-  assert.deepEqual(ui.names().slice(0, 4), ["ECC", "Plans", "Review", "Code Review"]);
+  assert.deepEqual(ui.names().slice(0, 4), ["API", "Plans", "Review", "Code Review"]);
   await ui.run("New workflow", ui.row("Plans"));
-  assert.equal(ui.field("wf-name-group").value, "ECC / Plans");
+  assert.equal(ui.field("wf-name-group").value, "API / Plans");
   await ui.submit({ "wf-name-name": "Q3 Plan" });
   assert.equal(ui.selectedRow(), "Q3 Plan");
-  assert.equal(ui.context.location.hash, "#workflows/ecc%2Fplans%2Fq3-plan");
+  assert.equal(ui.context.location.hash, "#workflows/api%2Fplans%2Fq3-plan");
   // The flat pickers name a grouped workflow with its groups.
-  assert.equal(vm.runInContext("titleCase", ui.context)("ecc/review/code-review"), "ECC / Review / Code Review");
+  assert.equal(vm.runInContext("titleCase", ui.context)("api/review/code-review"), "API / Review / Code Review");
   await fire(ui.row("Demo"), "click");
   await ui.open("/demo/build");
   const nested = find(ui.byId("inspector"), (n) => n.dataset.field === "workflow");
-  assert.deepEqual(nested.children.map((o) => o.textContent).sort(), ["ECC / ECC Plan", "ECC / Review / Code Review", "Inner", "Ops / Deploy"]);
+  assert.deepEqual(nested.children.map((o) => o.textContent).sort(), ["API / API Plan", "API / Review / Code Review", "Inner", "Ops / Deploy"]);
 });
 
 test("the node panel of a workflow step has a Workflow and a Version select", async () => {
@@ -938,6 +939,7 @@ test("a team's workflow member is pinned, named by its workflow, and can move to
 
 // fan adds a workflow with a merge, a batch, and a route step after the merge.
 function fan(ui) {
+  ui.context.localStorage.setItem("factory.layout.fan", "original");
   const agent = (id, extra = {}) => ({ id, service: "agent", agent: "demo/coder@v1", ...extra });
   ui.server.store.fan = [{ name: "fan", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [
     agent("a", { position: { x: 0, y: 40 } }), agent("b", { position: { x: 268, y: 40 } }),
@@ -954,6 +956,70 @@ const change = async (ui, name, value) => {
   control.value = value;
   await fire(find(ui.byId("inspector"), (n) => n.className === "step-form"), "change", { target: control });
 };
+
+test("node descriptions inherit agent text, count Unicode, duplicate, save and clear", async () => {
+  const ui = page();
+  const workflow = testWorkflow("test/one-step");
+  ui.server.store[workflow.name] = [workflow];
+  const agent = testAgent("echo");
+  ui.server.agentEntries.push({ name: "test/echo", versions: ["v1", "v2"] });
+  ui.server.agentDefinitions.set("test/echo/v1", agent);
+  ui.server.agentDefinitions.set("test/echo/v2", { files: { "agent.json": { description: "Newer description" } } });
+  await ui.open("/test%2Fone-step/answer");
+  const description = () => panelField(ui, "description");
+  const count = () => find(ui.byId("inspector"), (n) => n.id === "inspector-description-count").textContent;
+  const inherited = agent.files["agent.json"].description.slice(0, 63) + "…";
+  assert.equal(description().value, "");
+  assert.equal(description().placeholder, inherited);
+  assert.equal(count(), "0/64");
+  assert.equal(ui.save().disabled, true);
+  const limit = "🎯".repeat(64);
+  description().value = limit + "x";
+  await fire(description(), "input");
+  assert.equal(description().value, limit);
+  assert.equal(count(), "64/64");
+  assert.equal(ui.save().disabled, false);
+  await ui.run("Duplicate step", find(ui.byId("canvas"), (n) => n.attrs["data-step"] === "answer"));
+  assert.equal(description().value, limit);
+  await ui.save().onclick();
+  await settle();
+  assert.deepEqual(ui.posts()[0].body.steps.map((s) => s.description), [limit, limit]);
+  await ui.open("/test%2Fone-step/answer");
+  assert.equal(description().value, limit);
+  description().value = "";
+  await fire(description(), "input");
+  assert.equal(count(), "0/64");
+  assert.equal(description().placeholder, inherited);
+  await ui.save().onclick();
+  await settle();
+  assert.equal("description" in ui.posts()[1].body.steps[0], false);
+  assert.equal(ui.server.calls.filter((c) => c.path === "/api/agents/agents/test/echo/v1").length, 1);
+});
+
+test("a nested step inherits only the pinned workflow description, including in-place changes", async () => {
+  const ui = page();
+  const parent = testWorkflow("test/nested-team-timeout"), child = testWorkflow("test/team-turn-timeout");
+  child.description = "Original";
+  ui.server.store[parent.name] = [parent];
+  ui.server.store[child.name] = [child, { ...child, version: 2, description: "Newer" }];
+  await ui.open("/test%2Fnested-team-timeout/check");
+  assert.equal(panelField(ui, "description").placeholder, "Original");
+  assert.equal(ui.server.calls.filter((c) => c.path === "/api/orchestrator/workflows/test%2Fteam-turn-timeout/versions/1").length, 1);
+  await ui.open("/test%2Fteam-turn-timeout?version=1");
+  const box = ui.byId("wf-description");
+  await fire(find(box, (n) => n.className === "wf-description-text"), "dblclick");
+  const area = find(box, (n) => n.tag === "textarea");
+  area.value = "Revised";
+  await fire(area, "input");
+  await fire(area, "keydown", { key: "Enter" });
+  await ui.open("/test%2Fnested-team-timeout/check");
+  assert.equal(panelField(ui, "description").placeholder, "Revised");
+  await change(ui, "workflow_version", "2");
+  assert.equal(panelField(ui, "description").placeholder, "Newer");
+  await ui.save().onclick();
+  await settle();
+  assert.equal("description" in ui.posts().at(-1).body.steps[0], false);
+});
 
 test("a merge and a batch have their own tiles: a funnel and a tray, named by what they do", async () => {
   const ui = page();
@@ -980,7 +1046,7 @@ test("the node panel of a merge or batch has Node ID, its sources and its parame
   fan(ui);
   await ui.open("/fan/collect");
   assert.equal(find(ui.byId("inspector"), (n) => n.tag === "h2").textContent, "Merge");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Sources", "Service", "Capacity", "Input timeout"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Description", "Sources", "Service", "Capacity", "Input timeout"]);
   assert.equal(find(ui.byId("inspector"), (n) => n.className === "node-sources").textContent, "A, B", "the sources in their order, read-only");
   assert.equal(panelField(ui, "capacity").value, 4);
   assert.equal(panelField(ui, "capacity").placeholder, "16", "the default");
@@ -992,7 +1058,7 @@ test("the node panel of a merge or batch has Node ID, its sources and its parame
 
   await ui.open("/fan/gather");
   assert.equal(find(ui.byId("inspector"), (n) => n.tag === "h2").textContent, "Batch");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Sources", "Service", "Size", "Input timeout"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Description", "Sources", "Service", "Size", "Input timeout"]);
   assert.equal(find(ui.byId("inspector"), (n) => n.className === "node-sources").textContent, "B");
   assert.equal(panelField(ui, "size").value, 2);
   assert.equal(panelField(ui, "input_timeout").value, 30);
@@ -1060,6 +1126,7 @@ test("a step that changes its kind to or from merge and batch drops the fields o
 
 // ship adds a workflow that works in a dev pod: pod, build, verify, review, stop, top to bottom.
 function ship(ui) {
+  ui.context.localStorage.setItem("factory.layout.ship", "original");
   ui.server.store.ship = [{ name: "ship", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [
     { id: "pod", service: "devpod", repository: "claims-build", source_branch: "main", work_branch: "agent/pay-{trace_id}", protected: ["tests/**"],
       rules: [{ tool: "write_file", path: "src/**", matches: "secret", message: "Blocked by R1" }], position: { x: 0, y: 40 } },
@@ -1088,9 +1155,8 @@ test("a dev pod, a command and a stop step have their own tiles, named by what t
   assert.deepEqual(lines("verify"), ["Verify", "./verify.sh"]);
   assert.deepEqual(lines("stop"), ["Stop", "Deletes the dev pod"]);
   for (const [id, kind] of [["pod", "kind-devpod"], ["verify", "kind-command"], ["stop", "kind-devpod-stop"]]) assert.ok(tile(id).attrs.class.includes(kind), kind);
-  // They keep the ports of every tile; only a gate has the Rejected port.
-  for (const id of ["pod", "verify", "stop"]) assert.equal(all(tile(id)).filter((n) => (n.attrs.class || "").startsWith("port")).length, 2, id);
-  assert.equal(all(tile("review")).filter((n) => n.attrs.class === "port port-reject").length, 1);
+  for (const id of ["pod", "stop"]) assert.equal(all(tile(id)).filter((n) => (n.attrs.class || "").startsWith("port")).length, 2, id);
+  for (const id of ["verify", "review"]) assert.equal(all(tile(id)).filter((n) => n.attrs.class === "port port-reject").length, 1, id);
   for (const [id, name] of [["pod", "Dev Pod"], ["verify", "Command"], ["stop", "Stop Dev Pod"]]) {
     await ui.open(`/ship/${id}`);
     assert.equal(find(ui.byId("inspector"), (n) => n.tag === "h2").textContent, name);
@@ -1101,7 +1167,7 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
   const ui = page();
   ship(ui);
   await ui.open("/ship/pod");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Repository", "Source branch", "Source commit", "Work branch", "Read-only", "Name", "Timeout", "Timeout mode", "Stop pod on exit", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Description", "Repository", "Source branch", "Source commit", "Work branch", "Read-only", "Name", "Timeout", "Timeout mode", "Stop pod on exit", "Service", "Protected paths", "Rules", "Tool", "Path", "Matches", "Message"]);
   assert.deepEqual(panelField(ui, "repository").children.map((o) => o.textContent), ["No repository", "claims-build", "site", "From triggering event ({event.repository})"], "filled from the connectors API with No repository first");
   assert.equal(panelField(ui, "work_branch").value, "agent/pay-{trace_id}");
   assert.equal(panelField(ui, "work_branch").placeholder, "agent/{trace_id}", "the default");
@@ -1146,6 +1212,7 @@ test("the node panel of a dev pod has exactly its fields: repository, branches, 
 
 test("a new dev pod starts without a repository, and choosing one brings its default branch and work branch", async () => {
   const ui = page();
+  ui.context.localStorage.setItem("factory.layout.demo", "original");
   await ui.open("/demo");
   await ui.run("Add dev pod");
   assert.ok(ui.tiles().includes("dev-pod-1"), "named Dev Pod 1");
@@ -1201,11 +1268,52 @@ test("a new dev pod starts without a repository, and choosing one brings its def
   assert.equal(storedStep(ui, "dev-pod-1").repository, "{event.repository}");
 });
 
+test("a failed command can return its output to a direct upstream agent", async () => {
+  const ui = page();
+  ship(ui);
+  await ui.open("/ship/verify");
+  assert.deepEqual(panelField(ui, "on_reject").children.map(o => o.textContent), ["Fail the run", "Build"]);
+  await change(ui, "on_reject", "build");
+  assert.equal(panelField(ui, "allow_failure").disabled, true);
+  assert.equal(panelField(ui, "max_rejections").placeholder, "5");
+  await change(ui, "max_rejections", "2");
+  await saveNow(ui);
+  assert.equal(storedStep(ui, "verify").on_reject, "build");
+  assert.equal(storedStep(ui, "verify").max_rejections, 2);
+  const edge = find(ui.byId("canvas"), n => n.attrs.class === "back-edge-group");
+  assert.match(edge.children[0].textContent, /Verify.*output.*Build/);
+  await edge.onclick();
+  await settle();
+  assert.equal(panelField(ui, "max_rejections"), undefined);
+  const allow = panelField(ui, "allow_failure");
+  allow.checked = true;
+  await fire(find(ui.byId("inspector"), n => n.className === "step-form"), "change", { target: allow });
+  assert.equal(panelField(ui, "on_reject"), undefined);
+  await saveNow(ui);
+  assert.equal(storedStep(ui, "verify").on_reject, undefined);
+  assert.equal(storedStep(ui, "verify").max_rejections, undefined);
+});
+
+test("command feedback only offers direct agent inputs without other dependents", async () => {
+  const ui = page();
+  ship(ui);
+  const steps = ui.server.store.ship[0].steps;
+  steps[2].depends_on.push("pod");
+  await ui.open("/ship/verify");
+  assert.deepEqual(panelField(ui, "on_reject").children.map(o => o.textContent), ["Fail the run", "Build"]);
+
+  const shared = page();
+  ship(shared);
+  shared.server.store.ship[0].steps[3].depends_on.push("build");
+  await shared.open("/ship/verify");
+  assert.deepEqual(panelField(shared, "on_reject").children.map(o => o.textContent), ["Fail the run"]);
+});
+
 test("command and stop panels select their exact dev pod target", async () => {
   const ui = page();
   ship(ui);
   await ui.open("/ship/verify");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Dev pod", "Service", "Timeout", "Allow failure", "Run input", "Command"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Description", "Dev pod", "Service", "On failure", "Timeout", "Allow failure", "Run input", "Command"]);
   assert.equal(panelField(ui, "command").value, "./verify.sh");
   assert.equal(panelField(ui, "timeout").value, "5m");
   assert.equal(panelField(ui, "allow_failure").checked, false);
@@ -1222,7 +1330,7 @@ test("command and stop panels select their exact dev pod target", async () => {
   await change(ui, "command", "");
   assert.deepEqual(panelProblems(ui), ["A command step needs a command"]);
   await ui.open("/ship/stop");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Dev pod", "Service"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Description", "Dev pod", "Service"]);
   assert.deepEqual(panelProblems(ui), []);
 });
 
@@ -1288,10 +1396,10 @@ test("dragging a gate's Rejected port onto an earlier step sets where its reject
   assert.equal(edge.children[0].textContent, "A rejection at Review goes back to Build with the reason, its previous result and the reviewed documents, and it runs again with the steps after it; a click removes it");
   const line = find(edge, (n) => n.attrs.class === "back-edge");
   assert.equal(line.attrs["marker-end"], "url(#arrow-reject)");
-  assert.equal(line.attrs.d, "M220,468 L240,468 Q248,468 248,460 L248,204 Q248,196 240,196 L229,196", "out of the port, up the channel beside the column, into Build's side");
+  assert.match(line.attrs.d, /^M220,468 L236,468 .* L-9,196$/, "out of the Rejected port and into Build from its left");
   assert.equal(panelField(ui, "on_reject").children.find((o) => o.selected).textContent, "Build");
   assert.equal(panelField(ui, "max_rejections").placeholder, "5", "the default");
-  assert.deepEqual(panelLabels(ui), ["Node ID", "Service", "Rejections go to", "Max rejections", "Question"]);
+  assert.deepEqual(panelLabels(ui), ["Node ID", "Description", "Service", "Rejections go to", "Max rejections", "Question"]);
   await change(ui, "max_rejections", "0");
   assert.deepEqual(panelProblems(ui), ["Max rejections must be a whole number of 1 or more"]);
   await change(ui, "max_rejections", "3");
@@ -1459,21 +1567,21 @@ test("a group is drawn on the canvas: the nodes inside the frame become its node
 
 test("the filter beside the Workflows title keeps the workflows whose name contains the text, whatever its case", async () => {
   const ui = page();
-  ui.server.store["ecc/ECC-plan"] = [{ name: "ecc/ECC-plan", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [{ id: "plan", service: "agent", agent: "demo/coder@v1" }] }];
+  ui.server.store["api/API-planner"] = [{ name: "api/API-planner", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada", steps: [{ id: "plan", service: "agent", agent: "demo/coder@v1" }] }];
   await ui.open();
   const filter = ui.byId("wf-filter");
   const type = async (text) => { filter.value = text; await fire(filter, "input"); };
   const all3 = ui.names();
-  assert.ok(all3.includes("Demo") && all3.includes("Inner") && all3.includes("ECC"));
+  assert.ok(all3.includes("Demo") && all3.includes("Inner") && all3.includes("API"));
   // A part of the name, in any case; the group of a match is opened to show it.
   await type("INN");
   assert.deepEqual(ui.names(), ["Inner"]);
-  await type("ecc pl");
-  assert.deepEqual(ui.names(), ["ECC", "ECC Plan"], "the name as it is shown matches too");
-  await type("ecc-plan");
-  assert.deepEqual(ui.names(), ["ECC", "ECC Plan"], "and the name as it is stored");
+  await type("api pl");
+  assert.deepEqual(ui.names(), ["API", "API Planner"], "the name as it is shown matches too");
+  await type("api-plan");
+  assert.deepEqual(ui.names(), ["API", "API Planner"], "and the name as it is stored");
   await type("e");
-  assert.deepEqual(ui.names(), ["ECC", "ECC Plan", "Demo", "Inner"]);
+  assert.deepEqual(ui.names(), ["API", "API Planner", "Demo", "Inner"]);
   // Nothing matches: one muted line. Escape clears the filter and brings every workflow back.
   await type("zzz");
   assert.deepEqual(ui.names(), ["No workflow matches"]);
@@ -1551,19 +1659,20 @@ test("moving or auto-arranging nodes saves positions in place without a discard 
 
 test("canvas layout toggle cycles through layouts in place and returns to original", async () => {
   const ui = page();
+  ui.context.localStorage.setItem("factory.layout.demo", "original");
   await ui.open("/demo");
   const btn = find(ui.byId("canvas-scroll"), (n) => n.id === "wf-layout-toggle");
   assert.ok(btn && !btn.hidden, "layout toggle button is visible on multi-step workflow");
-  assert.equal(btn.textContent, "Layout: Original");
+  assert.equal(btn.attrs["aria-label"], "Layout: Original");
   const origSteps = structuredClone(ui.server.store.demo.find((d) => d.version === 3).steps.map((s) => s.position));
 
   const labels = [];
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 8; i++) {
     btn.onclick();
     await new Promise((r) => setTimeout(r, 0));
-    labels.push(btn.textContent);
+    labels.push(btn.attrs["aria-label"]);
   }
-  assert.deepEqual(labels, ["Layout: Adaptive", "Layout: Horizontal", "Layout: Rows", "Layout: Layered", "Layout: Compact", "Layout: Spacious", "Layout: Original"]);
+  assert.deepEqual(labels, ["Layout: Adaptive", "Layout: Horizontal", "Layout: Rows", "Layout: Run rows", "Layout: Layered", "Layout: Compact", "Layout: Spacious", "Layout: Original"]);
   const afterSteps = JSON.parse(JSON.stringify(ui.server.store.demo.find((d) => d.version === 3).steps.map((s) => s.position)));
   assert.deepEqual(afterSteps, origSteps, "full cycle returns to original positions");
   assert.equal(ui.server.store.demo.length, 3, "layout cycling never creates a new workflow version");
@@ -1572,6 +1681,7 @@ test("canvas layout toggle cycles through layouts in place and returns to origin
 
 test("layout tools menu exposes presets, grid snap, flow highlight, fit view, and multi-select align in place", async () => {
   const ui = page();
+  ui.context.localStorage.setItem("factory.layout.branch", "original");
   ui.server.store.branch = [{
     name: "branch", version: 1, created: "2026-11-01T10:00:00Z", created_by: "ada",
     steps: [
@@ -1656,8 +1766,9 @@ test("horizontal stacks siblings and rows fold a chain to match the viewport", (
   }
 });
 
-test("Snap moves every step immediately and Fit reflows the column on the same grid", async () => {
+test("Snap moves every step immediately and Fit preserves the column and grid", async () => {
   const ui = page();
+  ui.context.localStorage.setItem("factory.layout.chain", "original");
   ui.server.store.chain = [{ ...ui.server.store.demo[0], name: "chain", version: 1, steps: chainSteps(12) }];
   await ui.open("/chain");
   const canvas = ui.byId("canvas-scroll");
@@ -1672,15 +1783,20 @@ test("Snap moves every step immediately and Fit reflows the column on the same g
   assert.ok(onGrid());
   await fire(canvas, "wheel", { clientX: 120, clientY: 100, deltaY: 500 });
   assert.ok(parseFloat(canvas.style.backgroundSize) < 20);
-  await choose("Fit graph to view");
-  assert.ok(new Set(positions().map(p => p.x)).size > 1);
-  assert.ok(onGrid());
-  assert.equal(find(canvas, n => n.id === "wf-layout-toggle").textContent, "Layout: Adaptive");
+  const before = structuredClone(positions());
   const svg = ui.byId("canvas");
+  const box = { x: -8, y: -140, width: 236, height: 1708 };
+  svg.querySelector = selector => selector === ".graph" ? { getBBox: () => box } : null;
+  await choose("Fit graph to view");
+  assert.deepEqual(plain(positions()), before);
+  assert.ok(onGrid());
+  assert.equal(find(canvas, n => n.id === "wf-layout-toggle").attrs["aria-label"], "Layout: Original");
   const input = find(svg, n => n.attrs.class === "tile input-tile");
   assert.match(input.attrs.transform, /^translate\(-?\d*0,-?\d*0\)$/);
   const graph = find(svg, n => n.attrs.class === "graph");
   const [ox, oy, scale] = graph.attrs.transform.match(/-?[\d.]+/g).map(Number);
+  assert.equal(scale, 600 / box.height);
+  assert.equal(oy, -box.y * scale);
   const [left, top] = canvas.style.backgroundPosition.split(" ").map(parseFloat);
   assert.equal(left, ox - 10 * scale);
   assert.equal(top, oy - 10 * scale);
@@ -1761,4 +1877,214 @@ test("dragging a node or a team member stores its place without an error, also o
   assert.equal(ui.server.store.crew[0].steps[0].member_positions.inner.x, 50);
   assert.equal(ui.server.store.demo.length, 3, "no version is added");
   assert.deepEqual(ui.questions, []);
+});
+
+test("Adaptive centres on refresh and remembers explicit layouts per workflow without writing a version", async () => {
+  const ui = page();
+  const button = (app) => find(app.byId("canvas-scroll"), n => n.id === "wf-layout-toggle");
+  const transform = (app) => find(app.byId("canvas"), n => n.attrs.class === "graph").attrs.transform;
+  await ui.open("/demo");
+  assert.equal(button(ui).attrs["aria-label"], "Layout: Adaptive");
+  const initial = transform(ui);
+  assert.equal(ui.posts().length, 0);
+  button(ui).onclick();
+  await settle();
+  assert.equal(button(ui).attrs["aria-label"], "Layout: Horizontal");
+  const reload = page();
+  reload.context.localStorage.setItem("factory.layout.demo", ui.context.localStorage.getItem("factory.layout.demo"));
+  await reload.open("/demo");
+  assert.equal(button(reload).attrs["aria-label"], "Layout: Horizontal");
+  const menu = find(reload.byId("canvas-scroll"), n => n.id === "wf-layout-menu");
+  menu.onclick({ stopPropagation() {} });
+  reload.menus.at(-1).find(item => item[0] === "Adaptive")[1]();
+  await settle();
+  assert.equal(transform(reload), initial);
+  assert.equal(reload.context.localStorage.getItem("factory.layout.demo"), "adaptive");
+  const refreshed = page();
+  refreshed.server.store.demo = structuredClone(reload.server.store.demo);
+  await refreshed.open("/demo");
+  assert.equal(transform(refreshed), initial);
+  assert.equal(button(refreshed).attrs["aria-label"], "Layout: Adaptive");
+  assert.equal(refreshed.posts().length, 0);
+});
+
+test("Numbers cycles through distances, loop colors and off without changing the workflow", async () => {
+  const ui = page();
+  const def = testWorkflows.find(w => w.name === "test/two-pods-two-agents" && w.version === 2);
+  ui.server.store[def.name] = [structuredClone(def)];
+  await ui.open("/test%2Ftwo-pods-two-agents");
+  const button = find(ui.byId("canvas-scroll"), n => n.id === "wf-node-numbers");
+  const badges = () => all(ui.byId("canvas")).filter(n => n.attrs.class === "node-number");
+  assert.ok(!button.hidden);
+  assert.equal(button.textContent, "");
+  assert.equal(button.attrs["aria-label"], "Numbers: Off");
+  assert.equal(badges().length, 0);
+  button.onclick();
+  assert.deepEqual(badges().map(n => n.textContent), ["0", "1", "1", "2", "3", "4"]);
+  assert.ok(badges().every(n => n.attrs.transform === "translate(110,0)" && n.children[0].attrs.fill === "var(--panel)"));
+  button.onclick();
+  assert.deepEqual(badges().map(n => n.textContent), ["0", "1", "1", "2", "3", "4"]);
+  const colors = badges().map(n => n.children[0].attrs.fill);
+  assert.equal(colors[3], colors[4]);
+  assert.notEqual(colors[3], colors[2]);
+  assert.equal(colors[5], colors[2]);
+  button.onclick();
+  assert.equal(badges().length, 0);
+  assert.equal(ui.posts().length, 0);
+  assert.equal(ui.save().hidden, true);
+});
+
+test("Run rows follows the four-across run arrangement and leaves a lane after each turn", async () => {
+  const ui = page();
+  ui.server.store.chain = [{ name: "chain", version: 1, steps: chainSteps(11) }];
+  await ui.open("/chain");
+  find(ui.byId("canvas-scroll"), n => n.id === "wf-layout-menu").onclick({ stopPropagation() {} });
+  ui.menus.at(-1).find(item => item[0] === "Run rows")[1]();
+  await settle();
+  assert.deepEqual(plain(ui.server.store.chain[0].steps.map(s => [s.position.x, s.position.y])), [
+    [0, 40], [268, 40], [536, 40], [804, 40], [804, 176],
+    [804, 448], [536, 448], [268, 448], [0, 448], [0, 584], [0, 856],
+  ]);
+  assert.equal(ui.context.localStorage.getItem("factory.layout.chain"), "run-rows");
+  assert.equal(ui.server.store.chain.length, 1);
+  assert.equal(ui.save().hidden, true);
+});
+
+test("Runs shares all editor layout presets across graph sizes without writing workflow positions", () => {
+  const ui = page();
+  const G = vm.runInContext("WorkflowGraph", ui.context);
+  const def = testWorkflow("test/waits-for-person");
+  const original = structuredClone(def);
+  let changes = 0;
+  const draw = large => G.viewer(def, {
+    large, width: large ? 1200 : 480, height: large ? 800 : 360,
+    graph: { trace: "test", onLayout: () => changes++ }, viewKey: large ? "test|large" : "test|small",
+  });
+  const button = (view, kind) => find(view, n => n.className?.split(" ").includes("canvas-layout-" + kind));
+  const inline = draw(false);
+  assert.equal(button(inline, "toggle").attrs["aria-label"], "Layout: Adaptive");
+  button(inline, "menu").onclick({});
+  const modes = G.LAYOUT_MODES;
+  const presets = ui.menus.at(-1).slice(0, modes.length);
+  assert.deepEqual(plain(presets.map(item => item[0].replace(/^✓ /, ""))), plain(modes.map(m => m.label)));
+  for (const [label, choose] of presets) {
+    choose();
+    for (const large of [false, true]) assert.equal(button(draw(large), "toggle").attrs["aria-label"], "Layout: " + label.replace(/^✓ /, ""));
+  }
+  assert.equal(changes, modes.length);
+  assert.deepEqual(def, original);
+  assert.equal(ui.posts().length, 0);
+});
+
+test("enlarged run tiles show step details on hover and keyboard focus", async () => {
+  const ui = page();
+  const G = vm.runInContext("WorkflowGraph", ui.context);
+  const def = testWorkflow("test/waits-for-person");
+  def.steps[0].description = "Repeats the input";
+  const view = G.viewer(def, { large: true, describe: G.describeStep, graph: { trace: "test" } });
+  const tile = find(view, n => n.attrs["data-step"] === "answer");
+  for (const [enter, leave] of [["pointerenter", "pointerleave"], ["focus", "blur"]]) {
+    await fire(tile, enter);
+    const tip = find(view, n => n.role === "tooltip");
+    assert.ok(tip && !tip.hidden);
+    assert.equal(tip.textContent, "Answer: test/echo@v1\nRepeats the input");
+    await fire(tile, leave);
+    assert.ok(tip.hidden);
+  }
+});
+
+test("Expand teams preserves the layout and shows the sidebar ring in both viewers", async () => {
+  const ui = page();
+  const def = testWorkflow("test/pod-team");
+  ui.server.store[def.name] = [def];
+  await ui.open("/test%2Fpod-team/team");
+  const canvas = ui.byId("canvas");
+  const menu = find(ui.byId("canvas-scroll"), n => n.id === "wf-layout-menu");
+  menu.onclick({});
+  assert.ok(!ui.menus.at(-1).some(item => item[0] === "Expanded teams"));
+  const toggle = find(ui.byId("canvas-scroll"), n => n.id === "wf-layout-teams");
+  const layout = find(ui.byId("canvas-scroll"), n => n.id === "wf-layout-toggle");
+  assert.equal(toggle.attrs["aria-pressed"], "false");
+  assert.equal(layout.textContent, "");
+  const original = layout.attrs["data-layout"];
+  toggle.onclick();
+  assert.equal(layout.attrs["data-layout"], original);
+  assert.equal(toggle.attrs["aria-pressed"], "true");
+  assert.equal(ui.posts().length, 0);
+  const G = vm.runInContext("WorkflowGraph", ui.context);
+  const check = root => {
+    const nodes = all(root);
+    assert.equal(nodes.filter(n => n.attrs["data-step"]).length, def.steps.length);
+    const members = nodes.filter(n => n.attrs["data-member"]);
+    assert.deepEqual(members.map(n => n.attrs["data-member"]), ["pod-lead", "pod-peer-a", "pod-peer-b"]);
+    assert.equal(nodes.filter(n => n.attrs.class === "inline-channel").length, 2);
+    assert.equal(nodes.filter(n => n.attrs.class === "edge").length, 2);
+  };
+  check(canvas);
+  const activity = { trace_id: "test", team: "teams/test/team", step: "team", active_members: ["pod-lead"] };
+  ui.context.teamsState.running = [activity, { ...activity, trace_id: "other", team: "teams/other/team", active_members: ["pod-peer-b"] }];
+  for (const large of [false, true]) {
+    activity.active_members = ["pod-lead"];
+    const view = G.viewer(def, { large, stateOf: () => "idle", graph: { trace: "test" } });
+    check(view);
+    const team = find(view, n => n.attrs["data-step"] === "team");
+    assert.ok(team.classList.contains("active"));
+    assert.equal(all(team).filter(n => n.attrs.class === "body").length, 1);
+    assert.ok(Number(find(team, n => n.attrs.class === "port" && n.attrs.r === "6").attrs.cy) > G.TILE_H);
+    const members = all(view).filter(n => n.attrs["data-member"]);
+    assert.ok(members.every(n => n.attrs.class.includes("tile ") && n.attrs.tabindex === "0" && find(n, child => child.attrs.class === "body")));
+    const active = () => members.filter(n => n.classList.contains("active")).map(n => n.attrs["data-member"]);
+    assert.deepEqual(active(), ["pod-lead"]);
+    ui.context.document.querySelectorAll = () => all(view).filter(n => n.attrs.class?.includes("inline-team"));
+    activity.active_members = ["pod-peer-a"];
+    G.refreshTeam();
+    assert.deepEqual(active(), ["pod-peer-a"]);
+    assert.equal(all(view).filter(n => n.attrs["data-incoming"] === "pod-peer-a").length, 1);
+    assert.match(members[1].textContent, /Agent · Running/);
+    const word = find(team, n => n.attrs.class === "sub state-word");
+    assert.equal(word.textContent, "Running", "a live team overrides a stale Idle step");
+    delete activity.active_members;
+    G.refreshTeam();
+    assert.match(word.textContent, /Member activity unavailable/);
+    assert.deepEqual(active(), []);
+    ui.context.teamsState.running.shift();
+    G.refreshTeam();
+    assert.equal(word.textContent, "Idle");
+    assert.ok(!team.classList.contains("active"));
+    ui.context.teamsState.running.unshift(activity);
+  }
+  assert.equal(ui.save().hidden, true);
+  menu.onclick({});
+  ui.menus.at(-1).find(item => item[0] === "Original")[1]();
+  check(canvas);
+  toggle.onclick();
+  assert.equal(layout.attrs["data-layout"], "original");
+  assert.ok(!find(canvas, n => n.attrs["data-member"]));
+});
+
+test("opening a team from Rows uses the inspector ring and one straight line per channel", async () => {
+  const ui = page();
+  const def = testWorkflow("test/foreman-dispatch");
+  const step = def.steps[0];
+  step.agents.push("test/echo@v1", "test/chat@v1");
+  delete step.channels;
+  ui.server.store[def.name] = [def];
+  ui.context.localStorage.setItem("factory.layout." + def.name, "rows");
+  Object.assign(ui.context, {
+    teamsState: { running: [{ workflow: def.name, workflow_version: def.version, step: step.id, active_members: ["foreman"] }] },
+    refreshTeams() {}, setInterval() {}, performance,
+  });
+  await ui.open("/test%2Fforeman-dispatch/dispatch");
+  const canvas = ui.byId("canvas-scroll");
+  await fire(find(ui.byId("canvas"), n => n.attrs["data-step"] === step.id), "keydown", { key: "Enter" });
+  const panel = find(canvas, n => n.className === "expanded-team");
+  assert.ok(panel);
+  const links = all(panel).filter(n => n.tag === "line");
+  assert.equal(links.length, 3);
+  assert.ok(links.every(n => n.attrs["marker-start"] && n.attrs["marker-end"]));
+  assert.equal(all(panel).filter(n => n.attrs["data-member"]).length, 4);
+  assert.match(find(panel, n => n.attrs["data-member"] === "foreman").textContent, /Lead · Running/);
+  assert.ok(!find(panel, n => n.attrs.class === "edge"));
+  await fire(panel, "keydown", { key: "Escape" });
+  assert.ok(!canvas.contains(panel));
 });

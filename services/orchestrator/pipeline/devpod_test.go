@@ -84,14 +84,17 @@ func (s listStore) text(id string) string {
 // fakeConnectors stands in for the connector service. calls lists what the orchestrator
 // asked for, in order.
 type fakeConnectors struct {
-	byPod     map[string][]PublishRequest
-	createErr error
-	exec      map[string]PodExecResult
-	calls     []string
-	created   []CreatePod
-	requests  []PublishRequest
-	decisions []PublishDecision
-	mu        sync.Mutex
+	byPod      map[string][]PublishRequest
+	createErr  error
+	exec       map[string]PodExecResult
+	execOnce   *PodExecResult
+	execErr    error
+	operations []string
+	calls      []string
+	created    []CreatePod
+	requests   []PublishRequest
+	decisions  []PublishDecision
+	mu         sync.Mutex
 }
 
 func (f *fakeConnectors) note(format string, args ...any) {
@@ -163,7 +166,13 @@ func (f *fakeConnectors) Exec(_ context.Context, pod string, req PodExec) (PodEx
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.note("exec %s %s %d", pod, req.Command, req.TimeoutSeconds)
-	return f.exec[req.Command], nil
+	f.operations = append(f.operations, req.OperationID)
+	if f.execOnce != nil {
+		out := *f.execOnce
+		f.execOnce = nil
+		return out, nil
+	}
+	return f.exec[req.Command], f.execErr
 }
 
 func (f *fakeConnectors) DeletePod(_ context.Context, pod string) error {
@@ -388,6 +397,62 @@ func TestDevPodStepCreatesThePodAndHandsItToEveryLaterStep(t *testing.T) {
 	if len(res.Artifacts) != 5 || res.Artifacts["verify"] != "runs/"+podRun+"/verify" {
 		t.Errorf("artifacts %v", res.Artifacts)
 	}
+}
+
+func TestCommandFeedback(t *testing.T) {
+	def := &Definition{Name: "test/check", Steps: []Step{
+		podStep(), agentStep(buildStep, "pod"),
+		{ID: "check", Service: CommandService, Command: "./verify.sh", DependsOn: []string{buildStep}, OnReject: buildStep, MaxRejections: 1},
+		agentStep("after", "check"),
+	}}
+	failed := PodExecResult{ExitCode: 3, Stdout: "failed test", Stderr: "boom"}
+	base := "runs/" + podRun + "/"
+	t.Run("repair", func(t *testing.T) {
+		env, store, connectors, agents := podEnv(t)
+		connectors.execOnce = &failed
+		runPod(env, def)
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		builds := agents.runsOf(buildStep)
+		want := []Item{
+			{Source: "check", Artifact: base + "check.round-1", Round: 1, Kind: KindRejection},
+			{Source: buildStep, Artifact: base + "build.round-1", Round: 1, Kind: KindPrevious},
+		}
+		if len(builds) != 2 || !reflect.DeepEqual(builds[1].Inputs, append(builds[0].Inputs, want...)) {
+			t.Fatalf("builds %+v", builds)
+		}
+		var evidence CommandOutput
+		if err := json.Unmarshal([]byte(store.text(want[0].Artifact)), &evidence); err != nil ||
+			evidence != (CommandOutput{Command: "./verify.sh", ExitCode: 3, Stdout: "failed test", Stderr: "boom"}) ||
+			store.text(want[1].Artifact) != "build v1" {
+			t.Fatalf("archived command %+v, error %v", evidence, err)
+		}
+		after := agents.runsOf("after")
+		if len(after) != 1 || show(after[0].Inputs) != "check="+base+"check#2" ||
+			!reflect.DeepEqual(connectors.operations, []string{base + "check/1", base + "check/2"}) {
+			t.Fatalf("downstream %+v, operations %v", after, connectors.operations)
+		}
+	})
+	t.Run("exhausted", func(t *testing.T) {
+		env, store, connectors, agents := podEnv(t)
+		connectors.exec["./verify.sh"] = failed
+		runPod(env, def)
+		err := env.GetWorkflowError()
+		if err == nil || !strings.Contains(err.Error(), "exit code 3") || len(agents.runsOf(buildStep)) != 2 ||
+			len(agents.runsOf("after")) != 0 || !store.has(base+"check.round-1") || !store.has(base+"check") {
+			t.Fatalf("error %v, calls %v", err, connectors.calls)
+		}
+	})
+	t.Run("connector failure", func(t *testing.T) {
+		env, _, connectors, agents := podEnv(t)
+		connectors.execErr = fmt.Errorf("pod unavailable")
+		runPod(env, def)
+		err := env.GetWorkflowError()
+		if err == nil || !strings.Contains(err.Error(), "pod unavailable") || len(agents.runsOf(buildStep)) != 1 || len(agents.runsOf("after")) != 0 {
+			t.Fatalf("error %v, calls %v", err, connectors.calls)
+		}
+	})
 }
 
 func TestCommandStepFailsTheRunOnANonZeroExitCodeUnlessItAllowsFailure(t *testing.T) {
@@ -957,6 +1022,8 @@ func TestKeepRoundsKeepsOnlyTheObjectsOfTheStep(t *testing.T) {
 func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 	pod := podStep()
 	command := Step{ID: "verify", Service: CommandService, Command: "./verify.sh", DependsOn: []string{"code"}}
+	retry := command
+	retry.OnReject = "code"
 	stop := Step{ID: "stop", Service: DevPodStopService, DependsOn: []string{"verify"}}
 	gate := func(target string, deps ...string) Step {
 		return Step{ID: "review", Service: GateService, DependsOn: deps, OnReject: target}
@@ -975,6 +1042,7 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		"pinned short sha": def(change(pod, func(s *Step) { s.SourceCommit = "AbCdEf1" }), agentStep("code", "pod"), command, stop),
 		"empty pod":        def(emptyPod, agentStep("code", "pod"), command, stop),
 		"named pod":        def(change(pod, func(s *Step) { s.Name = "payment-date"; s.WorkBranch = "agent/payment-date" }), agentStep("code", "pod")),
+		"command retry":    def(pod, agentStep("code", "pod"), retry, stop),
 		"command options":  def(pod, agentStep("code", "pod"), change(command, func(s *Step) { s.Timeout = "10m"; s.AllowFailure = true })),
 		"back to agent":    def(pod, agentStep("code", "pod"), command, gate("code", "verify"), change(stop, func(s *Step) { s.DependsOn = []string{"review"} })),
 		"back to workflow": def(inner, gate("sub", "sub")),
@@ -1026,6 +1094,10 @@ func TestValidateDevPodStepsAndBackEdges(t *testing.T) {
 		"negative pod timeout":  {def(change(pod, func(s *Step) { s.TimeoutSeconds = -1 })), "timeout_seconds must be 1 or more"},
 		"bad pod timeout mode":  {def(change(pod, func(s *Step) { s.TimeoutMode = "never" })), "timeout_mode"},
 		"command on agent":      {def(change(agentStep("code"), func(s *Step) { s.Command = "ls" })), "only a command step"},
+		"retry allowed failure": {def(pod, agentStep("code", "pod"), change(retry, func(s *Step) { s.AllowFailure = true })), "allow_failure"},
+		"retry indirect":        {def(pod, agentStep("code", "pod"), agentStep("other", "code"), change(retry, func(s *Step) { s.DependsOn = []string{"other"} })), "direct agent"},
+		"retry nonagent":        {def(pod, change(retry, func(s *Step) { s.OnReject = "pod"; s.DependsOn = []string{"pod"} })), "direct agent"},
+		"retry fanout":          {def(pod, agentStep("code", "pod"), retry, agentStep("other", "code")), "also depends"},
 		"allow on gate":         {def(Step{ID: "review", Service: GateService, AllowFailure: true}), "only a command step"},
 		"limit without edge":    {def(agentStep("code"), Step{ID: "review", Service: GateService, DependsOn: []string{"code"}, MaxRejections: 2}), "only a gate step with on_reject"},
 		"limit on agent":        {def(change(agentStep("code"), func(s *Step) { s.MaxRejections = 2 })), "only a gate step with on_reject"},

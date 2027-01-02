@@ -167,12 +167,12 @@ test("a row with cut-off text shows that text in full under it when the keyboard
     },
   };
   vm.runInNewContext(code, context);
-  const cut = new Element({ dataset: { full: "Accept the ECC review report? Reject unresolved blockers…" }, scrollWidth: 400, clientWidth: 230 });
-  const fits = new Element({ dataset: { full: "ECC Review" }, scrollWidth: 80, clientWidth: 120 });
+  const cut = new Element({ dataset: { full: "Accept the API review report? Reject unresolved blockers…" }, scrollWidth: 400, clientWidth: 230 });
+  const fits = new Element({ dataset: { full: "API Review" }, scrollWidth: 80, clientWidth: 120 });
   const row = new Element({ keyboard: true }, [fits, cut]);
   listeners.focusin[0]({ target: row });
   assert.equal(tip.hidden, false);
-  assert.deepEqual(tip.children.map((c) => c.text), ["Accept the ECC review report? Reject unresolved blockers…"], "only what is cut off");
+  assert.deepEqual(tip.children.map((c) => c.text), ["Accept the API review report? Reject unresolved blockers…"], "only what is cut off");
   assert.equal(row.attrs["aria-describedby"], "focus-tip", "a screen reader reads it with the row");
   assert.deepEqual([tip.style.left, tip.style.top], ["48px", "144px"]);
   described = row;

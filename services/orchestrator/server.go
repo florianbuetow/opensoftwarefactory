@@ -118,9 +118,11 @@ type SessionChatRequest struct {
 
 // RunningTeam is a team step of a running workflow.
 type RunningTeam struct {
-	WorkflowID string `json:"workflow_id"`
-	TraceID    string `json:"trace_id"`
-	Workflow   string `json:"workflow"`
+	WorkflowID    string   `json:"workflow_id"`
+	TraceID       string   `json:"trace_id"`
+	Workflow      string   `json:"workflow"`
+	ActivityError string   `json:"activity_error,omitempty"`
+	ActiveMembers []string `json:"active_members"`
 	pipeline.PendingTeam
 }
 

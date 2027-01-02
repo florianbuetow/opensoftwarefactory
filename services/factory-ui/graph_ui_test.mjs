@@ -30,7 +30,7 @@ function graph() {
   const icons = app.slice(app.indexOf("const ICONS = {"), app.indexOf("};", app.indexOf("const ICONS = {")) + 2);
   const workflows = read("workflows.js");
   vm.runInNewContext(`${icons}\n${app.slice(app.indexOf("const titleCase"), app.indexOf("// midTruncate"))}\n${read("workflowref.js")}\n${workflows.slice(0, workflows.indexOf("// ---- Page ----"))}\n${read("graph.js")}\nglobalThis.G = WorkflowGraph;`, context);
-  return { G: context.G, document };
+  return { G: context.G, document, logic: vm.runInContext("WorkflowLogic", context) };
 }
 
 const demo = {
@@ -123,7 +123,7 @@ test("the run's graph pans, zooms, marks the steps the run is at, and opens near
   assert.match(runs, /if \(WorkflowGraph\.dragging\(\)\) return; \/\/ a pan is in progress/, "no redraw under the pointer");
   // The steps the run is at now are active: red, with the state still a word on the tile.
   assert.match(viewer, /const ACTIVE_STATES = \["running", "waiting"\];/);
-  assert.match(viewer, /if \(stateOf && ACTIVE_STATES\.includes\(stateOf\(s\.id\)\)\) g\.classList\.add\("active"\);/);
+  assert.match(viewer, /if \(!member && stateOf && ACTIVE_STATES\.includes\(stateOf\(s\.id\)\)\) g\.classList\.add\("active"\);/);
   assert.match(style, /\.run-detail-graph \.tile\.active \.body \{ stroke: var\(--failed\); stroke-width: 3; \}/);
   // A click on the empty graph, or its Enlarge button, opens it nearly full screen.
   assert.match(viewer, /if \(onEnlarge && !ev\.target\.closest\?\.\("\.tile"\)\) onEnlarge\(\);/);
@@ -165,7 +165,7 @@ test("a tile is read by the name it shows, and the keyboard sees a ring around i
 
 test("an arrow to a step more than a column aside turns along the gap, and the editor's fit never cuts a tile off", () => {
   const { G } = graph();
-  // ECC End To End: Baseline (top right) feeds Develop (next row, far left).
+  // Baseline (top right) feeds Develop (next row, far left).
   const w = { steps: [
     { id: "plan", service: "agent", position: { x: 260, y: 30 } }, { id: "architecture", service: "agent", depends_on: ["plan"], position: { x: 528, y: 30 } },
     { id: "baseline", service: "command", position: { x: 1332, y: 30 } },
@@ -193,9 +193,9 @@ test("a run from before its workflow moved into a group still finds its graph un
   const app = read("app.js"), runs = read("runs.js");
   const context = {};
   vm.runInNewContext(`${app.slice(app.indexOf("function groupedName("), app.indexOf("async function refreshClusterHealth("))}\nglobalThis.f = groupedName;`, context);
-  const names = ["ecc/ECC-review", "ecc/ECC-plan", "default/workflow-1", "other/workflow-1"];
-  assert.equal(context.f(names, "ECC-review"), "ecc/ECC-review");
-  assert.equal(context.f(names, "ecc-review"), "ecc/ECC-review", "case aside");
+  const names = ["api/API-review", "api/API-plan", "default/workflow-1", "other/workflow-1"];
+  assert.equal(context.f(names, "API-review"), "api/API-review");
+  assert.equal(context.f(names, "api-review"), "api/API-review", "case aside");
   assert.equal(context.f(names, "workflow-1"), "", "two groups hold that name: no guess");
   assert.equal(context.f(names, "gone"), "");
   assert.match(runs, /const graphDef = def\?\.steps\?\.length \? def : await runWorkflow\(r\?\.workflow \|\| st\.workflow \|\| "", version\);/);
@@ -235,4 +235,215 @@ test("two step groups whose frames start at the same corner never draw their lab
   const [a, b] = labels.map(box);
   const apart = a.y !== b.y || a.x + a.w <= b.x || b.x + b.w <= a.x;
   assert.ok(apart, `labels overlap: ${JSON.stringify([a, b])}`);
+});
+
+test("tiles share pinned description requests and keep overrides separate from source text", async () => {
+  const { G, document } = graph();
+  const calls = [];
+  G.setDescriptionLoaders(async (ref) => {
+    calls.push(ref);
+    return { files: { "agent.json": JSON.stringify({ description: "  Checks\n  changes  " }) } };
+  }, async (name, version) => {
+    calls.push([name, version]);
+    return { description: "😀".repeat(65) };
+  });
+  const steps = [
+    { id: "a", service: "agent", agent: "test/check@v1" },
+    { id: "b", service: "agent", agent: "test/check@v1" },
+    { id: "c", service: "workflow", workflow: "test/check@v1" },
+    { id: "d", service: "agent", agent: "test/other@v2", description: "<check> & verify" },
+    { id: "e", service: "gate", question: "OK?" },
+  ].map((s, i) => ({ ...s, position: { x: 0, y: i * 120 } }));
+  G.setWorkflowDescription("test/check", 2, "Newer");
+  const svg = document.make("svg");
+  const tips = () => all(svg).filter((n) => n.attrs["data-step"]).map((n) => n.children.filter((c) => c.tag === "title").map((c) => c.textContent));
+  G.drawGraph(svg, { steps });
+  await G.loadDescriptions({ steps });
+  const shortened = "😀".repeat(63) + "…";
+  assert.deepEqual(tips(), [["Checks changes"], ["Checks changes"], [shortened], ["<check> & verify"], []]);
+  assert.equal(steps[0].description, undefined);
+  assert.match(G.describeStep(steps[2]), /😀…$/u);
+  G.setWorkflowDescription("test/check", 1, "Edited");
+  G.drawGraph(svg, { steps }, { stateOf: () => "idle" });
+  assert.match(tips()[2][0], /Test|Check/);
+  assert.ok(tips()[2][0].endsWith("\nEdited"));
+  assert.deepEqual(calls, ["test/check@v1", ["test/check", 1]]);
+});
+
+test("one tile title retains warnings, clipped labels and enlarged graph details", () => {
+  const { G, document } = graph();
+  const svg = document.make("svg");
+  const step = { ...demo.steps[0], description: "Checks changes" };
+  const tip = (opts) => {
+    G.drawGraph(svg, { steps: [step] }, opts);
+    return all(svg).filter((n) => n.tag === "title").map((n) => n.textContent);
+  };
+  assert.deepEqual(tip({ missing: () => "planner@v1" }), ["Plan: planner@v1 no longer exists\nChecks changes"]);
+  const long = "A".repeat(50);
+  assert.deepEqual(tip({ subtitle: () => long }), ["Plan: " + long + "\nChecks changes"]);
+  assert.deepEqual(tip({ describe: G.describeStep }), ["Plan: planner@v1\nChecks changes"]);
+});
+
+test("node distances take the longest forward path even when a shorter path reaches a join first", () => {
+  const { logic } = graph();
+  const steps = [
+    { id: "join", depends_on: ["a", "c", "start"] },
+    { id: "a" }, { id: "start" },
+    { id: "c", depends_on: ["b"] }, { id: "b", depends_on: ["a"] },
+    { id: "end", depends_on: ["join"] },
+  ];
+  const result = logic.nodeAnnotations(steps);
+  assert.deepEqual(steps.map(s => result.get(s.id).depth), [4, 1, 1, 3, 2, 5]);
+  assert.ok(steps.every(s => !result.get(s.id).cycles.length));
+});
+
+test("rejection loops color only their forward paths, including shared steps, without adding distance", () => {
+  const { logic } = graph();
+  const steps = [
+    { id: "start" }, { id: "left", depends_on: ["start"] }, { id: "right", depends_on: ["start"] },
+    { id: "side", depends_on: ["start"] }, { id: "other" },
+    { id: "review", service: "gate", depends_on: ["left", "right", "other"], on_reject: "start" },
+    { id: "accept", service: "gate", depends_on: ["review"], on_reject: "left" },
+    { id: "finish", depends_on: ["accept"] },
+  ];
+  const result = logic.nodeAnnotations(steps);
+  assert.deepEqual(steps.map(s => result.get(s.id).depth), [1, 2, 2, 2, 1, 3, 4, 5]);
+  assert.deepEqual(steps.map(s => [...result.get(s.id).cycles]), [[0], [0, 1], [0], [], [], [0, 1], [1], []]);
+});
+
+test("an invalid dependency cycle stops numbering but does not color blocked descendants or interrupt independent paths", () => {
+  const { logic } = graph();
+  const steps = [
+    { id: "start" }, { id: "a", depends_on: ["start", "b"] }, { id: "b", depends_on: ["a"] },
+    { id: "blocked", depends_on: ["start", "b"] }, { id: "self", depends_on: ["self"] },
+    { id: "valid", depends_on: ["start"] },
+  ];
+  const result = logic.nodeAnnotations(steps);
+  assert.deepEqual(steps.map(s => result.get(s.id).depth), [1, null, null, null, null, 2]);
+  assert.deepEqual(steps.map(s => [...result.get(s.id).cycles]), [[], [0], [0], [], [1], []]);
+});
+
+test("incoming run arrows follow the active destination, including joins, waits and rejection paths", () => {
+  const { G, document } = graph();
+  const svg = document.make("svg");
+  const w = { steps: [...demo.steps, { id: "join", service: "agent", depends_on: ["plan", "build"], position: { x: 0, y: 448 } }] };
+  const incoming = (states) => {
+    G.drawGraph(svg, w, states ? { stateOf: id => states[id] || "done" } : {});
+    return all(svg).filter(n => n.attrs["data-incoming"]).map(n => [n.attrs.class, n.attrs["data-incoming"]]);
+  };
+  assert.deepEqual(incoming({ join: "running" }), [["edge", "join"], ["edge", "join"]]);
+  assert.deepEqual(incoming({ join: "running", build: "idle" }), [["edge", "join"]]);
+  assert.deepEqual(incoming({ join: "waiting", plan: "idle", build: "idle" }), []);
+  assert.deepEqual(incoming({ plan: "running", approve: "idle" }), []);
+  assert.deepEqual(incoming({ approve: "waiting", build: "running" }), [["edge", "approve"], ["edge", "build"]]);
+  assert.deepEqual(incoming({ plan: "running" }), [["back-edge", "plan"]]);
+  assert.deepEqual(incoming({ build: "failed", join: "idle" }), []);
+  assert.deepEqual(incoming(), []);
+  const css = read("style.css");
+  assert.ok(css.includes(".run-detail-graph .edge[data-incoming] { animation: incoming-flow"));
+  assert.doesNotMatch(css, /data-run-motion|graph-motion/);
+  assert.doesNotMatch(read("graph.js"), /factory\.runMotion|graph-motion|motionButton/);
+});
+
+test("active run outlines breathe over five seconds without fading the tile", () => {
+  const css = read("style.css");
+  const motion = css.slice(css.indexOf("/* Move one dash"), css.indexOf(".dialog-backdrop.graph-backdrop"));
+  assert.doesNotMatch(motion, /prefers-reduced-motion/);
+  assert.match(motion, /\.run-detail-graph \.tile\.active \.body \{ animation: active-outline 5s ease-in-out infinite; \}/);
+  assert.ok(motion.includes("0%, 100% { stroke-opacity: 1; stroke-width: 5px; filter: drop-shadow(0 0 9px var(--failed))"));
+  assert.ok(motion.includes("50% { stroke-opacity: .6; stroke-width: 2px; filter: drop-shadow(0 0 0 transparent)"));
+});
+
+test("reversed rows, upward dependencies and rejection loops keep incoming and outgoing connectors separate", () => {
+  const { G } = graph();
+  for (const [x, y] of [[268, 0], [-268, 0], [0, -136], [268, -136], [-268, -136], [-268, 136], [0, 136], [0, 408]]) {
+    const from = { id: "from", service: "gate", on_reject: "to", position: { x: 0, y: 0 } };
+    const to = { id: "to", service: "agent", depends_on: ["from"], position: { x, y } };
+    const w = { steps: [from, to] };
+    for (const d of [G.dependencyPath(w, from, to), G.backEdge(w, from).d]) {
+      const pairs = [...d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
+      const [[sx, sy], [nextX, nextY]] = pairs;
+      const [ex, ey] = pairs.at(-1), [prevX, prevY] = pairs.at(-2);
+      assert.ok(sx === 220 && nextX > sx && nextY === sy || sy === 64 && nextY > sy && nextX === sx, d);
+      assert.ok(ex === x - 9 && prevX < ex && prevY === ey || ey === y - 14 && prevY < ey && prevX === ex, d);
+      const bounds = G.bounds(w, false);
+      for (const [px, py] of pairs) assert.ok(px >= bounds.minX && px <= bounds.maxX && py >= bounds.minY && py <= bounds.maxY, d);
+    }
+  }
+});
+
+test("the expanded team includes every member and respects one-way, default and group channels", () => {
+  const { G } = graph();
+  const team = { agent: "test/echo@v1", agents: ["test/chat@v1"], workflows: ["test/one-step@v1"], human: true };
+  const links = step => Object.fromEntries(G.memberGraph(step).steps.map(s => [s.id, [...s.depends_on]]));
+  assert.deepEqual(links(team), { echo: ["chat", "one-step", "human"], chat: ["echo"], "one-step": ["echo"], human: ["echo"] });
+  const channels = [["echo", "chat", "one-way"], { id: "group", members: ["human", "chat", "one-step"], senders: ["human"] }];
+  assert.deepEqual(links({ ...team, channels }), { echo: [], chat: ["echo", "human"], "one-step": ["human"], human: [] });
+});
+
+test("expanded team activity is scoped to the displayed run or workflow version and step", () => {
+  const { G } = graph();
+  const def = { name: "test/team-inspector", version: 1 };
+  const team = { workflow: def.name, workflow_version: 1, step: "team", trace_id: "a", team: "teams/a/team", active_members: ["echo", "chat"] };
+  const other = { ...team, trace_id: "b", team: "teams/b/team.pass-2" };
+  const teams = [team, other, { ...team, step: "other" }, { ...team, workflow_version: 2, team: "teams/a/sub/team" }];
+  assert.deepEqual(G.matchingTeams(teams, def, "team"), [team, other]);
+  assert.deepEqual(G.matchingTeams(teams, def, "team", "a"), [team]);
+  assert.deepEqual(G.matchingTeams(teams, def, "team", "b"), [other]);
+});
+
+test("Fit enlarges the measured graph to the limiting dimension, including negative origins", () => {
+  const { G } = graph();
+  const root = { getBBox: () => ({ x: -50, y: -20, width: 200, height: 100 }) };
+  for (const [width, height, toolbar, scale] of [[1000, 800, 0, 5], [1200, 448, 48, 4], [100, 500, 0, 0.5]]) {
+    const view = G.fitDrawing(root, width, height, toolbar);
+    assert.equal(view.scale, scale);
+    assert.equal(view.ox + 50 * scale, width / 2);
+    assert.equal(view.oy + 30 * scale, (height + toolbar) / 2);
+  }
+});
+
+test("expanded Rows packs ordinary steps on either side of the team and routes the bypass outside it", () => {
+  const { G } = graph();
+  const ids = ["pod", "load", "prepare", "solve", "review", "deliver", "stop"];
+  const steps = ids.map((id, i) => ({ id, service: "agent", depends_on: i ? [ids[i - 1]] : [] }));
+  Object.assign(steps[3], { service: "team", agent: "test/foreman@v1", agents: ["test/echo@v1", "test/chat@v1", "test/subagent@v1"] });
+  Object.assign(steps[4], { service: "gate", on_reject: "solve" });
+  steps[6].depends_on.push("load");
+  const size = { width: 1520, height: 740 };
+  const saved = G.layoutGraph({ steps }, "rows", size);
+  steps.forEach(s => { s.position = saved[s.id]; });
+  const w = G.withTeams({ steps }, "rows", size);
+  const team = w.teamBoxes.get("solve");
+  const [pod, load, prepare, solve, review, deliver, stop] = w.steps;
+  for (const row of [[pod, load, prepare], [review, deliver, stop]]) {
+    for (let i = 1; i < row.length; i++) {
+      assert.equal(row[i].position.y, row[0].position.y);
+      assert.equal(row[i].position.x - row[i - 1].position.x, G.COL_W);
+    }
+  }
+  assert.ok(team.y >= prepare.position.y + G.TILE_H + 24);
+  assert.ok(review.position.y >= team.y + team.h + 24);
+  assert.equal(G.outPort(solve, w).y, team.y + team.h);
+  assert.ok(G.backEdge(w, review).clear);
+  const path = G.dependencyPath(w, load, stop);
+  const points = [...path.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
+  assert.ok(points.some(([x]) => x > team.x + team.w), path);
+  for (const [x, y] of points) assert.ok(x <= team.x || x >= team.x + team.w || y <= team.y || y >= team.y + team.h, path);
+  assert.deepEqual(steps.map(s => s.position), ids.map(id => saved[id]));
+});
+
+test("Runs places three readings inside each agent tile without changing the graph size", () => {
+  const { G, document } = graph();
+  const svg = document.make("svg");
+  G.drawGraph(svg, demo, { stateOf: () => "done", metrics: id => id === "plan" ? ["3k", "~4m", "12"] : undefined });
+  const tiles = all(svg).filter(n => n.attrs["data-step"]);
+  const rows = tile => tile.children.find(n => n.attrs.class === "agent-stats")?.children;
+  assert.deepEqual(rows(tiles[0]).map(n => n.textContent), ["Tokens:", "3k", "Runtime:", "~4m", "Token/s:", "12"]);
+  assert.equal(rows(tiles[1]), undefined, "a gate has no agent readings");
+  assert.deepEqual(rows(tiles[2]).filter(n => n.attrs["text-anchor"]).map(n => n.textContent), ["—", "—", "—"]);
+  assert.ok(rows(tiles[0]).every(n => Number(n.attrs.x) > G.TILE_W / 2 && Number(n.attrs.y) < G.TILE_H));
+  assert.equal(G.TILE_H, 64);
+  G.drawGraph(svg, demo);
+  assert.ok(!all(svg).some(n => n.attrs.class === "agent-stats"), "the workflow editor has no run data");
 });
